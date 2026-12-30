@@ -1,4 +1,4 @@
-# Coupled rhythm estimators: the plan (2026-12-02, revised 2026-12-03, 2026-12-04 and 2026-12-05; status 2026-12-24)
+# Coupled rhythm estimators: the plan (2026-12-02, revised 2026-12-03, 2026-12-04 and 2026-12-05; status 2026-12-30)
 
 **Owner direction (2026-12-02):** we over-estimate how reliable tempo, phase and pattern detection are. These estimators should assist and correct each other; none is independent. The chip should track reliability and repetition itself, something like `repS`: the more times a pattern has repeated recently, the more likely it is to happen again. New signals live beside the proven mechanisms, reported only, until they are shown to be reliable. Only then may they influence the pattern bias or anything else, and the owner decides each such step.
 
@@ -34,6 +34,8 @@ Phases 0–3 change no device behaviour. Phase 4 changes it one owner-approved s
 
 ### Where it stands (2026-12-24): the roadmap
 
+**Update 2026-12-30: one predictor.** The pattern lock predicts with K_soft over the long-cycle candidates, its beats sharing their evidence (§5.3n, owner's decision). Every other rule below (K, K_freeze, K_hold, K_snare, K_gate, K_mem, K_q), the shadow record (§5.3i), the slot cache's `mem` mode (§5.3d) and Design 1 (§5.3-D1) are deleted, with their settings. The text below and §4–§9 name them because their measurements stand; the settings and tools they name no longer exist.
+
 The summary of the whole plan as it is now. §7 keeps the history of each item and §9 the measurements; this section is the one to read first.
 
 **The goal** (owner, 2026-12-08 and 2026-12-21): lock in with the music's repetition, so the LEDs can build visual scenes on it. The measure is the pattern lock score (§4.26): the human kicks and snares are the timing anchors, chance-corrected on the bar null. Unlabelled repeats count as neither hits nor misses (§9 2026-12-21/22). Onset type is not the goal: a hat posing as a snare is fine if the lock rises. Tempo is a diagnostic. The LEDs don't read any of this until the rhythm work is done (owner, 2026-12-15).
@@ -49,7 +51,7 @@ The summary of the whole plan as it is now. §7 keeps the history of each item a
 Everything else is reported only:
 - S1 (period supervisor and lock), S2 (agreement), S3 (kick section memory with the kick gate), S4 (novelty: a partial reset of S3), fold peakiness and Q (trust);
 - stage D, the snare score, whose hit weight `pHit` K_soft folds by;
-- the pattern lock signal, eight values of `plvariant`. K_gate is the default (#520): K_soft while the tracker's period flaps, else K_snare. K_mem (§5.3) combines the memories by their certainty. K_q (§5.3b) reads K_soft while the trust Q is below 0.5.
+- the pattern lock signal, one predictor (the update above).
 
 **What the work through 2026-12-24 found.**
 - **The period is the main loss**, and most of it changes family. 75% of the tracker's period switches on the 18 reviews are cross-family, mostly syncopation relations (3:2, 5:4, 8:5). The human kicks and snares on true 4-beat cycles score +0.179 over the tracker's cycles.
@@ -3862,6 +3864,8 @@ If both pass, NOW goes unless NOW-fit's drum F is above NOW's with its interval 
 
 ### 5.3i Part C infrastructure: the shadow stream (built 2026-12-26)
 
+**Deleted 2026-12-30** with the experts it compared (§5.3n).
+
 **Why.** Host wins on clean audio have reversed on the chips three times (K_mem, K_q, and K_soft's lead through the mics). The owner approved a shadow stream on 2026-12-26: each chip reports every expert the lock signal could read, so a combination can be scored on the chips' own inputs without one chip job per candidate. It is infrastructure: it predicts nothing new and builds no combiner. The combiner waits on research.
 
 **What the chip sends.** The serial setting `plshadow` is runtime only and off by default; `json info` reports `plShadow` and `plsBytes`. While it is on, each cycle report also writes a shadow record (`PatternLockSignal::Shadow`). The stream line that carries that report's `plr` also carries `"pls"`, copied in the same seqlock read. Its form is `[cycle, frame, backQ, pQ, memBias, gate, 6 × (len, "mask"), from, to, dropped, [back, kind, vp, …]]`:
@@ -3895,6 +3899,8 @@ It rebuilds eight experts as cycle records: the six sent, plus K_gate and K_q by
 **The first chip captures.** A pattern-lock job on K_gate with the shadow on (blinky_time's job parameter `shadow`). Score it with `chip_pl --shadow`; its first check is K_gate's exactness on those captures.
 
 ### 5.3-D1 Part C, Design 1: the bar-cycle filter for K_soft's cycle (owner-approved 2026-12-26; designed and pre-registered 2026-12-26, before any number)
+
+**Retired and deleted 2026-12-30 (the owner's decision of 2026-12-28, after the pairing test):** on the chips it didn't earn a place, alone or with the hi-hat grid (§5.3j, "The rerun's result").
 
 **The owner's decision (2026-12-26):** Design 1. A filter over bar-length cycle hypotheses chooses the cycle K_soft folds on. Reported only, behind a setting that is off by default. It sets no phase and no tempo.
 
@@ -4631,6 +4637,8 @@ Printed beside: `rep`, `repS`, U, the share of labels predicted, predictions a m
 - **On top of Design 1** the gain is the same: +0.026, +0.037 and +0.022. Both together less today: +0.022 [-0.006, +0.047] on the nRF52840 recordings, +0.055 [+0.025, +0.092] on the ESP32-S3's. Design 1 alone reads -0.004 and +0.017 there.
 - **What this doesn't show.** These are the 18 tracks the idea came from, and three host gains before it reversed on the chips. The chips decide.
 
+**The chips (2026-12-29, job a54862f26a25): failed condition 3 on the nRF52840.** PL_f +0.011 (nRF52840) and +0.009 (ESP32-S3), both intervals above 0, but the nRF52840's drum F fell by 0.007 [−0.013, −0.001]. The ESP32-S3 passed everything. It stays off (`plfill`); by the rule above its code goes, which is the owner's call.
+
 ### 5.3n The long cycle, and which predictor reads it (designed 2026-12-29, the owner's go-ahead; before any number of the build)
 
 The exploratory result is in 5.3j ("The two tracks that never lock"). Dubstep and dnb-energetic repeat every 8 beats. The tracker builds every candidate from a beat peak (x1 to x4, or a syncopation-derived bar), so that repeat is never offered.
@@ -4726,6 +4734,20 @@ The track has a kick on every beat and a snare on every second one. K_snare fold
 - Down by more than 0.02 against today: trance-goa on both chips' recordings (-0.03, -0.04; without sharing -0.10, -0.20), and garage on the nRF52840's (-0.02).
 - Sharing itself costs techno-machine-drum (-0.02, -0.01, -0.07 on clean audio), breakbeat-drive (-0.03 on the ESP32-S3's) and dnb-energetic (-0.02 on both chips'): the tracks whose beats differ most.
 - At one half a beat never heard stays silent: its bin reaches at most (q - 1) / (2q - 1) of its copies', under the peak rule's half.
+
+**The chips (2026-12-30; jobs 8af1603cab0b and 56772b859231, 270 plays): adopted by the owner, against one missed condition.** PL_f (bar null), mean over 18:
+
+| | today | long+soft | share | share less today [95% CI] | share less long+soft |
+|---|---|---|---|---|---|
+| ESP32-S3 | 0.431 | 0.469 | 0.486 | +0.055 [+0.017, +0.102] | +0.017 |
+| nRF52840 | 0.431 | 0.474 | 0.480 | +0.050 [+0.015, +0.093] | +0.006 |
+
+- **As written, `share` failed condition 3 alone:** nRF52840 kickR50 −0.006 [−0.019, +0.005], the limit −0.01. One track carries it (dnb-energetic, 0.72 to 0.89 over its three runs), through a fault of the nRF52840's microphone driver that silences the picker for 2–8 s in any config (blinky-firmware#652). The ESP32-S3 shows no such loss. `long+soft` passed every condition, and both its parts earned their place (the long cycle +0.041 and +0.043, K_soft +0.009 and +0.004).
+- **trance-goa**, what sharing is for: 0.61 to 0.52 without it and 0.63 with it (ESP32-S3), 0.62 to 0.56 and 0.65 (nRF52840).
+- **The owner's decision (2026-12-30):** adopt sharing and delete the old predictors. The one path is what `share` ran; the record keeps its number, 4.
+- **Checked:** on the 36 recordings (18 tracks, both chips) the build with one predictor gives every output, record and dump of the old build under `share`'s settings, byte for byte. `rsBytes` 5176 → 4920.
+
+**S1's families reach x8 (2026-12-30).** The long candidates make an 8-beat cycle possible, and S1's family stopped at x4, so on A11 (a two-bar pattern) its lock went from the two bars (242 frames) to the beat (30) and back: two switches with no tempo change. `RhythmSignals::FAMILY_MAX` is 8 (sameFamily, foldTo, lockMultiple, S3's remap). On the 36 mic recordings the hits and the pattern lock's records are byte-identical; only the reported signals moved (`lock_period`, `lock_support`, the agreements, `rep_pred`, `beat_trust`). The hi-hat grid's family (`Tatum.h`) stays at x4.
 
 ### 5.4 Loops: each one and why it is safe
 

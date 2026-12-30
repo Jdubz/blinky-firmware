@@ -5,15 +5,10 @@
 // study, not a CI gate (CLAUDE.md, "C++ Only for Audio Logic and Studies").
 //
 // Rows (each the harness at 60 fps, loop jitter 0.25, seed 1, the audio at -50 dB, with --pl-record):
-//   K_gate                 the chips' rule, today's phase (--pl-variant=K_gate --phase-s5=off)
-//   K_gate +4f             4f on (--phase-s5=on)
-//   K_q, K_q +4f           the best host rows (plan 5.3b: --pl-variant=K_q --pl-q-gate=q)
-//   K_mem b=0, +4f         (plan 5.3: --pl-variant=K_mem --pl-mem-bias=0)
-//   K_gate +4f events      the event coupling with today's fold pull (--phase-s5=events): secondary
-// 4f moves the phase, so the cycles; the variant moves only the signal's bins (plan 4.27's L4). So every row's cycle
-// calls (frame, start, period, the fold's bins) and its phase column must be those of the first row on its phase
-// (today's: K_gate; on: K_gate +4f; events: itself), or the study fails. T2 and T3 read only the phase and the fold,
-// so they are one number per phase.
+//   today         today's phase (--phase-s5=off)
+//   4f            4f on (--phase-s5=on)
+//   4f events     the event coupling with today's fold pull (--phase-s5=events): secondary
+// T2 and T3 read only the phase and the fold.
 //
 // Per track and row: each record a cycle on the labels' clock (tests/tracker/pl_cycles.h, at the kick events' known lag
 // 0.0217 s), from the warm-up (10 s) to the run's end:
@@ -23,30 +18,29 @@
 //          then) against the human kicks, +-50 ms one to one, the micro F over the scorer's 4 s windows (plan 6:
 //          pattern_lock at h = 1 on the kicks, no null);
 //   PL_f   the signal's pattern lock (score_cycles' composition: the anchors, the label breaks, the don't-care set,
-//          the exact rot-16ths chance level), reading f; and the fold's (placeFoldCycles) for K_gate and K_gate +4f;
+//          the exact rot-16ths chance level), reading f; and the fold's (placeFoldCycles);
 //   the harness's [PHASE-S5] line: the events read, those corrected, the mean w, |offset|, |correction| and fold gain.
 //
 // The decision rule (plan 5.3f; study_stats.h: per track a - b, the mean, the paired bootstrap 95% CI with 10 000
 // seeded resamples, the exact sign-flip p, won and lost):
-//   PRIMARY (Holm over the five)
-//     T2      K_gate +4f - K_gate
-//     T3      K_gate +4f - K_gate
-//     PL_f    K_gate +4f - K_gate, K_q +4f - K_q, K_mem b=0 +4f - K_mem b=0 (each on the windows both score)
-//     A PL row passes at mean >= +0.03 (K_soft's bar, plan 9), CI low > 0 and Holm p <= 0.05; T2 or T3 passes at
+//   PRIMARY (Holm over the three)
+//     T2      4f - today
+//     T3      4f - today
+//     PL_f    4f - today (on the windows both score)
+//     A PL row passes at mean >= +0.03 (plan 9's bar), CI low > 0 and Holm p <= 0.05; T2 or T3 passes at
 //     mean > 0, CI low > 0 and Holm p <= 0.05; either is LOST at CI high < 0.
 //     4f goes to the chips (its setting built, a box job on both chips decides) when a PL row passes and neither T2
 //     nor T3 is lost. Otherwise each miss is judged on its mechanism per track (plan 6, "judge near-misses on
 //     evidence") before any call; nothing is retired.
-//   SECONDARY (Benjamini-Hochberg over the six, none decides): events - K_gate on T2, T3 and PL_f; K_gate +4f - events
-//     on PL_f (the fold's weighting); the fold's PL_f, +4f - K_gate and events - K_gate.
+//   SECONDARY (Benjamini-Hochberg over the six, none decides): events - today on T2, T3 and PL_f; 4f - events
+//     on PL_f (the fold's weighting); the fold's PL_f, 4f - today and events - today.
 // A track whose number is NaN in either arm is left out of that pair only.
 //
 //   g++ -std=c++17 -O2 -pthread -I<corpus>/cpp -Iblinky-things -Itests/tracker tests/tracker/phase_study.cpp
 //     -o build/phase_study
 //   build/phase_study --harness build/tracker_harness [--corpus corpus/edm] [--tracks a b ...] [--jobs N]
 //     [--ffmpeg PATH] [--json out.json]
-// Built without -ffast-math (NaN marks "not scored"). Exit 1 on a harness failure, a malformed record, a row off its
-// phase's cycles, or a primary number that isn't finite on any track.
+// Built without -ffast-math (NaN marks "not scored"). Exit 1 on a harness failure, a malformed record, or a primary number that isn't finite on any track.
 
 #include <algorithm>
 #include <cmath>
@@ -91,21 +85,14 @@ constexpr double PL_BAR = 0.03;
 
 struct RowDef {
     const char* name;
-    int variant;
     std::vector<std::string> args;
-    int phase;   // 0 today's, 1 4f on, 2 4f events
 };
 const std::vector<RowDef> ROWS = {
-    {"K_gate", PatternLockSignal::K_GATE, {"--pl-variant=K_gate", "--phase-s5=off"}, 0},
-    {"K_gate +4f", PatternLockSignal::K_GATE, {"--pl-variant=K_gate", "--phase-s5=on"}, 1},
-    {"K_q", PatternLockSignal::K_Q, {"--pl-variant=K_q", "--pl-q-gate=q", "--phase-s5=off"}, 0},
-    {"K_q +4f", PatternLockSignal::K_Q, {"--pl-variant=K_q", "--pl-q-gate=q", "--phase-s5=on"}, 1},
-    {"K_mem b=0", PatternLockSignal::K_MEM, {"--pl-variant=K_mem", "--pl-mem-bias=0", "--phase-s5=off"}, 0},
-    {"K_mem b=0 +4f", PatternLockSignal::K_MEM, {"--pl-variant=K_mem", "--pl-mem-bias=0", "--phase-s5=on"}, 1},
-    {"K_gate +4f events", PatternLockSignal::K_GATE, {"--pl-variant=K_gate", "--phase-s5=events"}, 2},
+    {"today", {"--phase-s5=off"}},
+    {"4f", {"--phase-s5=on"}},
+    {"4f events", {"--phase-s5=events"}},
 };
-constexpr size_t GATE = 0, GATE_4F = 1, Q = 2, Q_4F = 3, MEM = 4, MEM_4F = 5, EVENTS = 6;
-const char* const PHASE_NAMES[3] = {"today", "4f on", "4f events"};
+constexpr size_t TODAY = 0, FOUR_F = 1, EVENTS = 2;
 
 struct Mech {   // the harness's [PHASE-S5] line
     double events = NAN, corrected = NAN, meanW = NAN, meanOff = NAN, meanCorr = NAN, decisions = NAN, meanGain = NAN;
@@ -113,11 +100,9 @@ struct Mech {   // the harness's [PHASE-S5] line
 
 struct Cell {
     std::vector<plc::Record> recs;
-    std::vector<double> phase;   // the rows' phase column (the same-phase check)
     double t2 = NAN, t3 = NAN;
     int t2Windows = 0;
     bs::PatternLock pl, foldPl;
-    bool hasFold = false;
     Mech mech;
 };
 
@@ -166,12 +151,11 @@ void runCell(const Track& t, size_t ri, Cell& c, const Args& a, const std::strin
         throw std::runtime_error(t.stem + " " + def.name + ": harness exit " + std::to_string(h.exitCode) + ": " +
                                  h.err.substr(0, 2000));
     c.mech = parseMech(h.err, t.stem + " " + def.name);
-    c.recs = plc::readRecords(rec, def.variant);
+    c.recs = plc::readRecords(rec, PatternLockSignal::PREDICTOR);
     const tracker_metrics::Run r = tracker_metrics::fromCsv(gate::readCsv(csv));
     if (r.t.empty()) throw std::runtime_error(t.stem + " " + def.name + ": no rows");
     fs::remove(csv);
     fs::remove(rec);
-    c.phase = r.phase;
 
     const bs::Truth& tr = *t.truth;
     std::vector<double> tl;
@@ -195,11 +179,8 @@ void runCell(const Track& t, size_t ri, Cell& c, const Args& a, const std::strin
     c.t3 = bs::micro_f(t3.real, nullptr, 'f');
     c.pl = bs::pattern_lock(cyc, tr.anchors.t, bt, starts, end, 1, {}, nullptr, std::nullopt, bs::TAU_CAP_S, dc,
                             nullptr, tr.q);
-    if (ri == GATE || ri == GATE_4F || ri == EVENTS) {
-        c.foldPl = bs::pattern_lock(fold, tr.anchors.t, bt, starts, end, 1, {}, nullptr, std::nullopt, bs::TAU_CAP_S,
-                                    dc, nullptr, tr.q);
-        c.hasFold = true;
-    }
+    c.foldPl = bs::pattern_lock(fold, tr.anchors.t, bt, starts, end, 1, {}, nullptr, std::nullopt, bs::TAU_CAP_S, dc,
+                                nullptr, tr.q);
 }
 
 void runTrack(Track& t, const Args& a, const std::string& tmp) {
@@ -212,27 +193,6 @@ void runTrack(Track& t, const Args& a, const std::string& tmp) {
     if (t.truth->anchors.t.empty()) throw std::runtime_error(t.stem + ": a complete review with no anchors");
     t.rows.assign(ROWS.size(), Cell());
     for (size_t ri = 0; ri < ROWS.size(); ri++) runCell(t, ri, t.rows[ri], a, dir);
-    // every row on its phase's first row's cycles and phase
-    for (size_t ri = 0; ri < ROWS.size(); ri++) {
-        size_t first = 0;
-        while (ROWS[first].phase != ROWS[ri].phase) first++;
-        if (first == ri) continue;
-        const auto& g = t.rows[first].recs;
-        const auto& x = t.rows[ri].recs;
-        const std::string what = t.stem + " " + ROWS[ri].name;
-        if (x.size() != g.size()) throw std::runtime_error(what + ": cycle records differ in count from " + ROWS[first].name);
-        for (size_t i = 0; i < g.size(); i++)
-            if (x[i].frame != g[i].frame || x[i].backQ != g[i].backQ || x[i].pQ != g[i].pQ ||
-                x[i].foldLen != g[i].foldLen || x[i].foldBins != g[i].foldBins || x[i].foldLock != g[i].foldLock)
-                throw std::runtime_error(what + ": cycle " + std::to_string(i + 1) + " isn't " + ROWS[first].name +
-                                         "'s (the variant moved the phase)");
-        if (t.rows[ri].phase != t.rows[first].phase)
-            throw std::runtime_error(what + ": the phase column isn't " + std::string(ROWS[first].name) + "'s");
-    }
-    for (auto& c : t.rows) {
-        c.phase.clear();
-        c.phase.shrink_to_fit();
-    }
     fs::remove(t.pcm);
 }
 
@@ -308,7 +268,7 @@ int main(int argc, char** argv) {
             return 1;
         }
         for (const Track& t : ts)
-            for (size_t ri : {GATE, GATE_4F}) {
+            for (size_t ri : {TODAY, FOUR_F}) {
                 const Cell& c = t.rows[ri];
                 if (!std::isfinite(c.t2) || !std::isfinite(c.t3))
                     throw std::runtime_error(t.stem + " " + ROWS[ri].name + ": T2 or T3 isn't finite");
@@ -323,7 +283,7 @@ int main(int argc, char** argv) {
             Value tj = Value::object();
             for (size_t ri = 0; ri < ROWS.size(); ri++) {
                 const Cell& c = t.rows[ri];
-                const double pl = c.pl.micro[0].PL, fpl = c.hasFold ? c.foldPl.micro[0].PL : NAN;
+                const double pl = c.pl.micro[0].PL, fpl = c.foldPl.micro[0].PL;
                 std::printf("%-28s %-18s %7.4f %7.4f %7.4f %7.4f | %6.0f %6.0f %6.3f %7.2f %7.2f %6.4f\n",
                             ri == 0 ? t.stem.c_str() : "", ROWS[ri].name, c.t2, c.t3, pl, fpl, c.mech.events,
                             c.mech.corrected, c.mech.meanW, c.mech.meanOff, c.mech.meanCorr, c.mech.meanGain);
@@ -335,7 +295,7 @@ int main(int argc, char** argv) {
                 cj.set("PL_u", num(c.pl.micro[1].PL));
                 cj.set("F_f", num(c.pl.micro[0].F));
                 cj.set("F0_f", num(c.pl.micro[0].F0));
-                if (c.hasFold) cj.set("fold_PL_f", num(fpl));
+                cj.set("fold_PL_f", num(fpl));
                 cj.set("events", num(c.mech.events));
                 cj.set("corrected", num(c.mech.corrected));
                 cj.set("mean_w", num(c.mech.meanW));
@@ -353,16 +313,14 @@ int main(int argc, char** argv) {
             bool pl;
         };
         std::vector<Test> prim = {
-            {"T2: K_gate +4f - K_gate", pairScalar(ts, GATE_4F, GATE, &Cell::t2), false},
-            {"T3: K_gate +4f - K_gate", pairScalar(ts, GATE_4F, GATE, &Cell::t3), false},
-            {"PL_f: K_gate +4f - K_gate", pairPl(ts, GATE_4F, GATE, false), true},
-            {"PL_f: K_q +4f - K_q", pairPl(ts, Q_4F, Q, false), true},
-            {"PL_f: K_mem b=0 +4f - K_mem b=0", pairPl(ts, MEM_4F, MEM, false), true},
+            {"T2: 4f - today", pairScalar(ts, FOUR_F, TODAY, &Cell::t2), false},
+            {"T3: 4f - today", pairScalar(ts, FOUR_F, TODAY, &Cell::t3), false},
+            {"PL_f: 4f - today", pairPl(ts, FOUR_F, TODAY, false), true},
         };
         std::vector<double> ps;
         for (const Test& x : prim) ps.push_back(x.s.p);
         const std::vector<double> hq = pls::holm(ps);
-        std::printf("\nPRIMARY (Holm over the five; a PL row passes at mean >= %+.2f, CI low > 0, Holm p <= %.2f; T2/T3 at "
+        std::printf("\nPRIMARY (Holm over the three; a PL row passes at mean >= %+.2f, CI low > 0, Holm p <= %.2f; T2/T3 at "
                     "mean > 0, CI low > 0, Holm p <= %.2f; lost at CI high < 0)\n", PL_BAR, ALPHA, ALPHA);
         Value primJ = Value::object();
         bool plPass = false, phaseLost = false;
@@ -382,12 +340,12 @@ int main(int argc, char** argv) {
         }
 
         std::vector<Test> sec = {
-            {"T2: events - K_gate", pairScalar(ts, EVENTS, GATE, &Cell::t2), false},
-            {"T3: events - K_gate", pairScalar(ts, EVENTS, GATE, &Cell::t3), false},
-            {"PL_f: events - K_gate", pairPl(ts, EVENTS, GATE, false), true},
-            {"PL_f: K_gate +4f - events", pairPl(ts, GATE_4F, EVENTS, false), true},
-            {"fold PL_f: K_gate +4f - K_gate", pairPl(ts, GATE_4F, GATE, true), true},
-            {"fold PL_f: events - K_gate", pairPl(ts, EVENTS, GATE, true), true},
+            {"T2: events - today", pairScalar(ts, EVENTS, TODAY, &Cell::t2), false},
+            {"T3: events - today", pairScalar(ts, EVENTS, TODAY, &Cell::t3), false},
+            {"PL_f: events - today", pairPl(ts, EVENTS, TODAY, false), true},
+            {"PL_f: 4f - events", pairPl(ts, FOUR_F, EVENTS, false), true},
+            {"fold PL_f: 4f - today", pairPl(ts, FOUR_F, TODAY, true), true},
+            {"fold PL_f: events - today", pairPl(ts, EVENTS, TODAY, true), true},
         };
         std::vector<double> sp;
         for (const Test& x : sec) sp.push_back(x.s.p);
@@ -402,7 +360,6 @@ int main(int argc, char** argv) {
 
         std::printf("\nMECHANISM (means over tracks)\n");
         for (size_t ri = 0; ri < ROWS.size(); ri += 1) {
-            if (ri == Q || ri == Q_4F || ri == MEM || ri == MEM_4F) continue;   // the same phase as K_gate's rows
             double ev = 0, co = 0, w = 0, off = 0, corr = 0, g = 0;
             for (const Track& t : ts) {
                 const Mech& m = t.rows[ri].mech;
@@ -414,8 +371,8 @@ int main(int argc, char** argv) {
                 g += m.meanGain;
             }
             const double n = static_cast<double>(ts.size());
-            std::printf("  %-18s (%s) kick events %.0f, corrected %.0f, mean w %.3f, |offset| %.2f ms, |correction| %.2f "
-                        "ms, fold gain %.4f\n", ROWS[ri].name, PHASE_NAMES[ROWS[ri].phase], ev / n, co / n, w / n,
+            std::printf("  %-10s kick events %.0f, corrected %.0f, mean w %.3f, |offset| %.2f ms, |correction| %.2f "
+                        "ms, fold gain %.4f\n", ROWS[ri].name, ev / n, co / n, w / n,
                         off / n, corr / n, g / n);
         }
         const char* verdict = plPass && !phaseLost ? "a PL row passes with no phase loss: build 4f's chip setting, a box job on both chips decides"

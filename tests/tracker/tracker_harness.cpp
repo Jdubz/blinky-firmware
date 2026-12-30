@@ -21,7 +21,7 @@
 // --no-kick-gate=1: S3 learns every kick event as a hit (plan 4.25's kick gate off, L4).
 // --snare-dump=PATH: at each decision of the snare score (SNARE_DETECTION_RESEARCH_2026_12.md 9, stage D; the
 //   target's configuration, RhythmSignals' instance): frame,decided,scored,logit,p,event,dframe,phit (phit: the hit
-//   score's p, K_soft's weight), then the 50 features and
+//   score's p, the pattern lock's weight), then the 50 features and
 //   the 50 z values (SnareScore's host debug record). --snare-full-dump=PATH: the same for the ESP32-S3's full
 //   configuration, a standalone instance fed the same frames (the host builds the nRF52840's as the target).
 //   --snare-restarts=PATH: the frame of each new-track signal (S3's 30 s silence reset); both instances restart their
@@ -42,43 +42,12 @@
 // The pattern lock signal (plan 4.27, RhythmSignals' PatternLockSignal; reported only): the rows end with
 //   pl_lock,pl_hits,pl_n,pl_next,pl_nmask (the lock, the hits among its last n <= 16 outcomes, the frames to the next
 //   predicted hit, nan when none, and the predicted bins of the cycle in force).
-//   --pl-variant=K|K_freeze|K_hold|K_snare|K_soft|K_gate|K_mem|K_q  the predicted-hits rule (default: the chips',
-//                    PatternLockSignal::DEFAULT_VARIANT)
-//   --pl-q-gate=q|rep|peak|q_or_rate|q_and_rate  K_q's gate (plan 5.3b; default q, the chips'): Q < 0.5; repPred's or
-//                    peakiness's map value alone at the report (no rise filter, which is Q's only); either Q < 0.5 or
-//                    the switch rate >= 10 a minute; both (PatternLockSignal::qGate(), host only)
-//   --pl-gate-dump=PATH  after each cycle call: frame,rate,gate_soft,has_q,q,q_soft,has_rep,rep_map,has_peak,peak_map
-//                    (the switch rate per minute and K_gate's choice, RhythmSignals' trust and K_q's choice under its
-//                    gate, both kept for every variant, and Q's two map values; host only: every other output unchanged)
-//   --pl-mem-bias=B  K_mem's bias b, an integer 0..16 (the chips' setting plmembias, default 7; plan 5.3 as designed);
-//                    --pl-mem-templates=1: K_mem reads the templates too (off on the chips)
-//   --pl-mem-dump=PATH  after each cycle call: frame,memories,w_F,w_S3,w_T,template,s3_period,s3_bins|F|S3|T (K_mem's
-//                    memories present, bits 1 F, 2 S3, 4 T, and their normalised weights in 1/255 steps; template -1
-//                    unless T; S3's view as RhythmSignals passed it, the cycle its bins span (frames) and their count,
-//                    0,0 without one, taken or not; then each memory's own reading, the bins the lock's reading gives
-//                    its p alone, empty when absent (PatternLockSignal::memReadingHook; the signal's own bins when it
-//                    is alone, checked). Host only: the stream's record and every other output are unchanged)
-//   --pl-lock-off=N  the misses in a row that turn the lock off (default 8)
-//   --long-cycle=off|on  each input's own strongest repeat above the beat range is a tempo candidate (plan 5.3n; the
-//                    chips' setting longcycle, default off).
-//   --pl-share=off|on  K_soft's beats share their evidence round the bar (plan 5.3n; the chips' setting plshare,
-//                    default off).
+//   --pl-lock-off=N  the misses in a row that turn the fold's lock off (default 8)
 //   --pl-fill=off|on  the pattern lock's gaps filled from hits repeated a bar apart (plan 5.3m; the chips' setting
 //                    plfill, default off).
-//   --bar-cycle=off|on  Part C's Design 1, the bar-cycle filter for K_soft's cycle (blinky-things/audio/BarCycle.h; the
-//                    chips' setting barcycle, default off). --bar-dump=PATH: after each cycle call
-//                    "C,frame,n,chosen,tracker,softbar,period|beat:beats:off16:w:h2;..." (the hypotheses, their bars'
-//                    beats, offsets in 16ths, normalised weights and H2 factors; softbar the cycle K_soft folds on at
-//                    this report), and each hypothesis's score as it lands, "S,frame,h,start_q4,bar,epochs,loss". The
-//                    run checks at every cycle call that K_soft folded on softBarF() (exit 1 otherwise).
 //   --pl-dump=PATH  after each cycle call: frame,back,period,len,lock,hits,n,run_splits|the predicted bins (indices < len)
 //   --pl-record=PATH  after each cycle call: the cycle record, the stream's "plr" text (PatternLockSignal::
 //                     formatRecord)
-//   --pl-shadow=PATH  the shadow record on (the chips' plshadow; plan Part C): after each cycle call its "pls" text
-//                     (PatternLockSignal::formatShadow: every expert's mask, the gates' choices and the lock's events),
-//                     checked against the signal: the variant's own mask is its expert's (K_gate's and K_q's by their
-//                     choice), the cycle the record's, the events' windows tiling the run, and under K_mem with
-//                     --pl-mem-dump each memory alone its reading there. Every other output unchanged (L4)
 // The onset verifier (owner 2026-12-24; ONSET_VERIFIER_DESIGN_2026_12.md, reported only): the rows end with ver_p (the
 //   last scored picked onset's SnareScore::pHit, nan until one). --verifier-dump=PATH: each settled pick, "frame,status,
 //   phit" (status 0 scored, 1 in the score's warm-up, 2 no un-biased candidate at its frame); the run fails if a pick
@@ -139,17 +108,15 @@
 //   or kept) from every scored candidate's test recomputed in double; H2's decision is the first best-scored passing
 //   candidate (today's when off, absent or abstaining), S1's input is it, and with 4c on the period in force passes
 //   the test whenever H2 kept one. Not with --tatum-filter, --family or --family-filter (they drop candidates first).
-// --slot-cache=off|add|replace|mem: 4b, the slot cache of S3's posteriors (plan 5.3d; blinky-things/audio/SlotCache.h,
+// --slot-cache=off|add|replace: 4b, the slot cache of S3's posteriors (plan 5.3d; blinky-things/audio/SlotCache.h,
 //   RhythmSignals' own, a host switch: the chips run off). add / replace: a recall seeds S3 at 2 pseudo-cycles per bin;
-//   mem: no seed, K_mem reads the recalled slot as its fourth memory C (not with --pl-mem-dump, whose lines hold F, S3
-//   and T). --slot-clear-on-switch=1 (needs a mode other than off): every slot clears at S1's switches (the plan's
+//   --slot-clear-on-switch=1 (needs a mode other than off): every slot clears at S1's switches (the plan's
 //   literal rule 3, a secondary row). --slot-dump=PATH: after each cycle call,
 //   frame,action,active,recalled,s3_nb,s3_cycle,ic_s3,then per slot nb,period,lead,ic (action: SlotCache's A_* bits; -1
 //   for none; ic: nan when not scored at that call). Invariants, checked on every run whatever the mode (exit 1): off,
 //   nothing acts and every slot stays empty; a save only with Q >= 0.5 at the report, of S3's own posterior (its bins,
 //   cycle and levels), never with a seed; a seed only under add or replace, its slot active; a recall only of a slot in
-//   S3's family that beat S3 on this and the previous scored cycle with none unscored between; K_mem's C only under mem
-//   with a recall in force.
+//   S3's family that beat S3 on this and the previous scored cycle with none unscored between.
 // --bias-q=off|q|qpb: 4d, the picker's pattern bias scaled by the trust Q (plan 5.3e; blinky-things/audio/
 //   PatternBias.h, AudioTracker::pickOnset's own path, a host switch: the chips run off). q: 1 + min(beta Q (1 - v),
 //   0.3) with beta = onsetPatternBias (--onset-pattern-bias); qpb: v shaped by S3's p_b, max(v, p_b). Every run (any
@@ -285,22 +252,15 @@ int usage() {
         "  --vote-dump=PATH  S2's kick+snare vote at each decision (item 8's vote series; needs --signals-trace)\n"
         "  --s3-events=kicks|high|snare  the events S3 learns (plan 4.28; high and snare need --no-kick-gate=1)\n"
         "  --s3-couple-dump=PATH | --s3-couple-from=PATH  record / replay S3's couplings (S1's re-open, restarts)\n"
-        "  --pl-variant=K|K_freeze|K_hold|K_snare|K_soft|K_gate|K_mem|K_q --pl-lock-off=N\n"
-        "  --pl-dump=PATH\n"
-        "  --pl-q-gate=q|rep|peak|q_or_rate|q_and_rate --pl-gate-dump=PATH  K_q's gate and the choices (plan 5.3b)\n"
-        "  --pl-mem-bias=B --pl-mem-templates=1 --pl-mem-dump=PATH  K_mem's bias, templates and memories (plan 5.3)\n"
+        "  --pl-dump=PATH --pl-lock-off=N\n"
         "  --pl-record=PATH  the pattern lock signal (plan 4.27)\n"
-        "  --pl-shadow=PATH  its shadow record: every expert per cycle (plan Part C)\n"
         "  --level-dump=PATH  each frame's rhythm source 2 (its level) beside the mic's (plan 11)\n"
         "  --tatum-dump=PATH --tatum-decisions=PATH --tatum-filter=N [--tatum-filter-dump=PATH]  the hi-hat grid\n"
         "  --pumping-dump=PATH [--pump-band=low|pad]  the pumping score's decided events\n"
         "  --family=PATH --family-filter=N [--family-filter-dump=PATH]  the period what-if (plan 4.5, item 8)\n"
         "  --s1-cycle=0|1|2  4c: S1's lock as the cycle (plan 5.3c; 1 its family, 2 its own multiple then family)\n"
-        "  --long-cycle=off|on  each input's own strongest long repeat is a tempo candidate (plan 5.3n)\n"
-        "  --pl-share=off|on  K_soft's beats share their evidence round the bar (plan 5.3n)\n"
         "  --pl-fill=off|on  the pattern lock's gaps filled from repeated confident hits (plan 5.3m)\n"
-        "  --bar-cycle=off|on [--bar-dump=PATH]  Part C's Design 1: the bar-cycle filter for K_soft's cycle\n"
-        "  --slot-cache=off|add|replace|mem [--slot-clear-on-switch=1] [--slot-dump=PATH]  4b's slot cache (plan 5.3d)\n"
+        "  --slot-cache=off|add|replace [--slot-clear-on-switch=1] [--slot-dump=PATH]  4b's slot cache (plan 5.3d)\n"
         "  --bias-q=off|q|qpb  4d: the pattern bias scaled by Q, shaped by S3's p_b with qpb (plan 5.3e)\n"
         "  --verifier-vote=off|wait|early  4e: the onset verifier as a vote (plan 5.3g)\n"
         "  --vote-memory=off|locked|always|placebo  the vote's memory of the bars before (placebo: at 0.382 bars)\n"
@@ -512,7 +472,6 @@ void hook(void*, const AudioTracker::AcfTrace& t) {
     if (!out) return;
     AcfRefParams prm{tracker->plpDecayRate, tracker->syncopatedCandidateScale, tracker->tempoPriorWidth,
                      tracker->plpFoldFractional};
-    prm.longCycle = tracker->longCycle;
     prm.priorBin = t.valid ? t.priorBin : -1.0f;   // the running phase's prediction (the reference has none)
     const AcfRefDecision r = acfReferenceDecision(t.sources, t.counts, prm);
     std::fprintf(out, "%u,%u,%d,%d,%d,%d,%d,%d,%d,%d,%.6f,%.6f,%.6f,%.6f,%.7f,%.7f,%.7f,%.7f",
@@ -1256,19 +1215,8 @@ static FILE* g_verifierOut = nullptr;
 static unsigned g_s5Violations = 0;
 static const char* g_plDump = nullptr;        // --pl-dump=PATH: the pattern lock signal after each cycle call (4.27)
 static const char* g_plRecord = nullptr;      // --pl-record=PATH: its cycle record after each cycle call (the stream's)
-static const char* g_plShadow = nullptr;      // --pl-shadow=PATH: the shadow record after each cycle call (plan Part C)
-static int g_plVariant = -1;                  // --pl-variant=NAME (PatternLockSignal::Variant)
 static double g_plLockOff = -1.0;             // --pl-lock-off=N
-static int g_plMemBias = -1;                  // --pl-mem-bias=B (K_mem's b, plmembias; plan 5.3)
-static double g_plMemTemplates = -1.0;        // --pl-mem-templates=1 (K_mem reads the templates)
-static const char* g_plMemDump = nullptr;     // --pl-mem-dump=PATH: K_mem's memories and weights after each cycle call
-static int g_plQGate = -1;                    // --pl-q-gate=NAME (PatternLockSignal::QGate; plan 5.3b)
-static int g_longCycle = -1;                  // --long-cycle=off|on (plan 5.3n; the setting longcycle); -1: not given
-static int g_plShare = -1;                    // --pl-share=off|on (plan 5.3n; the setting plshare); -1: not given
 static int g_plFill = -1;                     // --pl-fill=off|on (plan 5.3m; the setting plfill); -1: not given
-static int g_barCycle = -1;                   // --bar-cycle=off|on (Design 1; the setting barcycle); -1: not given
-static const char* g_barDump = nullptr;       // --bar-dump=PATH: Design 1's hypotheses and scores
-static const char* g_plGateDump = nullptr;    // --pl-gate-dump=PATH: K_gate's and K_q's choice after each cycle call
 static unsigned g_plViolations = 0;           // the pattern lock signal's invariants, checked as the harness runs
 static const char* g_voteDump = nullptr;      // --vote-dump=PATH: S2's kick+snare vote at each decision (item 8)
 static const char* g_s3Events = nullptr;      // --s3-events=kicks|high|snare (plan 4.28)
@@ -1321,18 +1269,6 @@ FILE* out = nullptr;
 FILE* s3Out = nullptr;
 FILE* plOut = nullptr;
 FILE* plRecOut = nullptr;
-FILE* plShadowOut = nullptr;                    // --pl-shadow
-PatternLockSignal::Shadow* plShadow = nullptr;  // its store (the tracker's, two slots)
-uint32_t plShadowTo = 0;                        // the last shadow's events end (their windows tile the run)
-bool plShadowSeen = false;
-FILE* plMemOut = nullptr;   // --pl-mem-dump
-FILE* plGateOut = nullptr;  // --pl-gate-dump
-FILE* barOut = nullptr;     // --bar-dump
-void onBarScore(uint32_t frame, int h, uint16_t startQ4, float barF, int epochs, float loss) {
-    if (barOut)
-        std::fprintf(barOut, "S,%u,%d,%u,%.9g,%d,%.9g\n", static_cast<unsigned>(frame), h, static_cast<unsigned>(startQ4),
-                     barF, epochs, loss);
-}
 FILE* slotOut = nullptr;    // --slot-dump
 unsigned slotViolations = 0;
 // 4b's comparisons at the current cycle call (SlotCache::compareHook) and whether each slot beat S3 at the last
@@ -1363,7 +1299,7 @@ void slotDump(const float* in, const RhythmSignals& r) {
         if (!empty) bad("off, yet it acted or holds a slot");
     }
     if ((act & SlotCache::A_SEED) &&
-        (!(act & SlotCache::A_RECALL) || (act & SlotCache::A_SAVE) || (mode != SlotCache::ADD && mode != SlotCache::REPLACE) ||
+        (!(act & SlotCache::A_RECALL) || (act & SlotCache::A_SAVE) || mode == SlotCache::OFF ||
          c.active() != c.recalled() || c.active() < 0))
         bad("a seed without its recall, saved back, outside add or replace, or not the active slot");
     if (act & SlotCache::A_SAVE) {
@@ -1384,8 +1320,6 @@ void slotDump(const float* in, const RhythmSignals& r) {
             SlotCache::multiple(r.s3Cycle(), c.slot(k).periodF()) == 0.0f)
             bad("a recall of a slot that didn't beat S3 on two scored cycles in a row, or off S3's family");
     }
-    const bool memC = (r.patternLock().memories() & PatternLockSignal::MEM_C) != 0;
-    if (memC && !(mode == SlotCache::MEM && c.recalled() >= 0)) bad("K_mem's C without a recall in force under mem");
     if (slotOut) {
         auto icStr = [](bool scored, float x) { return scored ? static_cast<double>(x) : NAN; };
         bool any = false;
@@ -1402,23 +1336,12 @@ void slotDump(const float* in, const RhythmSignals& r) {
         slotScoredNow[k] = slotBeatNow[k] = false;
     }
 }
-// K_mem's per-memory readings at the last cycle call (PatternLockSignal::memReadingHook, set with --pl-mem-dump)
-PatternLockSignal::MemReading memReading;
-bool memReadingSeen = false;
-void onMemReading(const PatternLockSignal::MemReading& r) {
-    if (memReadingSeen) {
-        std::fprintf(stderr, "pattern lock memories: two readings in one cycle call\n");
-        g_plViolations++;
-    }
-    memReading = r;
-    memReadingSeen = true;
-}
 // The cycle record against the signal it reports (plan 4.27): read consistently after the call, every field the
 // signal's own, the masks bit for bit, the fold within its bins.
 bool recordOk(const PatternLockSignal& pl, uint32_t frame, PatternLockSignal::Record& rec) {
     if (!pl.record(rec)) return false;
     bool ok = rec.cycle == pl.cycles() && rec.frame == frame && rec.len == pl.len() && rec.locked == pl.locked() &&
-              rec.foldLocked == pl.foldLocked() && rec.variant == pl.variant() && rec.foldLen == pl.foldLen() &&
+              rec.foldLocked == pl.foldLocked() && rec.foldLen == pl.foldLen() &&
               rec.foldLen >= 0 && rec.foldLen <= PatternLockSignal::MAX_BINS && pl.foldRefused() == 0 &&
               (rec.foldLen >= 3 || [&] {
                   for (int j = 0; j < rec.foldLen; j++)
@@ -1453,78 +1376,6 @@ void s5Dump(const float* in, const RhythmSignals& r) {
         std::fprintf(s5Out, "%u,%.9g,%.9g,%.9g\n", static_cast<unsigned>(in[0]), r.sync(), r.syncPhaseMs(),
                      r.syncLastOffsetMs());
 }
-// After a cycle call with the shadow on (plan Part C): the shadow record against the signal it shadows, then its line.
-void shadowDump(const PatternLockSignal& pl, uint32_t frame) {
-    typedef PatternLockSignal PL;
-    const PL::Shadow& sh = plShadow[0];
-    auto bad = [&](const char* what) {
-        std::fprintf(stderr, "pattern lock shadow: frame %u cycle %u: %s\n", static_cast<unsigned>(frame),
-                     static_cast<unsigned>(sh.cycle), what);
-        g_plViolations++;
-    };
-    auto onBit = [](const uint8_t* m, int j) { return ((m[j >> 3] >> (j & 7)) & 1u) != 0; };
-    // the copy the stream takes (slot 1), in the same read as the record
-    PL::Record rec = {};
-    if (!pl.record(rec, &plShadow[0], &plShadow[1]) || std::memcmp(&plShadow[0], &plShadow[1], sizeof(PL::Shadow)) != 0)
-        bad("the stream's copy isn't the store");
-    if (sh.cycle != pl.cycles() || sh.frame != frame || sh.backQ != rec.backQ || sh.pQ != rec.pQ)
-        bad("another cycle than the record's");
-    if (sh.memBias != pl.memBias() || ((sh.gate & PL::Shadow::GATE_SOFT) != 0) != pl.gateSoft() ||
-        ((sh.gate & PL::Shadow::Q_SOFT) != 0) != pl.qSoft() || (sh.gate & ~3u))
-        bad("the bias or a gate's choice isn't the signal's");
-    // the variant's own prediction is its expert's, bit for bit
-    const int v = pl.variant();
-    const int own = v == PL::K_SNARE ? PL::Shadow::SNARE
-                    : v == PL::K_SOFT ? PL::Shadow::SOFT
-                    : v == PL::K_MEM  ? PL::Shadow::MEM
-                    : v == PL::K_GATE ? (pl.gateSoft() ? PL::Shadow::SOFT : PL::Shadow::SNARE)
-                    : v == PL::K_Q    ? (pl.qSoft() ? PL::Shadow::SOFT : PL::Shadow::SNARE)
-                                      : -1;
-    if (own >= 0) {
-        bool same = sh.len[own] == pl.len();
-        for (int j = 0; same && j < PL::MASK_BYTES * 8; j++) same = onBit(sh.mask[own], j) == pl.predicted(j);
-        if (!same) bad("the variant's prediction isn't its expert's");
-    }
-    for (int e = 0; e < PL::Shadow::EXPERTS; e++) {
-        const bool mem = e >= PL::Shadow::F;
-        if (sh.len[e] < (mem ? 0 : 1) || sh.len[e] > PL::MAX_BINS) bad("an expert's length out of range");
-        for (int j = sh.len[e] > 0 ? sh.len[e] : 0; j < PL::MASK_BYTES * 8; j++)
-            if (onBit(sh.mask[e], j)) { bad("a bin past an expert's length"); break; }
-    }
-    // under K_mem with the memory dump, each memory alone is its reading there (C is not with that dump)
-    if (v == PL::K_MEM && memReadingSeen) {
-        static const int k[2] = {0, 1};   // MemReading's F, S3
-        for (int i = 0; i < 2; i++) {
-            const bool present = (memReading.present >> k[i]) & 1u;
-            const int e = PL::Shadow::F + i;
-            bool same = present == (sh.len[e] > 0) && (!present || sh.len[e] == memReading.nb);
-            for (int j = 0; same && j < PL::MASK_BYTES * 8; j++) same = onBit(sh.mask[e], j) == onBit(memReading.masks[k[i]], j);
-            if (!same) bad("a memory alone isn't its reading in the memory dump");
-        }
-    }
-    // the events: the windows tile the run (each from the last one's end, unless it reached back EV_REACH), ascending,
-    // inside their window, at least LATE frames back
-    if ((plShadowSeen && sh.from != plShadowTo && static_cast<int32_t>(sh.to - sh.from) != PL::EV_REACH) ||
-        sh.to != frame - static_cast<uint32_t>(PL::LATE) || static_cast<int32_t>(sh.to - sh.from) > PL::EV_REACH ||
-        sh.events > PL::Shadow::EVENTS || (sh.dropped && sh.events != PL::Shadow::EVENTS))
-        bad("the events' window");
-    for (int i = 0; i < sh.events; i++) {
-        const uint32_t f = frame - sh.evBack[i];
-        const uint8_t kind = sh.evKind[i] & (PL::Shadow::EV_KICK | PL::Shadow::EV_SNARE);
-        if (kind == 0 || (sh.evKind[i] & ~7u) || static_cast<int32_t>(f - sh.from) <= 0 ||
-            static_cast<int32_t>(sh.to - f) < 0 || (i && sh.evBack[i] >= sh.evBack[i - 1]) ||
-            (!(sh.evKind[i] & PL::Shadow::EV_VP) && sh.evP[i] != 0)) {
-            bad("an event out of its window, order or kind");
-            break;
-        }
-    }
-    plShadowTo = sh.to;
-    plShadowSeen = true;
-    char buf[PL::SHADOW_CHARS];
-    const int n = PL::formatShadow(sh, buf);
-    if (n <= 0 || n >= PL::SHADOW_CHARS) bad("the text past SHADOW_CHARS");
-    if (plShadowOut) std::fprintf(plShadowOut, "%s\n", buf);
-}
 // After a cycle call: the pattern lock signal's cycle (plan 4.27), and its invariants.
 void plDump(const float* in, const RhythmSignals& r) {
     const PatternLockSignal& pl = r.patternLock();
@@ -1550,102 +1401,6 @@ void plDump(const float* in, const RhythmSignals& r) {
         }
         std::fprintf(plRecOut, "%s\n", buf);
     }
-    if (plShadow) shadowDump(pl, frame);
-    // K_mem's memories: none for another variant; with any present, the normalised weights sum to 1 (to rounding)
-    const int mem = pl.memories();
-    const int wq = static_cast<int>(
-        std::lround((pl.memWeight(0) + pl.memWeight(1) + pl.memWeight(2) + pl.memWeight(3)) * 255.0f));
-    if ((pl.variant() != PatternLockSignal::K_MEM && mem != 0) || (mem != 0 && (wq < 253 || wq > 257))) {
-        std::fprintf(stderr, "pattern lock memories: frame %u variant %d memories %d weights %d/255\n",
-                     static_cast<unsigned>(frame), pl.variant(), mem, wq);
-        g_plViolations++;
-    }
-    if (plMemOut) {
-        // each memory's own reading: present exactly when K_mem holds it, and the signal's own bins when it is alone
-        const bool kmem = pl.variant() == PatternLockSignal::K_MEM;
-        if (kmem != memReadingSeen || (memReadingSeen && memReading.present != mem)) {
-            std::fprintf(stderr, "pattern lock memories: frame %u, a reading %d with memories %d (variant %d)\n",
-                         static_cast<unsigned>(frame), memReadingSeen ? memReading.present : -1, mem, pl.variant());
-            g_plViolations++;
-        }
-        const PatternLockSignal::MemReading* r = memReadingSeen ? &memReading : nullptr;
-        auto maskBit = [](const uint8_t* m, int j) { return ((m[j >> 3] >> (j & 7)) & 1u) != 0; };
-        if (r && (mem == PatternLockSignal::MEM_F || mem == PatternLockSignal::MEM_S3 || mem == PatternLockSignal::MEM_T)) {
-            const int k = mem == PatternLockSignal::MEM_F ? 0 : (mem == PatternLockSignal::MEM_S3 ? 1 : 2);
-            for (int j = 0; j < PatternLockSignal::MASK_BYTES * 8; j++)
-                if (maskBit(r->masks[k], j) != pl.predicted(j)) {
-                    std::fprintf(stderr, "pattern lock memories: frame %u, memory %d alone reads bin %d unlike the "
-                                 "signal\n", static_cast<unsigned>(frame), k, j);
-                    g_plViolations++;
-                    break;
-                }
-        }
-        std::fprintf(plMemOut, "%u,%d,%d,%d,%d,%d,%.9g,%d", static_cast<unsigned>(frame), mem,
-                     static_cast<int>(std::lround(pl.memWeight(0) * 255.0f)),
-                     static_cast<int>(std::lround(pl.memWeight(1) * 255.0f)),
-                     static_cast<int>(std::lround(pl.memWeight(2) * 255.0f)),
-                     (mem & PatternLockSignal::MEM_T) ? pl.memTemplate() : -1, r ? r->s3PeriodF : 0.0f,
-                     r ? r->s3Nb : 0);
-        for (int k = 0; k < 3; k++) {
-            std::fputc('|', plMemOut);
-            bool first = true;
-            for (int j = 0; r && j < r->nb; j++) {
-                if (!maskBit(r->masks[k], j)) continue;
-                std::fprintf(plMemOut, first ? "%d" : ",%d", j);
-                first = false;
-            }
-        }
-        std::fputc('\n', plMemOut);
-        memReadingSeen = false;
-    }
-    // K_q's choice is RhythmSignals' trust at the report (its gate's rule; plan 5.3b), kept for every variant
-    {
-        const PatternLockSignal::QGate g = PatternLockSignal::qGate();
-        const bool rate = pl.switchRate() >= PatternLockSignal::SW_RATE;
-        const bool low = r.hasTrust() && r.trust() < PatternLockSignal::Q_SOFT;
-        const bool want = g == PatternLockSignal::QG_REP    ? r.hasRepPred() && r.repMap() < PatternLockSignal::Q_SOFT
-                          : g == PatternLockSignal::QG_PEAK ? r.hasPeakiness() && r.peakMap() < PatternLockSignal::Q_SOFT
-                          : g == PatternLockSignal::QG_Q_OR_RATE  ? rate || low
-                          : g == PatternLockSignal::QG_Q_AND_RATE ? rate && low
-                                                                  : low;
-        if (pl.qSoft() != want || pl.gateSoft() != rate) {
-            std::fprintf(stderr, "pattern lock choice: frame %u, K_q soft %d (want %d), K_gate soft %d (rate %g)\n",
-                         static_cast<unsigned>(frame), pl.qSoft() ? 1 : 0, want ? 1 : 0, pl.gateSoft() ? 1 : 0,
-                         pl.switchRate());
-            g_plViolations++;
-        }
-    }
-    // Design 1: K_soft folded on softBarF() whenever it was read at this report (lastMultiple 0: a hypothesis's bar)
-    {
-        const BarCycle& bc = pl.barCycle();
-        const float period = pl.cyclePeriod();
-        const int v = pl.variant();
-        const bool soft = v == PatternLockSignal::K_SOFT || (v == PatternLockSignal::K_GATE && pl.gateSoft()) ||
-                          (v == PatternLockSignal::K_Q && pl.qSoft());
-        const float today = period * static_cast<float>(PatternLockSignal::barMultiple(period));
-        const bool d1 = pl.softBarF(period) != today;
-        if ((soft && pl.len() > 1 && (pl.lastMultiple() == 0) != d1) || (!bc.on() && d1) ||
-            (bc.count() > BarCycle::N) || (bc.count() > 0 && bc.chosen() < 0)) {
-            std::fprintf(stderr, "bar cycle invariant: frame %u on %d soft %d multiple %d softbar %g today %g\n",
-                         static_cast<unsigned>(frame), bc.on() ? 1 : 0, soft ? 1 : 0, pl.lastMultiple(),
-                         pl.softBarF(period), today);
-            g_plViolations++;
-        }
-        if (barOut) {
-            float w[BarCycle::N] = {0, 0, 0, 0};
-            if (bc.count() > 0) bc.weights(w);
-            std::fprintf(barOut, "C,%u,%d,%d,%d,%.9g,%.9g|", static_cast<unsigned>(frame), bc.count(), bc.chosen(),
-                         bc.trackerFamily(), pl.softBarF(period), period);
-            for (int h = 0; h < bc.count(); h++)
-                std::fprintf(barOut, "%s%.9g:%d:%d:%.9g:%.9g", h ? ";" : "", bc.beat(h), bc.beats(h), bc.offset16(h),
-                             w[h], bc.h2(h));
-            std::fputc('\n', barOut);
-        }
-    }
-    if (plGateOut)
-        std::fprintf(plGateOut, "%u,%.9g,%d,%d,%.9g,%d,%d,%.9g,%d,%.9g\n", static_cast<unsigned>(frame), pl.switchRate(),
-                     pl.gateSoft() ? 1 : 0, r.hasTrust() ? 1 : 0, r.trust(), pl.qSoft() ? 1 : 0, r.hasRepPred() ? 1 : 0,
-                     r.repMap(), r.hasPeakiness() ? 1 : 0, r.peakMap());
     if (!plOut) return;
     std::fprintf(plOut, "%u,%.6g,%.6g,%d,%d,%d,%d,%u|", static_cast<unsigned>(frame), pl.cycleBack(), pl.cyclePeriod(),
                  len, pl.locked() ? 1 : 0, pl.hits(), pl.historyLength(), static_cast<unsigned>(pl.runSplits()));
@@ -1855,53 +1610,10 @@ int main(int rawArgc, char** rawArgv) {
                 g_plRecord = eq + 1;
                 continue;
             }
-            if (std::strncmp(a, "--pl-shadow=", 12) == 0) {
-                g_plShadow = eq + 1;
-                continue;
-            }
-            if (std::strncmp(a, "--pl-mem-dump=", 14) == 0) {
-                g_plMemDump = eq + 1;
-                continue;
-            }
-            if (std::strncmp(a, "--pl-gate-dump=", 15) == 0) {
-                g_plGateDump = eq + 1;
-                continue;
-            }
-            if (std::strncmp(a, "--long-cycle=", 13) == 0) {
-                const char* v = eq + 1;
-                g_longCycle = std::strcmp(v, "off") == 0 ? 0 : (std::strcmp(v, "on") == 0 ? 1 : -2);
-                if (g_longCycle < 0) return usage();
-                continue;
-            }
-            if (std::strncmp(a, "--pl-share=", 11) == 0) {
-                const char* v = eq + 1;
-                g_plShare = std::strcmp(v, "off") == 0 ? 0 : (std::strcmp(v, "on") == 0 ? 1 : -2);
-                if (g_plShare < 0) return usage();
-                continue;
-            }
             if (std::strncmp(a, "--pl-fill=", 10) == 0) {
                 const char* v = eq + 1;
                 g_plFill = std::strcmp(v, "off") == 0 ? 0 : (std::strcmp(v, "on") == 0 ? 1 : -2);
                 if (g_plFill < 0) return usage();
-                continue;
-            }
-            if (std::strncmp(a, "--bar-cycle=", 12) == 0) {
-                const char* v = eq + 1;
-                g_barCycle = std::strcmp(v, "off") == 0 ? 0 : (std::strcmp(v, "on") == 0 ? 1 : -2);
-                if (g_barCycle < 0) return usage();
-                continue;
-            }
-            if (std::strncmp(a, "--bar-dump=", 11) == 0) {
-                g_barDump = eq + 1;
-                continue;
-            }
-            if (std::strncmp(a, "--pl-q-gate=", 12) == 0) {
-                static const char* const names[PatternLockSignal::QG_GATES] = {"q", "rep", "peak", "q_or_rate",
-                                                                               "q_and_rate"};
-                g_plQGate = -1;
-                for (int k = 0; k < PatternLockSignal::QG_GATES; k++)
-                    if (std::strcmp(eq + 1, names[k]) == 0) g_plQGate = k;
-                if (g_plQGate < 0) return usage();
                 continue;
             }
             if (std::strncmp(a, "--pl-dump=", 10) == 0) {
@@ -1914,15 +1626,6 @@ int main(int rawArgc, char** rawArgv) {
             }
             if (std::strncmp(a, "--s5-dump=", 10) == 0) {
                 g_s5Dump = eq + 1;
-                continue;
-            }
-            if (std::strncmp(a, "--pl-variant=", 13) == 0) {
-                static const char* const names[PatternLockSignal::VARIANTS] = {"K", "K_freeze", "K_hold", "K_snare",
-                                                                                "K_soft", "K_gate", "K_mem", "K_q"};
-                g_plVariant = -1;
-                for (int k = 0; k < PatternLockSignal::VARIANTS; k++)
-                    if (std::strcmp(eq + 1, names[k]) == 0) g_plVariant = k;
-                if (g_plVariant < 0) return usage();
                 continue;
             }
             if (std::strncmp(a, "--pattern-dump=", 15) == 0) {
@@ -1990,7 +1693,6 @@ int main(int rawArgc, char** rawArgv) {
                 g_slotCache = std::strcmp(v, "off") == 0       ? SlotCache::OFF
                               : std::strcmp(v, "add") == 0     ? SlotCache::ADD
                               : std::strcmp(v, "replace") == 0 ? SlotCache::REPLACE
-                              : std::strcmp(v, "mem") == 0     ? SlotCache::MEM
                                                                : -1;
                 if (g_slotCache < 0) return usage();
                 continue;
@@ -2059,14 +1761,6 @@ int main(int rawArgc, char** rawArgv) {
                 if (g_familyFilter < 0 || g_familyFilter > 2) return usage();
                 continue;
             }
-            if (std::strncmp(a, "--pl-mem-bias=", 14) == 0) {
-                // the chips' setting: an integer 0..MEM_BIAS_MAX, anything else refused
-                char* end = nullptr;
-                const long b = std::strtol(eq + 1, &end, 10);
-                if (end == eq + 1 || *end != '\0' || b < 0 || b > PatternLockSignal::MEM_BIAS_MAX) return usage();
-                g_plMemBias = static_cast<int>(b);
-                continue;
-            }
             char* vEnd = nullptr;
             const double v = std::strtod(eq + 1, &vEnd);
             if (vEnd == eq + 1 || *vEnd != '\0') return usage();
@@ -2081,7 +1775,6 @@ int main(int rawArgc, char** rawArgv) {
             else if (std::strncmp(a, "--no-kick-gate=", 15) == 0) g_noKickGate = v;
             else if (std::strncmp(a, "--no-snare=", 11) == 0) g_noSnare = v;
             else if (std::strncmp(a, "--pl-lock-off=", 14) == 0) g_plLockOff = v;
-            else if (std::strncmp(a, "--pl-mem-templates=", 19) == 0) g_plMemTemplates = v;
             else if (std::strncmp(a, "--slot-clear-on-switch=", 23) == 0) g_slotClear = v;
             else if (std::strncmp(a, "--beat-gate-trust=", 18) == 0) g_beatGateTrust = v;
             else if (std::strncmp(a, "--onset-max-frames=", 19) == 0) g_onsetMaxFrames = v;
@@ -2158,15 +1851,8 @@ int main(int rawArgc, char** rawArgv) {
     if (g_noKickEvidence > 0) tracker.setKickEvidenceForTest(false);
     if (g_noKickGate > 0) tracker.setKickGateForTest(false);
     if (g_noSnare > 0) tracker.setSnareForTest(false);
-    if (g_plVariant >= 0) tracker.patternLockVariant = static_cast<uint8_t>(g_plVariant);
     if (g_plLockOff > 0) tracker.setPatternLockOffForTest(static_cast<int>(g_plLockOff));
-    if (g_plMemBias >= 0) tracker.patternLockMemBias = static_cast<uint8_t>(g_plMemBias);
-    if (g_plMemTemplates > 0) PatternLockSignal::memTemplates() = true;
-    if (g_plQGate >= 0) PatternLockSignal::qGate() = static_cast<PatternLockSignal::QGate>(g_plQGate);
-    if (g_longCycle >= 0) tracker.longCycle = g_longCycle == 1;
-    if (g_plShare >= 0) tracker.patternLockShare = g_plShare == 1;
     if (g_plFill >= 0) tracker.patternLockFill = g_plFill == 1;
-    if (g_barCycle >= 0) tracker.barCycle = g_barCycle == 1;
     if (g_snareDump) {
         SnareDump::out = std::fopen(g_snareDump, "w");
         if (!SnareDump::out) {
@@ -2271,47 +1957,12 @@ int main(int rawArgc, char** rawArgv) {
             return 2;
         }
     }
-    if (g_plMemDump) {
-        SignalsTrace::plMemOut = std::fopen(g_plMemDump, "w");
-        if (!SignalsTrace::plMemOut) {
-            std::fprintf(stderr, "cannot open %s\n", g_plMemDump);
-            return 2;
-        }
-        PatternLockSignal::memReadingHook() = SignalsTrace::onMemReading;
-    }
-    if (g_barDump) {
-        SignalsTrace::barOut = std::fopen(g_barDump, "w");
-        if (!SignalsTrace::barOut) {
-            std::fprintf(stderr, "cannot open %s\n", g_barDump);
-            return 2;
-        }
-        PatternLockSignal::barScoreHook() = SignalsTrace::onBarScore;
-    }
-    if (g_plGateDump) {
-        SignalsTrace::plGateOut = std::fopen(g_plGateDump, "w");
-        if (!SignalsTrace::plGateOut) {
-            std::fprintf(stderr, "cannot open %s\n", g_plGateDump);
-            return 2;
-        }
-    }
     if (g_plRecord) {
         SignalsTrace::plRecOut = std::fopen(g_plRecord, "w");
         if (!SignalsTrace::plRecOut) {
             std::fprintf(stderr, "cannot open %s\n", g_plRecord);
             return 2;
         }
-    }
-    // the shadow record (plan Part C): the chips' plshadow, with the harness's own two-slot store
-    static PatternLockSignal::Shadow shadowStore[2] = {};
-    if (g_plShadow) {
-        SignalsTrace::plShadowOut = std::fopen(g_plShadow, "w");
-        if (!SignalsTrace::plShadowOut) {
-            std::fprintf(stderr, "cannot open %s\n", g_plShadow);
-            return 2;
-        }
-        SignalsTrace::plShadow = shadowStore;
-        tracker.setPlShadowStore(shadowStore);
-        tracker.patternLockShadow = true;
     }
     if (g_verifierDump) {
         g_verifierOut = std::fopen(g_verifierDump, "w");
@@ -2512,11 +2163,7 @@ int main(int rawArgc, char** rawArgv) {
     PhaseCheck::tracker = &tracker;
     PhaseS5::hook() = PhaseCheck::hook;
     if (g_slotClear > 0 && g_slotCache <= SlotCache::OFF) {
-        std::fprintf(stderr, "--slot-clear-on-switch needs --slot-cache=add|replace|mem (plan 5.3d)\n");
-        return 2;
-    }
-    if (g_slotCache == SlotCache::MEM && g_plMemDump) {
-        std::fprintf(stderr, "--slot-cache=mem is not with --pl-mem-dump: its lines hold F, S3 and T only (plan 5.3d)\n");
+        std::fprintf(stderr, "--slot-clear-on-switch needs --slot-cache=add|replace (plan 5.3d)\n");
         return 2;
     }
     if (g_slotCache > 0) SlotCache::mode() = static_cast<SlotCache::Mode>(g_slotCache);
@@ -2666,16 +2313,12 @@ int main(int rawArgc, char** rawArgv) {
     if (SignalsTrace::out) closeOut(SignalsTrace::out);
     if (SignalsTrace::s3Out) closeOut(SignalsTrace::s3Out);
     if (SignalsTrace::plOut) closeOut(SignalsTrace::plOut);
-    if (SignalsTrace::plMemOut) closeOut(SignalsTrace::plMemOut);
-    if (SignalsTrace::plGateOut) closeOut(SignalsTrace::plGateOut);
     if (SnareDump::out) closeOut(SnareDump::out);
     if (SnareDump::fullOut) closeOut(SnareDump::fullOut);
     if (SnareDump::restartsOut) closeOut(SnareDump::restartsOut);
     if (FrameDump::out) closeOut(FrameDump::out);
     if (SignalsTrace::plRecOut) closeOut(SignalsTrace::plRecOut);
-    if (SignalsTrace::plShadowOut) closeOut(SignalsTrace::plShadowOut);
     if (LevelDump::out) closeOut(LevelDump::out);
-    if (SignalsTrace::barOut) closeOut(SignalsTrace::barOut);
     if (AcfTraceDump::out) closeOut(AcfTraceDump::out);
     if (RhythmOracle::dump) closeOut(RhythmOracle::dump);
     if (TatumFilter::dump) closeOut(TatumFilter::dump);

@@ -292,25 +292,11 @@ void SerialConsole::registerTrackerSettings() {
         "Beat-synced effects gate on the trust Q, not rhythmStrength (plan 4a; runtime only)");
     settings_.registerBool("plpfoldfrac", &audioCtrl_->plpFoldFractional, "tracker",
         "Fold accent + pattern at the fractional period (plan 4g; 0 = integer, the old fold)");
-    settings_.registerUint8("plvariant", &audioCtrl_->patternLockVariant, "tracker",
-        "Pattern lock signal's predicted hits (plan 4.27; its lock gates votememory 1): 0 K, 1 K_freeze, 2 K_hold, 3 K_snare, 4 K_soft, 5 K_gate, 6 K_mem, 7 K_q",
-        0, PatternLockSignal::VARIANTS - 1);
-    settings_.registerUint8("plmembias", &audioCtrl_->patternLockMemBias, "tracker",
-        "K_mem's bias b: memory weights max(H, 1e-3)^-b (plan 5.3; reported only; 0 = equal weights)",
-        0, PatternLockSignal::MEM_BIAS_MAX);
-    settings_.registerBool("barcycle", &audioCtrl_->barCycle, "tracker",
-        "Part C Design 1: bar-cycle filter picks K_soft's cycle (reported only; runtime only, off by default)");
     settings_.registerBool("plfill", &audioCtrl_->patternLockFill, "tracker",
         "Pattern lock: fill its gaps from hits repeated a bar apart with a high score (plan 5.3m; runtime only, off by default)");
-    settings_.registerBool("plshare", &audioCtrl_->patternLockShare, "tracker",
-        "Pattern lock: K_soft's beats share their evidence round the bar (plan 5.3n; runtime only, off by default)");
-    settings_.registerBool("longcycle", &audioCtrl_->longCycle, "tracker",
-        "Tempo: each input's own strongest repeat above the beat range is a candidate (plan 5.3n; runtime only, off by default)");
     settings_.registerUint8("tatumperiod", &audioCtrl_->tatumPeriod, "tracker",
         "H2, the hi-hat grid as period evidence (plan 5.3h; runtime only): 0 off, 1 the candidates' beat in the tatum's family, 2 the whole period",
         0, TatumPeriod::MODES - 1);
-    settings_.registerBool("plshadow", &audioCtrl_->patternLockShadow, "tracker",
-        "Pattern lock shadow record (plan Part C; reported only): every expert's mask and the lock's events per cycle, stream pls");
 
     // Rhythm activation
     settings_.registerFloat("activationthreshold", &audioCtrl_->activationThreshold, "tracker",
@@ -1443,14 +1429,8 @@ void SerialConsole::restoreDefaults() {
         audioCtrl_->plpDecayRate = 0.2f;
         audioCtrl_->plpFoldFractional = true;  // plan 4g (runtime only, not persisted)
         audioCtrl_->beatGateTrust = false;     // plan 4a (runtime only, not persisted)
-        audioCtrl_->patternLockVariant = PatternLockSignal::DEFAULT_VARIANT;   // plan 4.27 (runtime only)
-        audioCtrl_->patternLockMemBias = PatternLockSignal::MEM_BIAS;          // plan 5.3 (runtime only)
         audioCtrl_->patternLockFill = false;                                   // plan 5.3m (runtime only)
-        audioCtrl_->patternLockShare = false;                                  // plan 5.3n (runtime only)
-        audioCtrl_->longCycle = false;                                         // plan 5.3n (runtime only)
-        audioCtrl_->barCycle = false;                                          // Part C Design 1 (runtime only)
         audioCtrl_->tatumPeriod = TatumPeriod::OFF;                            // plan 5.3h (runtime only)
-        audioCtrl_->patternLockShadow = false;                                 // plan Part C (runtime only)
         // Pulse detection
         audioCtrl_->pulseOnsetFloor = AudioTracker::PULSE_ONSET_FLOOR_DEFAULT;
         audioCtrl_->fluxPeakWeight = OnsetPeakLevel::WEIGHT_DEFAULT;
@@ -1925,23 +1905,11 @@ void SerialConsole::streamTick() {
         line.println(F("}"));
     }
 
-    // The pattern lock's shadow record (plan Part C): its store is allocated here, on the loop task, the first time
-    // plshadow is on (the listener computes nothing without it); a refusal is logged once and json info shows it.
-    const bool plShadowOn = audioCtrl_ && audioCtrl_->patternLockShadow;
-    if (plShadowOn && !plShadowAllocFailed_ && !audioCtrl_->plShadowStore() && !audioCtrl_->allocPlShadow()) {
-        plShadowAllocFailed_ = true;
-        BLINKY_SERIAL.print(F("[FALLBACK] plshadow: the heap refused the shadow record's store ("));
-        BLINKY_SERIAL.print(AudioTracker::plShadowBytes());
-        BLINKY_SERIAL.println(F(" B): no pls"));
-    }
-    // A line may carry the shadow record while it is on: its reserve grows by the record's longest.
-    const size_t lineReserve = STREAM_LINE_RESERVE + (plShadowOn ? PLS_RESERVE : 0);
-
     // Audio streaming at ~20Hz (normal) or ~100Hz (fast mode for testing)
     // Skip when NN-only stream is active (saves serial bandwidth for mel bands)
     uint16_t period = streamFast_ ? STREAM_FAST_PERIOD_MS : STREAM_PERIOD_MS;
     // cppcheck-suppress knownConditionTrueFalse  // always room off the nRF52840 (no SerialOut)
-    if (streamEnabled_ && mic_ && (now - streamLastMs_ >= period) && !streamRoom(lineReserve)) {
+    if (streamEnabled_ && mic_ && (now - streamLastMs_ >= period) && !streamRoom()) {
         streamLastMs_ = now;  // this period's line is skipped, counted
         streamLineDropped();
     } else if (streamEnabled_ && mic_ && (now - streamLastMs_ >= period)) {
@@ -2176,12 +2144,8 @@ void SerialConsole::streamTick() {
                     line.print(F(",\"sf\":"));
                     line.print(sf);
                     PatternLockSignal::Record rec;
-                    // The shadow record (plan Part C, "pls"; PatternLockSignal::writeShadow) while plshadow is on: copied
-                    // with the cycle record in one consistent read (slot 0 into slot 1, the loop's own), and sent with
-                    // it when it is that report's (a report before the store existed, or with plshadow off, has none).
-                    PatternLockSignal::Shadow* const shStore = plShadowOn ? audioCtrl_->plShadowStore() : nullptr;
                     // false before the first report, or while the audio core is inside a report: the next line sends it
-                    if (pl.record(rec, shStore, shStore ? shStore + 1 : nullptr) &&
+                    if (pl.record(rec) &&
                         (!plRecordSent_ || rec.cycle != plRecordCycle_ || rec.frame != plRecordFrame_)) {
                         struct ToLine {
                             LineBuffer& l;
@@ -2189,10 +2153,6 @@ void SerialConsole::streamTick() {
                         } toLine = {line};
                         line.print(F(",\"plr\":"));
                         PatternLockSignal::writeRecord(rec, toLine);
-                        if (shStore && shStore[1].cycle == rec.cycle && shStore[1].frame == rec.frame) {
-                            line.print(F(",\"pls\":"));
-                            PatternLockSignal::writeShadow(shStore[1], toLine);
-                        }
                         plRecordCycle_ = rec.cycle;
                         plRecordFrame_ = rec.frame;
                         plRecordSent_ = true;
@@ -2246,9 +2206,9 @@ void SerialConsole::streamTick() {
         line.println(F("}"));
         StreamCost::line().add(
             (DefaultHal::time().costTicks() - t0) / DefaultHal::time().costTicksPerUs(), millis());
-        // streamRoom() reserved lineReserve for this line (STREAM_LINE_RESERVE, and the shadow record's while plshadow
-        // is on): a longer one could stall mid-line again.
-        BLINKY_ASSERT_ONCE(line.lastLineLength() <= lineReserve,
+        // streamRoom() reserved STREAM_LINE_RESERVE for this line: a longer one could stall
+        // mid-line again.
+        BLINKY_ASSERT_ONCE(line.lastLineLength() <= STREAM_LINE_RESERVE,
                            "SerialConsole: a stream line is longer than its reserve (STREAM_LINE_RESERVE)");
     }
 

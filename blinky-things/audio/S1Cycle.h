@@ -7,9 +7,9 @@
 // At each ACF decision, while RhythmSignals' S1 has a lock (lockOf(): locked() with its lockPeriod(); before the first
 // lock lockPeriod() follows every decision, which is not a lock), the period in force is chosen only from the
 // candidates in the lock's family:
-//   FAMILY (1)  the lock's x1/x2/x4 family (RhythmSignals::sameFamily, 4% inclusive, cross-multiplied);
+//   FAMILY (1)  the lock's x1 to x8 family (RhythmSignals::sameFamily, 4% inclusive, cross-multiplied);
 //   OWN (2)     the lock's own multiple (RhythmSignals::ratioOne), and when none is scored, its family (a secondary row:
-//               holding the multiple lost -0.040 under K_gate, plan 9 "Holding the period under K_gate").
+//               holding the multiple lost -0.040, plan 9 "Holding the period under K_gate").
 // None in the family, or no lock: every candidate (abstain), today's choice. Among those kept, today's rule picks:
 // pass 2's running best (the highest score, the first of equal ones, in the candidates' order), kept here beside the
 // tracker's own (AudioTracker::acfScoreCandidates offers each scored candidate that would improve a kept best). The

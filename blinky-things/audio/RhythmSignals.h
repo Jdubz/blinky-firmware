@@ -24,7 +24,7 @@
 // The pattern lock signal for the LEDs (PatternLockSignal.h, plan 4.27) rides on these: the gated kick events and the
 // snare events feed its rings, and each cycle call checks the cycle that ended and predicts the next one's hits.
 // 4b's slot cache (SlotCache.h, plan 5.3d; a host switch, the chips run it OFF) rides on S3's cycles: earlier sections'
-// posteriors, a recall seeding S3 or read by K_MEM as a fourth memory.
+// posteriors, a recall seeding S3.
 //
 // No NaN anywhere: the firmware core builds with -Ofast (-ffinite-math-only), which lets the compiler
 // drop NaN tests, so "not measured" is an explicit flag (has...()) and no arithmetic can make a NaN.
@@ -109,13 +109,14 @@ public:
     static constexpr int IOI_BINS = 74;   // ceil((IOI_MAX - IOI_MIN) / IOI_BIN)
     static constexpr int IOI_MIN_COUNT = 4;
     static constexpr float FAMILY_TOL = 0.04f;
-    static_assert(PatternLockSignal::MEM_TOL == FAMILY_TOL, "K_MEM reads S3 at S3's family tolerance");
+    // A family's largest multiple: the longest cycle the tracker offers is 8 beats (the long-cycle candidates, plan 5.3n)
+    // and the shortest one beat. At x4, one beat and a two-bar cycle of the same music read as two tempos, and S1 switched
+    // between them (A11, 2026-12-30).
+    static constexpr int FAMILY_MAX = 8;
     static_assert(TATUM_MUTANT != 0 || Tatum::FAMILY_TOL == FAMILY_TOL, "the hi-hat grid's families are S1's");
     static_assert(VerifierVote::ALPHA == SnareCfgTarget::ALPHA && VerifierVote::Q_STEP == SnareCfgTarget::Q_STEP,
                   "4e's quantile moves at the snare normaliser's rates");
     static_assert(SlotCache::TOL == FAMILY_TOL, "4b's slots are read in S3's remap family");
-    static_assert(SlotCache::SAVE_Q == PatternLockSignal::Q_SOFT, "4b's save gate is the maps' decision point, K_Q's");
-    static_assert(BarCycle::TOL == FAMILY_TOL, "Design 1's families are S1's and S3's");
     static constexpr float T_SWITCH = 4.5f * FPS;      // S1 window (frames)
     static constexpr float FULL_TOL = 0.15f * FPS;     // S1: the window is full once its run spans T_switch - 0.15 s
     // S1 reads at most one decision per S1_MIN_GAP frames (96 ms), so the 48-entry window holds every decision of the
@@ -160,10 +161,6 @@ public:
     float peakiness() const { return peakiness_; }
     bool hasPeakiness() const { return havePeak_; }
     float trust() const { return trust_; }           // Q (has: once a map input is available)
-    // Q's two map values as of the last update (has: hasPeakiness(), hasRepPred()), without Q's rise filter: the
-    // pattern lock's host-only gates (PatternLockSignal::qGate(), plan 5.3b)
-    float peakMap() const { return peakMap_; }
-    float repMap() const { return repMap_; }
     // S5 (plan 4.8): synchrony, the running signed offset (ms, + late) and the last event's own offset (has: once an
     // event was placed), and the events placed.
     float sync() const { return sync_.s; }
@@ -241,23 +238,11 @@ public:
         if (!on) { snare_.reset(); pickFill_ = 0; }
     }
 
-    // The pattern lock signal (plan 4.27; reported only): predicted hits, the lock and its history. Host and test
-    // switches: the predicted-hits rule (PatternLockSignal::Variant) and the misses that turn the lock off.
+    // The pattern lock signal (plan 4.27): predicted hits, the lock and its history. A host and test switch: the misses
+    // that turn the fold's lock off.
     const PatternLockSignal& patternLock() const { return pl_; }
-    bool setPatternLockVariant(uint8_t v) { return pl_.setVariant(v); }
-    bool setPatternLockMemBias(uint8_t b) { return pl_.setMemBias(b); }
     void setPatternLockOff(int n) { pl_.setLockOff(n); }
-    // Part C's Design 1, the bar-cycle filter for K_soft's cycle (BarCycle.h; the setting barcycle, off by default):
-    // the switch, a decision's families, and each frame's step of the spread fold (scratch as onCycle's).
-    void setBarCycle(bool on) { pl_.setBarCycle(on); }
     void setPatternLockFill(bool on) { pl_.setFill(on); }   // plan 5.3m, the setting plfill
-    void setPatternLockShare(bool on) { pl_.setShare(on); }   // plan 5.3n, the setting plshare
-    template <class F>
-    void refreshBarH2(F factor) { pl_.refreshBarH2(factor); }
-    void onBarDecision(uint32_t frame, const BarCycle::Family* f, int nf, int trk, float cycleF) {
-        pl_.onBarDecision(frame, f, nf, trk, cycleF);
-    }
-    void onBarFrame(uint32_t frame, float* scratchA, float* scratchB) { pl_.barStep(frame, scratchA, scratchB); }
     // S2's kick+snare vote at a decision (plan 4.6; onDecision's fifth vote): the mode of the merged kick and high-band
     // event intervals, 0 when it abstains. hasEvidence: a kick event at most 2 s back (S1's and S2's evidence gate).
     // Host reads (the harness's --vote-dump, item 8's family series): the chip's own vote, no mirror.
@@ -292,10 +277,10 @@ public:
         if (!snareOn_) return;
         const uint32_t events = snare_.events(), decided = snare_.decided();
         snare_.step(frame, in);
-        // every scored candidate, weighted by the hit score (K_soft's train)
+        // every scored candidate, weighted by the hit score (the pattern lock's train)
         if (snare_.decided() != decided && snare_.lastScored()) pl_.onCandidate(snare_.lastFrame(), snare_.pHit());
         if (snare_.events() != events) {
-            pl_.onSnare(snare_.lastFrame());   // a decided snare event (K_snare's train)
+            pl_.onSnare(snare_.lastFrame());   // a decided snare event: the lock's check
 #ifdef BLINKY_HOST_HARNESS
             if (s3Events == S3_SNARE) highs_.push(snare_.lastFrame());   // S3's events (host only): its candidate frame
 #endif
@@ -306,9 +291,6 @@ public:
     // The onset verifier: one picked onset at `frame` (AudioTracker::pickOnset's pulse), called before onSnareFrame for
     // the same frame, whose step may start the un-biased candidate at that frame.
     void onPick(uint32_t frame) {
-#if BC_MUTANT == 6
-        pl_.onBiasedPick(frame);   // Design 1's mutant 6: the biased picker's onsets as its target
-#endif
         if (!snareOn_ && VER_MUTANT != 4) return;
         verPicks_++;
         // settlePicks leaves at most 2 waiting (the pending candidate's frame and one after it), so the ring can't fill
@@ -421,9 +403,8 @@ public:
     // arrays of PatternLockSignal::MAX_BINS floats the pattern lock's fold may overwrite (AudioTracker's
     // updatePlpAnalysis buffers, idle here); without them it predicts nothing. fold, foldLen: the pattern the tracker
     // holds at this report (the one onPattern just read; nullptr: none), the pattern lock's reference.
-    // shadow: the pattern lock's shadow record store (plan Part C; PatternLockSignal::Shadow), or nullptr (the default).
     void onCycle(uint32_t frame, float back, float periodF, float* scratchA = nullptr, float* scratchB = nullptr,
-                 const float* fold = nullptr, int foldLen = 0, PatternLockSignal::Shadow* shadow = nullptr) {
+                 const float* fold = nullptr, int foldLen = 0) {
 #ifdef BLINKY_HOST_HARNESS
         // A coupled run (restartReplay): the snare score's normaliser restarts where the reference run's S3 signalled a
         // new track, at this call (there, inside scoreCycle below; nothing in between reads the snare score).
@@ -432,8 +413,6 @@ public:
             if (newTrackHook) newTrackHook();
         }
 #endif
-        // mutant 39 (PatternLockSignal.h's numbering): K_MEM reads S3 before it learns the cycle that ended
-        if (PL_MUTANT == 39) patternLockCycle(frame, back, periodF, scratchA, scratchB, fold, foldLen, shadow);
         // cppcheck-suppress knownConditionTrueFalse ; a host switch: the harness sets it, the chips never do
         const bool slotsOn = SlotCache::mode() != SlotCache::OFF;
         if (slotsOn) slots_.begin();
@@ -464,7 +443,7 @@ public:
         // without one. Until 2026-12-05 the chip took L after the call, locked or not.
         prevLock_ = (locked_ && (float)(int32_t)(frame - lockFrame_) >= back) ? L_ : 0.0f;
         prevSw_ = switches_;   // the lock's identity: S1's switches so far (S3's "same lock", s3Remap)
-        if (PL_MUTANT != 39) patternLockCycle(frame, back, periodF, scratchA, scratchB, fold, foldLen, shadow);
+        patternLockCycle(frame, back, periodF, scratchA, scratchB, fold, foldLen);
     }
 
     void onPattern(const float* p, int n) {
@@ -488,7 +467,9 @@ public:
     static bool sameFamily(float a, float b) {
         if (!(a > 0.0f && b > 0.0f)) return false;
         const float hi = a > b ? a : b, lo = a > b ? b : a;
-        return within(hi, lo) || within(hi, 2.0f * lo) || within(hi, 4.0f * lo);
+        for (int m = 1; m <= FAMILY_MAX; m *= 2)
+            if (within(hi, (float)m * lo)) return true;
+        return false;
     }
     static bool ratioOne(float a, float b) {
         const float hi = a > b ? a : b, lo = a > b ? b : a;
@@ -496,18 +477,11 @@ public:
     }
 
 private:
-    // The pattern lock's cycle report, after S3 learned the cycle that ended: S3's counts go to K_MEM as a read-only
-    // view (plan 5.3 as designed), none while S3 is inactive; the trust as of this report (Q after the cycle's update)
-    // to K_Q (plan 5.3b).
+    // The pattern lock's cycle report.
     void patternLockCycle(uint32_t frame, float back, float periodF, float* scratchA, float* scratchB, const float* fold,
-                          int foldLen, PatternLockSignal::Shadow* shadow) {
+                          int foldLen) {
         RsProfScope prof(RsProfile::PATTERN_LOCK);
-        const PatternLockSignal::MemoryView s3 = {alpha_, beta_, nb_, cycle_};
-        const PatternLockSignal::TrustView q = {haveTrust_, trust_, haveRep_, repMap_, havePeak_, peakMap_};
-        // 4b MEM: the recall in force, K_MEM's fourth memory C (plan 5.3d)
-        const SlotCache::Slot* c =
-            SlotCache::mode() == SlotCache::MEM && slots_.recalled() >= 0 ? &slots_.slot(slots_.recalled()) : nullptr;
-        pl_.onCycle(frame, back, periodF, scratchA, scratchB, fold, foldLen, s3Active_ ? &s3 : nullptr, &q, c, shadow);
+        pl_.onCycle(frame, back, periodF, scratchA, scratchB, fold, foldLen);
     }
 
     // --- online Böck picker (the Python pick_events, causal) ---
@@ -712,12 +686,12 @@ private:
         }
     }
 
-    // g moved by x1, x2 or x4 (either way) to the value nearest c, if within FAMILY_TOL of c (within(), inclusive);
+    // g moved by x1, x2, x4 or x8 (either way) to the value nearest c, if within FAMILY_TOL of c (within(), inclusive);
     // else 0.
     static float foldTo(float g, float c) {
-        const float fs[5] = {1.0f, 2.0f, 0.5f, 4.0f, 0.25f};
+        const float fs[7] = {1.0f, 2.0f, 0.5f, 4.0f, 0.25f, 8.0f, 0.125f};
         float best = 0.0f, bestErr = 1e30f;
-        for (int i = 0; i < 5; i++) {
+        for (int i = 0; i < 7; i++) {
             const float v = g * fs[i];
             const float err = fabsf(v - c);
             if (within(v, c) && err < bestErr) { best = v; bestErr = err; }
@@ -726,8 +700,8 @@ private:
     }
 
     // The largest family among gs (first-seen order breaks ties): its size; rep = its latest member. Each family keeps
-    // a centroid; a value joins if, folded by x1/x2/x4, it is within FAMILY_TOL of it (rhythm_ref._families): jitter
-    // stays one family and x2 steps can't chain one past x4.
+    // a centroid; a value joins if, folded by x1 to x8, it is within FAMILY_TOL of it (rhythm_ref._families): jitter
+    // stays one family and x2 steps can't chain one past x8.
     static int topFamily(const float* gs, int n, float& rep, float& centroid) {
         float cent[SUP_WIN], reps[SUP_WIN];
         uint8_t counts[SUP_WIN];
@@ -769,11 +743,11 @@ private:
         below_ = 0;
     }
 
-    // periodF's multiple of the lock (1/4, 1/2, 1, 2 or 4; sameFamily's test), 0 with no lock or off its family.
+    // periodF's multiple of the lock (1/8 to 8, a power of two; sameFamily's test), 0 with no lock or off its family.
     static float lockMultiple(float periodF, float lock) {
         if (!(lock > 0.0f && periodF > 0.0f)) return 0.0f;
         const float hi = periodF > lock ? periodF : lock, lo = periodF > lock ? lock : periodF;
-        for (float m = 1.0f; m <= 4.0f; m *= 2.0f)
+        for (float m = 1.0f; m <= (float)FAMILY_MAX; m *= 2.0f)
             if (within(hi, m * lo)) return periodF >= lock ? m : 1.0f / m;
         return 0.0f;
     }
@@ -795,17 +769,17 @@ private:
     // within the tolerance of the one recorded, re-recorded at every remap, so S1's drift chained past it instead
     // (reggaeton-fuego-lento's breakdown: 19.58 recorded, then 20.38 with no switch, 4.1% off: a reset).
     bool s3Remap(float periodF, float lockAtStart, uint16_t swAtStart) {
-        const float ks[5] = {1.0f, 2.0f, 4.0f, 0.5f, 0.25f};
+        const float ks[7] = {1.0f, 2.0f, 4.0f, 8.0f, 0.5f, 0.25f, 0.125f};
         float m = 0.0f;
         const float kNew = lockMultiple(periodF, lockAtStart);
         if (kNew > 0.0f && lockMult_ > 0.0f && swAtStart == lockSw_) {
             const float r = kNew / lockMult_;   // a power of two, exact
-            for (int ki = 0; ki < 5; ki++)
+            for (int ki = 0; ki < 7; ki++)
                 if (r == ks[ki]) m = r;
         } else {
             int ki = 0;
-            while (ki < 5 && !within(periodF, ks[ki] * cycle_)) ki++;
-            if (ki < 5) m = ks[ki];
+            while (ki < 7 && !within(periodF, ks[ki] * cycle_)) ki++;
+            if (ki < 7) m = ks[ki];
         }
         if (m == 1.0f) { cycle_ = periodF; return true; }   // a new bin width; the pointers keep their carry
         if (m == 0.0f) return false;
@@ -1189,8 +1163,6 @@ private:
         // The min of the maps whose inputs are measured; no target until one is.
         const float a = havePeak_ ? lut(PEAK_X, PEAK_Y, peakiness_) : 0.0f;
         const float b = haveRep_ ? lut(REP_X, REP_Y, repPred_) : 0.0f;
-        peakMap_ = a;
-        repMap_ = b;
         haveTarget_ = havePeak_ || haveRep_;
         if (havePeak_ && haveRep_) trustTarget_ = a < b ? a : b;
         else if (havePeak_) trustTarget_ = a;
@@ -1289,7 +1261,6 @@ private:
     // peakiness and trust
     float peakiness_ = 0.0f;
     float trustTarget_ = 0.0f, trust_ = 0.0f;
-    float peakMap_ = 0.0f, repMap_ = 0.0f;   // the maps' values at the last update (the pattern lock's host gates)
 
     // Small members last, together (R6, 2026-12-07: each lone bool between 4-byte members padded 3 bytes)
     uint16_t switches_ = 0;
@@ -1303,6 +1274,5 @@ private:
 
 // R6 (plan 8; the owner's hard cap, 2026-12-07): all of RhythmSignals' state within 4 KB on the nRF52840, raised to
 // 5 KB for the hi-hat grid's exact port (owner, 2026-12-24; ask before going past it), where the json info's rsBytes is
-// this sizeof (it has no pointers, so the host's equals the chip's). Raised by 56 B to 5176 for Part C's Design 1
-// (BarCycle, 64 B; the owner allowed up to +64 B for it alone, 2026-12-26): exactly what it needs over 5112 B.
-static_assert(sizeof(RhythmSignals) <= 5176, "RhythmSignals over R6's 5176 B: pack or find room, don't trim features");
+// this sizeof (it has no pointers, so the host's equals the chip's).
+static_assert(sizeof(RhythmSignals) <= 5120, "RhythmSignals over R6's 5 KB: pack or find room, don't trim features");

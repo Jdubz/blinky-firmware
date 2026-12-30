@@ -16,7 +16,7 @@
 
 static constexpr float TWO_PI_F = 6.28318530718f;
 
-// Cold-start template bank (SeedTemplates.h, shared with the pattern lock signal's K_MEM): used ONLY for 1-bar seeding
+// Cold-start template bank (SeedTemplates.h): used ONLY for 1-bar seeding
 // during cold start, not for runtime matching or caching.
 static_assert(SLOT_BINS == SEED_TEMPLATE_BINS, "SLOT_BINS must match SEED_TEMPLATE_BINS for cosine similarity");
 
@@ -361,18 +361,6 @@ void AudioTracker::processFrame(bool mayRunExpensive, float elapsedFrames) {
         // cppcheck-suppress knownConditionTrueFalse ; a hardware counter: it moves when an interrupt lands
         rsSpan(RS_STAGE_SNARE, snFrameUs_, time_.costExceptions() == xSn);
         rsFrameUs_ += snFrameUs_;
-        // Part C's Design 1 (BarCycle.h): at most one hypothesis's spread fold advances (updatePlpAnalysis' buffers
-        // are free between calls), timed as the pattern lock's work
-        rhythmSignals_.setBarCycle(barCycle);
-        if (barCycle) {
-            const uint32_t xB = time_.costExceptions();
-            const uint32_t tB = time_.costTicks();
-            rhythmSignals_.onBarFrame(signalFrame_, scratchRaw_, scratchVar_);
-            const uint32_t dB = time_.costTicks() - tB;
-            // cppcheck-suppress knownConditionTrueFalse ; a hardware counter: it moves when an interrupt lands
-            rsSpan(RS_STAGE_PATTERN_LOCK, dB, time_.costExceptions() == xB);
-            rsFrameUs_ += dB;
-        }
 #ifdef BLINKY_HOST_HARNESS
         if (signalsTraceHook_) {
             float in[4 + KickEvidence::NB] = {static_cast<float>(signalFrame_), bassFlux, spectral_.getHighFlux(),
@@ -985,12 +973,11 @@ void AudioTracker::acfSnapshot(int periodFrames) {
             }
         }
     }
-    if (longCycle) numCandidates = acfLongCandidates(numCandidates, zeroLags);
+    numCandidates = acfLongCandidates(numCandidates, zeroLags);
     const uint32_t tEnd = costNow();
 
     acfNumCands_ = numCandidates;
     acfNextCand_ = 0;
-    for (int c = 0; c < numCandidates; c++) acfCandScore_[c] = -1.0f;   // Design 1: none scored yet
 #ifdef BLINKY_HOST_HARNESS
     for (int c = 0; c < numCandidates; c++) acfCandKeep_[c] = true;
     if (candFilterHook_ && numCandidates > 0) {
@@ -1023,8 +1010,7 @@ void AudioTracker::acfSnapshot(int periodFrames) {
         const TatumPeriod::Mode tm = static_cast<TatumPeriod::Mode>(tatumPeriod);
         float tau = 0.0f;
         bool have = false;
-        // Design 1 reads the same tatum for H2's soft factor (barCycleDecision), so it measures it here too when on
-        if ((tm != TatumPeriod::OFF || barCycle) && rhythmSignalsEnabled) {
+        if (tm != TatumPeriod::OFF && rhythmSignalsEnabled) {
             const uint32_t xTa = time_.costExceptions();
             const uint32_t tTa = time_.costTicks();
             have = rhythmSignals_.tatumWindow().compute(tau);
@@ -1035,8 +1021,6 @@ void AudioTracker::acfSnapshot(int periodFrames) {
             rsFrameUs_ += dTa;
         }
         tp_.begin(tm, have, tau);
-        barTauMeasured_ = barCycle && rhythmSignalsEnabled;
-        barTau_ = Tatum::Measured{barTauMeasured_ && have && tau > 0.0f, barTauMeasured_ && have ? tau : 0.0f};
     }
 #ifdef BLINKY_HOST_HARNESS
     acfSnapSignalFrame_ = signalFrame_;
@@ -1184,8 +1168,6 @@ void AudioTracker::acfScoreCandidates(int upTo) {
             float oct = log2f(beatLag / (OSS_FRAMES_PER_MIN / 120.0f)) / acfJobPriorWidth_;
             score *= expf(-0.5f * oct * oct);
         }
-        acfCandScore_[c] = score;   // Design 1 (BarCycle.h): every scored candidate's score, for its families
-        acfCandPeriodF_[c] = periodF;
 
 #ifdef BLINKY_HOST_HARNESS
         acfScoredF_[acfScoredN_] = periodF;
@@ -1584,94 +1566,11 @@ void AudioTracker::acfDecide() {
     }
     prevBpm_ = bpm_;
 
-    // Part C's Design 1: this decision's families and their bars (the tables are still the snapshot's)
-    // (timed as its fold's frames are, processFrame())
-    if (rhythmSignalsEnabled && barCycle) {
-        const uint32_t xB = time_.costExceptions();
-        const uint32_t tB = time_.costTicks();
-        barCycleDecision(periodF);
-        const uint32_t dB = time_.costTicks() - tB;
-        // cppcheck-suppress knownConditionTrueFalse ; a hardware counter: it moves when an interrupt lands
-        rsSpan(RS_STAGE_PATTERN_LOCK, dB, time_.costExceptions() == xB);
-        rsFrameUs_ += dB;
-    }
-
     const uint32_t tEnd = costNow();
     const uint32_t nowMs = time_.millis();
     acfStageCost_[ACF_STAGE_REFINE].add(costUs(tAccent - tRefine), nowMs);
     acfStageCost_[ACF_STAGE_ACCENT].add(costUs(tApply - tAccent), nowMs);
     acfJobTicks_ += tEnd - tRefine;
-}
-
-// Davies & Plumbley's duple/triple sums for a beat of `beat` frames (BarCycle::triple): over the three sources, the
-// normalised unbiased ACF summed over BarCycle::WIN lags around 2, 3, 4 and 6 beats, d += (W3 + W6) - (W2 + W4), var +=
-// BarCycle::metreVar(N). A source with no energy (its zero lag), or a window outside its table or half its count, is
-// not read.
-void AudioTracker::acfMetre(float beat, float& d, float& var) {
-    static const int K[4] = {2, 3, 4, 6};
-    static const float SIGN[4] = {-1.0f, 1.0f, -1.0f, 1.0f};
-    d = var = 0.0f;
-    for (int src = 0; src < 3; src++) {
-        const int count = acfSnapCount_[src];
-        if (count < 2) continue;
-        const float r0 = acfCentered(src, 0) / static_cast<float>(count);
-        if (!(r0 > 1e-12f)) continue;   // silence: a source with no energy has no metre to read (duple is correct)
-        float ds = 0.0f;
-        bool ok = true;
-        for (int k = 0; k < 4 && ok; k++) {
-            const int l0 = static_cast<int>(floorf(static_cast<float>(K[k]) * beat)) - 1;
-            float w = 0.0f;
-            for (int l = l0; l < l0 + BarCycle::WIN; l++) {
-                if (l < 1 || l > ACF_TABLE_MAX_LAG || l >= count / 2) {
-                    ok = false;
-                    break;
-                }
-                w += acfCentered(src, l) / static_cast<float>(count - l);
-            }
-            ds += SIGN[k] * w / r0;
-        }
-        if (!ok) continue;
-        d += ds;
-        var += BarCycle::metreVar(count);
-    }
-}
-
-// Design 1 (BarCycle.h, "HYPOTHESES"): pass 2's scored candidates collapsed into at most BarCycle::N families, the
-// one in force among them; each takes Davies & Plumbley's duple/triple test at its canonical beat (acfMetre); H2's
-// factor where H2 provides one.
-void AudioTracker::barCycleDecision(float cycleF) {
-    BarCycle::Cand cs[ACF_MAX_CANDIDATES];
-    int decided = -1;
-    for (int c = 0; c < acfNumCands_; c++) {
-        const AcfCandidate& k = acfCands_[c];
-        cs[c] = {acfCandPeriodF_[c], acfCandScore_[c], static_cast<uint8_t>(k.multiplier)};
-        if (decided < 0 && cs[c].score >= 0.0f && cs[c].periodF == acfBestPeriodF_ &&
-            k.multiplier == acfBestMultiplier_ && k.derived == acfBestDerived_ && k.source == acfBestSource_)
-            decided = c;
-    }
-    BarCycle::Family f[BarCycle::N + 1];   // and the tatum's own (BarCycle::propose)
-    int trk = -1;
-    int nf = BarCycle::collapse(cs, acfNumCands_, decided, f, trk);
-    // H2's soft factor at the snapshot's tatum (BarCycle.h, "WEIGHTS"): (0, 1] by construction
-    const auto h2 = [this](float beat) {
-        const float w = TatumPeriod::factor(barTau_, beat);
-        BLINKY_ASSERT_ONCE(w > 0.0f && w <= 1.0f, "AudioTracker: H2's factor outside (0, 1]");
-        return w;
-    };
-    rhythmSignals_.refreshBarH2(h2);
-    for (int i = 0; i < nf; i++) {
-        float d = 0.0f, var = 0.0f;
-        acfMetre(f[i].beat, d, var);
-        f[i].triple = BarCycle::triple(d, var);
-        f[i].mult = BarCycle::barBeats(f[i].beat, f[i].triple);
-        f[i].h2 = h2(f[i].beat);
-    }
-    if (barTau_.have && BarCycle::propose(f, nf, Tatum::vote(barTau_.tau), f[nf])) {
-        // its beat measured at bar length: a 2% error smears the fold it is scored by
-        BarCycle::rebeat(f[nf], rhythmSignals_.tatumWindow().refined(f[nf].beat));
-        nf++;
-    }
-    rhythmSignals_.onBarDecision(signalFrame_, f, nf, trk, cycleF);
 }
 
 // ============================================================================
@@ -1695,14 +1594,6 @@ float AudioTracker::trustToGate(float q) {
     int i = 0;
     while (i < 2 && q > QX[i + 1]) i++;
     return GY[i] + (q - QX[i]) * (GY[i + 1] - GY[i]) / (QX[i + 1] - QX[i]);
-}
-
-bool AudioTracker::allocPlShadow() {
-    if (plShadowStore()) return true;
-    PatternLockSignal::Shadow* s = new (std::nothrow) PatternLockSignal::Shadow[2]();   // value-initialised: no report yet
-    if (!s) return false;
-    setPlShadowStore(s);
-    return true;
 }
 
 void AudioTracker::signalsCycle(float period, uint32_t laterAccents) {
@@ -1729,18 +1620,10 @@ void AudioTracker::signalsCycle(float period, uint32_t laterAccents) {
     // and the tracker's pattern fits the pattern lock's reference mask (its predicted bins at this report)
     // cppcheck-suppress knownConditionTrueFalse  // equal today; the assert guards a later change
     static_assert(MAX_PATTERN_LEN <= PatternLockSignal::MAX_BINS, "the tracker's pattern fits the pattern lock's mask");
-    // Registered in range, so a value the pattern lock refuses is a bug: it says so and runs what it ran
-    const bool variantOk = rhythmSignals_.setPatternLockVariant(patternLockVariant);
-    BLINKY_ASSERT_ONCE(variantOk, "AudioTracker: plvariant out of range (refused)");
-    const bool biasOk = rhythmSignals_.setPatternLockMemBias(patternLockMemBias);
     rhythmSignals_.setPatternLockFill(patternLockFill);
-    rhythmSignals_.setPatternLockShare(patternLockShare);
-    BLINKY_ASSERT_ONCE(biasOk, "AudioTracker: plmembias out of range (refused)");
     const uint32_t pl0 = RsProfile::acc()[RsProfile::PATTERN_LOCK];
-    // the shadow record (plan Part C) while plshadow is on and its store exists (the loop task allocates it)
-    PatternLockSignal::Shadow* const shadow = patternLockShadow ? plShadowStore() : nullptr;
     rhythmSignals_.onCycle(signalFrame_, back, period, scratchRaw_, scratchVar_,
-                           plpPatternLen_ > 0 ? plpPattern_ : nullptr, plpPatternLen_, shadow);
+                           plpPatternLen_ > 0 ? plpPattern_ : nullptr, plpPatternLen_);
     const uint32_t dCy = time_.costTicks() - tRs;
     const uint32_t pl = RsProfile::acc()[RsProfile::PATTERN_LOCK] - pl0;
     rsFrameUs_ += dCy;
@@ -1765,12 +1648,11 @@ void AudioTracker::signalsDecision(float periodF) {
     const uint32_t vo0 = RsProfile::acc()[RsProfile::VOTES];
     const uint32_t ta0 = RsProfile::acc()[RsProfile::TATUM];
     const uint32_t tRs = time_.costTicks();
-    // H2 on (plan 5.3h) or Design 1 on (BarCycle.h, plan 5.3-D1): the tatum measured at this decision's snapshot,
-    // reused (its cost counted there, in the same stage); both off: measured here, as before
+    // H2 on (plan 5.3h): the tatum measured at this decision's snapshot, reused (its cost counted there, in the same
+    // stage); off: measured here
     const bool h2On = tp_.currentMode() != TatumPeriod::OFF;
-    const Tatum::Measured pre = h2On ? Tatum::Measured{tp_.hasTau(), tp_.tau()} : barTau_;
-    const bool reuse = h2On || barTauMeasured_;
-    rhythmSignals_.onDecision(signalFrame_, periodF, srcBestLag_, srcBestStr_, reuse ? &pre : nullptr);
+    const Tatum::Measured pre = {tp_.hasTau(), tp_.tau()};
+    rhythmSignals_.onDecision(signalFrame_, periodF, srcBestLag_, srcBestStr_, h2On ? &pre : nullptr);
     const uint32_t dDe = time_.costTicks() - tRs;
     const uint32_t vo = RsProfile::acc()[RsProfile::VOTES] - vo0;
     const uint32_t ta = RsProfile::acc()[RsProfile::TATUM] - ta0;
@@ -2165,16 +2047,16 @@ void AudioTracker::emitOnset(float pulse, uint32_t us, uint32_t frame) {
     }
 }
 
-// The vote's memory reads at the bar K_soft folds on (PatternLockSignal::softBarF of the tracker's period).
+// The vote's memory reads at the bar the pattern lock folds on (PatternLockSignal::barF of the tracker's period).
 float AudioTracker::voteBarF() const {
     BLINKY_ASSERT_ONCE(voteMemory < VoteMemory::MODES, "AudioTracker: voteMemory out of range");
     if (voteMemory == VoteMemory::OFF || plpPeriodF_ < 2.0f) return 0.0f;
     const PatternLockSignal& pl = rhythmSignals_.patternLock();
     if (voteMemory == VoteMemory::LOCKED && !pl.locked()) return 0.0f;
 #ifdef BLINKY_HOST_HARNESS
-    return pl.softBarF(plpPeriodF_) * VoteMemory::barScale();
+    return PatternLockSignal::barF(plpPeriodF_) * VoteMemory::barScale();
 #else
-    return pl.softBarF(plpPeriodF_);
+    return PatternLockSignal::barF(plpPeriodF_);
 #endif
 }
 

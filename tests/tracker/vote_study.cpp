@@ -5,7 +5,7 @@
 // drum_scoring.h: score_drums, the corpus gate's metrics). A study, not a CI gate (CLAUDE.md, "C++ Only for Audio
 // Logic and Studies").
 //
-// Rows (each the harness at 60 fps, loop jitter 0.25, seed 1, the audio at -50 dB, --pl-variant=K_gate):
+// Rows (each the harness at 60 fps, loop jitter 0.25, seed 1, the audio at -50 dB):
 //   today   the chips' rule (--verifier-vote=off: every pick emitted at its frame)
 //   wait    the owner's rule, exact: a scored pick held until its pHit is known (2 frames, 32 ms), dropped below 0.1
 //   early   wait, except a pick whose early hit logit plus the running 5% quantile of the delayed part clears the cut,
@@ -31,8 +31,7 @@
 //               row - today; drumF of each vote row at its own lag (the delay searched away) - today: the vote's choice
 //               of picks apart from its timing; early - wait on drumF.
 //   IDENTITY    the vote feeds no estimator (R3: the picks are output only), so every row's pattern lock record must be
-//               byte-identical to today's, under K_gate (every row) and under K_q and K_mem b=0 (today and each vote
-//               row, extra runs), and every row's rows must be today's apart from the two onset columns (pulse, onset):
+//               byte-identical to today's, and every row's rows must be today's apart from the two onset columns (pulse, onset):
 //               the phase, the period and every estimator column, so T2 and T3 are one number per track and PL_f's
 //               difference is exactly 0. A difference fails the study (exit 1).
 // A track whose snareR50 (or loneHat) is NaN in either arm is left out of that metric's pairs only.
@@ -97,10 +96,6 @@ const std::vector<RowDef> ROWS = {
 };
 constexpr size_t TODAY = 0, WAIT = 1, EARLY = 2;
 const std::vector<size_t> VOTE = {WAIT, EARLY};
-const std::vector<std::pair<const char*, std::vector<std::string>>> PL_VARIANTS = {
-    {"K_q", {"--pl-variant=K_q"}},
-    {"K_mem b=0", {"--pl-variant=K_mem", "--pl-mem-bias=0"}},
-};
 
 const char* const METRICS[5] = {"onDrum", "kickR50", "snareR50", "drumF", "loneHat"};
 enum { ON_DRUM = 0, KICK = 1, SNARE = 2, DRUM_F = 3, LONE_HAT = 4 };
@@ -123,7 +118,6 @@ struct Cell {
 struct Track {
     std::string stem, pcm;
     std::vector<Cell> rows;
-    std::vector<std::vector<std::string>> plRecords;   // [variant][today, wait, early]
 };
 
 struct Args {
@@ -228,9 +222,7 @@ void runTrack(Track& t, const Args& a, const std::string& tmp) {
         bs::load_drum_labels(bs::drum_label_path(corpus, t.stem), corpus / (t.stem + SUFFIX));
     t.rows.assign(ROWS.size(), Cell());
     for (size_t ri = 0; ri < ROWS.size(); ri++) {
-        std::vector<std::string> args = {"--pl-variant=K_gate"};
-        args.insert(args.end(), ROWS[ri].args.begin(), ROWS[ri].args.end());
-        RunOut o = runHarness(a, t, args, dir + "/row" + std::to_string(ri));
+        RunOut o = runHarness(a, t, ROWS[ri].args, dir + "/row" + std::to_string(ri));
         Cell& c = t.rows[ri];
         // the row's own lag (today's is the one every row is scored at: today's row runs first)
         const bs::DrumScore own = score(o.run, labels, std::nullopt);
@@ -255,15 +247,6 @@ void runTrack(Track& t, const Args& a, const std::string& tmp) {
         if (ri != TODAY) c.vote = parseVote(o.err, t.stem + " " + ROWS[ri].name);
         c.record = std::move(o.record);
         c.rows = std::move(o.rows);
-    }
-    for (size_t vi = 0; vi < PL_VARIANTS.size(); vi++) {
-        std::vector<std::string> recs;
-        for (size_t ri = 0; ri < ROWS.size(); ri++) {
-            std::vector<std::string> args = PL_VARIANTS[vi].second;
-            args.insert(args.end(), ROWS[ri].args.begin(), ROWS[ri].args.end());
-            recs.push_back(runHarness(a, t, args, dir + "/v" + std::to_string(vi) + "r" + std::to_string(ri)).record);
-        }
-        t.plRecords.push_back(std::move(recs));
     }
     fs::remove(t.pcm);
 }
@@ -364,7 +347,7 @@ int main(int argc, char** argv) {
                 idChecked += 2;
                 if (t.rows[ri].record != t.rows[TODAY].record) {
                     idDiff++;
-                    std::fprintf(stderr, "[PL DIFF] %s %s under K_gate\n", t.stem.c_str(), ROWS[ri].name);
+                    std::fprintf(stderr, "[PL DIFF] %s %s\n", t.stem.c_str(), ROWS[ri].name);
                 }
                 if (t.rows[ri].rows != t.rows[TODAY].rows) {
                     idDiff++;
@@ -372,15 +355,6 @@ int main(int argc, char** argv) {
                                  ROWS[ri].name);
                 }
             }
-            for (size_t vi = 0; vi < t.plRecords.size(); vi++)
-                for (size_t k = 1; k < t.plRecords[vi].size(); k++) {
-                    idChecked++;
-                    if (t.plRecords[vi][k] != t.plRecords[vi][0]) {
-                        idDiff++;
-                        std::fprintf(stderr, "[PL DIFF] %s %s under %s\n", t.stem.c_str(), ROWS[k].name,
-                                     PL_VARIANTS[vi].first);
-                    }
-                }
         }
 
         std::printf("4e host screen (plan 5.3g): %zu complete reviews, 60 fps, -50 dB, every row at today's lag\n\n",
@@ -494,7 +468,7 @@ int main(int argc, char** argv) {
                         "%.0f); kept %.0f (%.3f of the picks)\n",
                         ROWS[ri].name, v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[7] / v[0]);
         }
-        std::printf("\nIDENTITY: %d of %d byte-identical to today's (records under K_gate, K_q and K_mem b=0; the rows "
+        std::printf("\nIDENTITY: %d of %d byte-identical to today's (the records; the rows "
                     "apart from the onset columns): %s\n",
                     idChecked - idDiff, idChecked,
                     idDiff ? "NOT identical (R3 broken)" : "T2, T3 and PL_f's differences are exactly 0");
