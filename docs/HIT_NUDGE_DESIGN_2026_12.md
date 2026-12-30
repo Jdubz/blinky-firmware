@@ -76,7 +76,7 @@ The model file names the firmware commit and input list it was trained for. Chan
 
 ## 6. How it is judged
 
-0. **Is it good enough to matter?** On held-out songs it must tell coming drums from empty places nearly as well as the simulated "good" model. A "modest" one gains nothing, and a confidently wrong one does real damage. If it falls short, stop there: nothing goes on the chip.
+0. **Is it good enough to matter?** On held-out songs it must tell coming drums from empty places nearly as well as the simulated "good" model. A "modest" one gains nothing, and a confidently wrong one does real damage. If it falls short, stop there: nothing goes on the chip. The exact rule, written before any training, is in `tests/tracker/nudge_judge.h`: AUC at least 0.90; at least 5 points more of the drums predicted than the lock alone, when right as often; and no more wrong predictions.
 1. **Simple first.** A weighted sum, then a small network (10–50 thousand weights). The network is used only if it beats the sum on held-out songs.
 2. **Songs are split by artist:** about 200 are held out for every choice made along the way.
 3. **How much data is enough:** train on 100, 200, 400, 800 and all songs. If the curve is flat, more songs aren't needed.
@@ -88,7 +88,7 @@ The model file names the firmware commit and input list it was trained for. Chan
 
 ## 7. Where each part runs
 
-- **Training:** the Spark's existing job API, nothing added to it.
+- **Training:** the Spark's existing job API, nothing added to it (blinky_time `ml-training/nudge_train.py`, `scripts/nudge_set.py`).
 - **Remaking the inputs:** the C++ harness on the build host, as one-shot jobs.
 - **Audio logic:** C++ only. The trainer reads the C++ output and never recomputes a measurement.
 
@@ -96,7 +96,8 @@ The model file names the firmware commit and input list it was trained for. Chan
 
 - **Approved (owner, 2026-12-29):** this design, and a chip test of a stricter vote (`COUPLED_RHYTHM_PLAN_2026_12.md` §5.3p).
 - **Order:** the data tool is built now. The training inputs are made once the running chip comparison (§5.3n) has picked its winner, since that changes what the lock estimates.
-- **Settled (2026-12-30):** the songs aren't recorded through the test box's microphones; the measured path (above) stands in, once it passes the rule in `tests/tracker/mic_path.cpp`.
+- **Settled (2026-12-30):** the songs aren't recorded through the test box's microphones; the measured path (above) stands in. The ESP32-S3's passed its rule (`tests/tracker/mic_path.cpp`): hits 0.882 against the real recordings, pattern lock within 0.017.
+- **Split (2026-12-30):** 1,480 labelled songs: 1,177 train, 100 validate (when to stop, the threshold), 203 held out, whole artists each.
 
 ## Sources
 
