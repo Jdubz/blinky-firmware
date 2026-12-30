@@ -14,7 +14,7 @@
 //      no more than 0.01 below the lock's.
 // The network is chosen over the weighted sum only if its AUC is higher with the interval above 0. A miss stops the work
 // there: nothing goes on the chip, and nothing is tuned on these songs to pass. Reported beside: the lock's own estimate
-// as a score, each style, and the learning curve.
+// as a score, each style, the learning curve, and both sides' shares, in all cycles and in the locked ones alone.
 //
 // A song counts for 1 with at least 20 places of each kind, and for 2 and 3 with at least 20 labelled drums and one
 // prediction by each side for its share of right ones. A model's several training runs are averaged song by song.
@@ -46,6 +46,7 @@ struct Place {
     int predicted = 0;     // the lock's
     double estimate = -1;  // the lock's own estimate
     double score = 0;      // the model's
+    bool locked = false;   // the lock's state; reported beside, no part of the rule
 };
 using Song = std::vector<Place>;
 

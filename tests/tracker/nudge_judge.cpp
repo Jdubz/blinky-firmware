@@ -1,3 +1,4 @@
+#include <iterator>
 // The hit nudge model's go or no-go (the rule: nudge_judge.h), from the training job's scores.
 //
 //   nudge_judge --songs=SONGS.csv --rows=DIR --scores=DIR
@@ -67,7 +68,7 @@ Rows readRows(const std::string& path, const std::string& song, std::string& mad
         if (it == head.end()) throw std::runtime_error(path + ": no column " + n);
         return static_cast<size_t>(it - head.begin());
     };
-    const size_t cycle = col("cycle"), place = col("place"), answer = col("answer"), label = col("label"), pred = col("predicted"), est = col("estimate");
+    const size_t cycle = col("cycle"), place = col("place"), answer = col("answer"), label = col("label"), pred = col("predicted"), est = col("estimate"), lock = col("lock");
     Rows r;
     while (std::getline(f, line)) {
         const auto v = split(line);
@@ -75,6 +76,7 @@ Rows readRows(const std::string& path, const std::string& song, std::string& mad
         Place p;
         p.answer = static_cast<int>(number(v[answer], path)), p.label = static_cast<int>(number(v[label], path));
         p.predicted = static_cast<int>(number(v[pred], path)), p.estimate = number(v[est], path);
+        p.locked = number(v[lock], path) != 0;
         if (!r.at.emplace(v[cycle] + "," + v[place], r.places.size()).second) throw std::runtime_error(path + ": a place twice");
         r.places.push_back(p);
     }
@@ -108,7 +110,14 @@ Run readRun(const std::string& path, const std::map<std::string, Rows>& rows) {
     return r;
 }
 
-struct PerSong { std::map<std::string, double> auc, ahead, right; double t = 0; };   // the runs' mean, song by song
+struct Shares { std::map<std::string, double> lockAhead, ahead, lockRight, right; };
+struct PerSong { std::map<std::string, double> auc, ahead, right; Shares all, locked; double t = 0; };   // the runs' mean, song by song
+void shares(Shares& out, const std::string& song, const Song& s, double t, double k) {
+    const Count lock = count(s, [](const Place& p) { return p.predicted != 0; }), mine = count(s, [&](const Place& p) { return p.score >= t; });
+    if (lock.drums < MIN_EACH) return;
+    out.lockAhead[song] += k * lock.ahead(), out.ahead[song] += k * mine.ahead();
+    if (lock.predicted && mine.predicted) out.lockRight[song] += k * lock.share(), out.right[song] += k * mine.share();
+}
 PerSong score(const std::vector<const Run*>& runs, const std::map<std::string, Rows>& rows, const std::map<std::string, Info>& songs) {
     PerSong out;
     const double k = 1.0 / static_cast<double>(runs.size());
@@ -130,6 +139,9 @@ PerSong score(const std::vector<const Run*>& runs, const std::map<std::string, R
             if (lock.drums < MIN_EACH) continue;
             out.ahead[song] += k * (mine.ahead() - lock.ahead());
             if (lock.predicted && mine.predicted) out.right[song] += k * (mine.share() - lock.share());
+            Song in;
+            std::copy_if(s.begin(), s.end(), std::back_inserter(in), [](const Place& p) { return p.locked; });
+            shares(out.all, song, s, t, k), shares(out.locked, song, in, t, k);
         }
     }
     return out;
@@ -193,6 +205,12 @@ int run(int argc, char** argv) {
     print("1. AUC", A);
     print("2. drums predicted, minus the lock's", H);
     print("3. predictions right, minus the lock's", R);
+    for (const auto& [name, x] : {std::pair<std::string, const Shares*>{"all cycles", &M.all}, {"locked cycles", &M.locked}}) {
+        print(name + ": drums predicted, lock", over(x->lockAhead, songs));
+        print(name + ": drums predicted, model", over(x->ahead, songs));
+        print(name + ": predictions right, lock", over(x->lockRight, songs));
+        print(name + ": predictions right, model", over(x->right, songs));
+    }
     std::set<std::string> styles;
     for (const auto& [song, info] : songs) if (M.auc.count(song)) styles.insert(info.style);
     for (const auto& st : styles) print("AUC, " + st, over(M.auc, songs, st));
