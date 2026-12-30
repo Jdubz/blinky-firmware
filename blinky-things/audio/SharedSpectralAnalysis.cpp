@@ -3,6 +3,7 @@
 #include "../types/BlinkyAssert.h"
 #include "../types/FiniteBits.h"
 #include <math.h>
+#include <string.h>
 
 // CMSIS-DSP Radix-4 FFT — ~2x faster than ArduinoFFT's Radix-2 on Cortex-M4F.
 // The library is already linked by the Seeeduino BSP (-larm_cortexM4lf_math).
@@ -237,7 +238,7 @@ SharedSpectralAnalysis::SharedSpectralAnalysis()
     , onsetOut_{}
     , onsetMag_{}
     , superFlux_{}
-    , prevLogBands_{}
+    , prevBands_{}
     , hasPrevOnsetFrame_(false)
     , onsetSpliceFrames_(0)
     , rawCentroid_(0.0f)
@@ -275,7 +276,7 @@ void SharedSpectralAnalysis::begin() {
     // Onset STFT tables (#178).
     constexpr int N = SpectralConstants::ONSET_FFT_SIZE;
     for (int n = 0; n < N; n++) {
-        onsetWindow_[n] = 0.5f - 0.5f * cosf(2.0f * 3.14159265f * n / (N - 1));
+        onsetWindow_[n] = (0.5f - 0.5f * cosf(2.0f * 3.14159265f * n / (N - 1))) / 32768.0f;
     }
     int w = 0;
     for (int m = 0; m < SpectralConstants::SUPERFLUX_BANDS; m++) {
@@ -318,15 +319,11 @@ void SharedSpectralAnalysis::reset() {
         prevMagnitudes_[i] = 0.0f;
         prevRawMagnitudes_[i] = 0.0f;
     }
-    for (int i = 0; i < SpectralConstants::NUM_MEL_BANDS; i++) {
+    for (int i = 0; i < BASS_MEL_BANDS; i++) {
         melBands_[i] = 0.0f;
-        rawMelBands_[i] = 0.0f;
         melRunningMax_[i] = 0.0f;
     }
-    for (int i = 0; i < SpectralConstants::NUM_BINS; i++) {
-        smoothedPower_[i] = 0.0f;
-        noiseFloorEst_[i] = 0.0f;
-    }
+    rawMelFrame_ = NO_FRAME;
     smoothedGainDb_ = 0.0f;
     frameRmsDb_ = -200.0f;
     frameMeanAbs_ = 0.0f;
@@ -336,7 +333,7 @@ void SharedSpectralAnalysis::reset() {
     for (int i = 0; i < SpectralConstants::ONSET_RING_SIZE; i++) onsetRing_[i] = 0;
     onsetWrite_ = 0;
     for (int i = 0; i < SpectralConstants::ONSET_FRAMES_PER_FRAME; i++) superFlux_[i] = 0.0f;
-    for (int i = 0; i < SpectralConstants::SUPERFLUX_BANDS; i++) prevLogBands_[i] = 0.0f;
+    memset(prevBands_, 0, sizeof prevBands_);
     hasPrevOnsetFrame_ = false;
     onsetSpliceFrames_ = 0;
 }
@@ -409,20 +406,11 @@ void SharedSpectralAnalysis::process() {
     // Extract magnitudes and phases from FFT output
     computeMagnitudesAndPhases();
 
-    // Noise floor estimation + spectral subtraction (Martin 2001)
-    // Applied BEFORE preWhitenMagnitudes snapshot so both BandFlux and NN paths
-    // see noise-subtracted magnitudes. This removes gain-dependent MEMS noise.
-    estimateAndSubtractNoise();
-
-    // Save noise-subtracted magnitudes BEFORE compressor/whitening for the
+    // Save the magnitudes BEFORE compressor/whitening for the
     // features that handle their own normalisation (raw mels, SuperFlux).
     for (int i = 0; i < SpectralConstants::NUM_BINS; i++) {
         preWhitenMagnitudes_[i] = magnitudes_[i];
     }
-
-    // Compute raw mel bands from pre-compressor magnitudes (for NN inference + calibration).
-    // Must happen BEFORE applyCompressor() modifies magnitudes_ in-place.
-    computeRawMelBands();
 
     // Compute raw SuperFlux + save previous-frame buffer. Extracted into a
     // helper so tests/parity/ can invoke it on injected magnitudes without
@@ -547,12 +535,23 @@ void SharedSpectralAnalysis::computeFFT() {
     {
         static constexpr int N = SpectralConstants::FFT_SIZE;
         float re[SpectralConstants::NUM_BINS], im[SpectralConstants::NUM_BINS];
+        static double tw[SpectralConstants::NUM_BINS][N][2];   // the same doubles the loop would compute, once
+        static bool twReady = false;
+        if (!twReady) {
+            for (int k = 0; k < SpectralConstants::NUM_BINS; k++) {
+                for (int n = 0; n < N; n++) {
+                    const double ang = -2.0 * 3.14159265358979323846 * k * n / N;
+                    tw[k][n][0] = cos(ang);
+                    tw[k][n][1] = sin(ang);
+                }
+            }
+            twReady = true;
+        }
         for (int k = 0; k < SpectralConstants::NUM_BINS; k++) {
             double sr = 0.0, si = 0.0;
             for (int n = 0; n < N; n++) {
-                double ang = -2.0 * 3.14159265358979323846 * k * n / N;
-                sr += vReal_[n] * cos(ang);
-                si += vReal_[n] * sin(ang);
+                sr += vReal_[n] * tw[k][n][0];
+                si += vReal_[n] * tw[k][n][1];
             }
             re[k] = (float)sr; im[k] = (float)si;
         }
@@ -601,34 +600,6 @@ void SharedSpectralAnalysis::computeMagnitudesAndPhases() {
     }
 }
 
-void SharedSpectralAnalysis::estimateAndSubtractNoise() {
-    if (!noiseEstEnabled) return;
-
-    for (int i = 1; i < SpectralConstants::NUM_BINS; i++) {  // Skip DC
-        float mag = magnitudes_[i];
-        float power = mag * mag;
-
-        // Smooth power estimate (exponential moving average)
-        smoothedPower_[i] = noiseSmoothAlpha * smoothedPower_[i]
-                          + (1.0f - noiseSmoothAlpha) * power;
-
-        // Noise floor: tracks minimum of smoothed power with slow release
-        // Instant attack to new minimums, exponential release upward
-        if (smoothedPower_[i] < noiseFloorEst_[i] || noiseFloorEst_[i] == 0.0f) {
-            noiseFloorEst_[i] = smoothedPower_[i];
-        } else {
-            noiseFloorEst_[i] = noiseReleaseFactor * noiseFloorEst_[i]
-                              + (1.0f - noiseReleaseFactor) * smoothedPower_[i];
-        }
-
-        // Spectral subtraction: remove estimated noise magnitude
-        float noiseMag = noiseOversubtract * sqrtf(noiseFloorEst_[i]);
-        float floor = noiseFloorRatio * mag;  // Spectral floor prevents zero-out
-        float clean = mag - noiseMag;
-        magnitudes_[i] = (clean > floor) ? clean : floor;
-    }
-}
-
 void SharedSpectralAnalysis::computeOnsetFrame(int endOffset, int slot) {
     // One onset STFT frame (#178): the ONSET_FFT_SIZE samples ending
     // endOffset samples before the newest, Hann-windowed (right-aligned at
@@ -637,49 +608,57 @@ void SharedSpectralAnalysis::computeOnsetFrame(int endOffset, int slot) {
     constexpr int N = SpectralConstants::ONSET_FFT_SIZE;
     constexpr int R = SpectralConstants::ONSET_RING_SIZE;
     const int first = onsetWrite_ - endOffset - N + 2 * R;  // + 2R keeps it non-negative
-    for (int n = 0; n < N; n++) {
-        onsetIn_[n] = onsetRing_[(first + n) % R] / 32768.0f * onsetWindow_[n];
+    // onsetWindow_ carries the int16 scale (1 / 32768, a power of two: the same floats as dividing first).
+    for (int n = 0, i = first % R; n < N; n++) {
+        onsetIn_[n] = static_cast<float>(onsetRing_[i]) * onsetWindow_[n];
+        if (++i == R) i = 0;
     }
     computeOnsetFFT();
     // onsetOut_ is in CMSIS rfft layout: [Re0, Re(N/2), Re1, Im1, ...].
-    onsetMag_[0] = fabsf(onsetOut_[0]);
-    for (int k = 1; k < SpectralConstants::ONSET_NUM_BINS; k++) {
+    // The bins the bands below read: the first band's edge has weight 0, and so has the last one's.
+    static_assert(SUPERFLUX_EDGES[SpectralConstants::SUPERFLUX_ONSET_BANDS + 2] <
+                      SpectralConstants::ONSET_NUM_BINS, "the onset bands stay below Nyquist");
+    for (int k = SUPERFLUX_EDGES[0] + 1; k < SUPERFLUX_EDGES[SpectralConstants::SUPERFLUX_ONSET_BANDS + 2]; k++) {
         const float re = onsetOut_[2 * k], im = onsetOut_[2 * k + 1];
         onsetMag_[k] = sqrtf(re * re + im * im);
     }
 
-    float logBands[SpectralConstants::SUPERFLUX_BANDS];
+    constexpr int BANDS = SpectralConstants::SUPERFLUX_ONSET_BANDS + 1;   // the voting bands and the top one's neighbour
+    static_assert(BANDS <= SpectralConstants::SUPERFLUX_BANDS, "the +-1 band max filter reads band SUPERFLUX_ONSET_BANDS");
+    float bands[BANDS];
     int w = 0;
-    float total = 0.0f;  // a NaN or Inf in any band reaches it; the flux below would drop it (d > 0 is false)
-    for (int m = 0; m < SpectralConstants::SUPERFLUX_BANDS; m++) {
+    float total = 0.0f;  // a NaN or Inf in any band reaches it; the flux below would drop it (r > 1 is false)
+    for (int m = 0; m < BANDS; m++) {
         const int lo = SUPERFLUX_EDGES[m], hi = SUPERFLUX_EDGES[m + 2];
         // Edge bins have weight 0: only lo < k < hi contribute.
         float sum = 0.0f;
         for (int k = lo + 1; k < hi; k++) sum += onsetMag_[k] * superFluxWeights_[w++];
-        logBands[m] = log10f(superFluxLambda * sum + 1.0f);
-        total += logBands[m];
+        bands[m] = sum;
+        total += sum;
     }
     BLINKY_ASSERT_ONCE(finiteBits(total), "onset spectrum non-finite");
     float flux = 0.0f;
     const bool spliced = onsetSpliceFrames_ > 0;  // markDiscontinuity()
     if (spliced) onsetSpliceFrames_--;
     if (hasPrevOnsetFrame_ && !spliced) {
-        // Reference = previous onset frame (one hop back: the paper's
-        // ratio-0.5 rule) max-filtered over +-1 band (vibrato suppression);
-        // half-wave rectified, summed unweighted over the voting bands
-        // (<= 5 kHz, SUPERFLUX_ONSET_BANDS). The top voting band's upper
-        // neighbour is a computed band (static_assert below).
-        static_assert(SpectralConstants::SUPERFLUX_ONSET_BANDS < SpectralConstants::SUPERFLUX_BANDS,
-                      "the +-1 band max filter reads band SUPERFLUX_ONSET_BANDS");
+        // Reference = previous onset frame (one hop back: the paper's ratio-0.5 rule) max-filtered over +-1 band
+        // (vibrato suppression); half-wave rectified, summed unweighted over the voting bands (<= 5 kHz).
+        // Each band's rise is log10(lambda S + 1) - log10(lambda P + 1) = log10((S + e) / (P + e)), e = 1 / lambda, and
+        // the rises are summed as one log of the product: a division a band, not a log (~100 logs a step on the M4's
+        // FPU, which has no log). A ratio is at most lambda * S + 1 < 1e8, so the product stays finite below the flush.
+        const float eps = 1.0f / superFluxLambda;
+        float product = 1.0f;
         for (int m = 0; m < SpectralConstants::SUPERFLUX_ONSET_BANDS; m++) {
-            float ref = fmaxf(prevLogBands_[m], prevLogBands_[m + 1]);
-            if (m > 0) ref = fmaxf(ref, prevLogBands_[m - 1]);
-            const float d = logBands[m] - ref;
-            if (d > 0.0f) flux += d;
+            float ref = fmaxf(prevBands_[m], prevBands_[m + 1]);
+            if (m > 0) ref = fmaxf(ref, prevBands_[m - 1]);
+            if (bands[m] <= ref) continue;
+            product *= (bands[m] + eps) / (ref + eps);
+            if (product > 1e25f) { flux += log10f(product); product = 1.0f; }
         }
+        flux += log10f(product);
     }
     superFlux_[slot] = flux;
-    for (int m = 0; m < SpectralConstants::SUPERFLUX_BANDS; m++) prevLogBands_[m] = logBands[m];
+    for (int m = 0; m < BANDS; m++) prevBands_[m] = bands[m];
     hasPrevOnsetFrame_ = !spliced;
 }
 
@@ -742,11 +721,11 @@ void SharedSpectralAnalysis::computeOnsetFFT() {
 #endif
 }
 
-void SharedSpectralAnalysis::computeMelBandsFrom(const float* inputMagnitudes, float* outputMelBands) {
+void SharedSpectralAnalysis::computeMelBandsFrom(const float* inputMagnitudes, float* outputMelBands, int bands) {
     // Apply triangular mel filterbank to magnitude spectrum and log-compress.
-    // Shared implementation for both compressed (melBands_) and raw (rawMelBands_) paths.
+    // Shared implementation for both compressed (melBands_) and raw (rawMelBands_) paths: the lowest `bands` bands.
 
-    for (int band = 0; band < SpectralConstants::NUM_MEL_BANDS; band++) {
+    for (int band = 0; band < bands; band++) {
         const MelBandDef& def = MEL_BANDS[band];
         float sum = 0.0f;
         float weightSum = 0.0f;
@@ -793,13 +772,14 @@ void SharedSpectralAnalysis::computeMelBandsFrom(const float* inputMagnitudes, f
 }
 
 void SharedSpectralAnalysis::computeMelBands() {
-    computeMelBandsFrom(magnitudes_, melBands_);
+    computeMelBandsFrom(magnitudes_, melBands_, BASS_MEL_BANDS);
 }
 
-void SharedSpectralAnalysis::computeRawMelBands() {
+void SharedSpectralAnalysis::computeRawMelBands() const {
     // Compute mel bands from raw (pre-compressor) magnitudes.
     // Uses preWhitenMagnitudes_ saved before applyCompressor().
-    computeMelBandsFrom(preWhitenMagnitudes_, rawMelBands_);
+    computeMelBandsFrom(preWhitenMagnitudes_, rawMelBands_, SpectralConstants::NUM_MEL_BANDS);
+    rawMelFrame_ = frameCount_;
 
     // Saturation telemetry: raw mels clamp at 1.0 (0 dB re magnitude 1.0).
     // A loud bass tone pins its band, after which kicks stop changing it —
@@ -851,7 +831,7 @@ void SharedSpectralAnalysis::whitenMelBands() {
     const float decay = 0.97f;   // Running max decay per spectral frame (time constant ~0.53 s at 62.5 fps)
     const float floor = 0.01f;   // Floor at -54dB normalized (avoids amplifying noise)
 
-    for (int i = 0; i < SpectralConstants::NUM_MEL_BANDS; i++) {
+    for (int i = 0; i < BASS_MEL_BANDS; i++) {
         float current = melBands_[i];
 
         // Update running max: max(decayed previous, current)
@@ -988,6 +968,28 @@ void SharedSpectralAnalysis::computeRawSpectralFluxAndSavePrev() {
     // The parity harness's test hook manages hasPrevFrame_ explicitly.
 }
 
+// Sum of natural logs of positive normal floats at the cost of one: the exponents add up as integers and the mantissas,
+// each in [1, 2), multiply (the product is folded back into [1, 2) every step).
+struct LogSum {
+    int32_t exponent = 0;
+    float mantissa = 1.0f;
+    void add(float x) {
+        mantissa *= split(x);
+        mantissa = split(mantissa);
+    }
+    float sum() const { return static_cast<float>(exponent) * 0.69314718056f + logf(mantissa); }
+
+private:
+    float split(float x) {
+        uint32_t b;
+        memcpy(&b, &x, sizeof b);
+        exponent += static_cast<int32_t>(b >> 23) - 127;
+        b = (b & 0x007FFFFFu) | 0x3F800000u;
+        memcpy(&x, &b, sizeof x);
+        return x;
+    }
+};
+
 void SharedSpectralAnalysis::computeShapeFeaturesRaw() {
     // Five "shape" features computed from preWhitenMagnitudes_ to match the
     // Python reference in ml-training/analysis/features.py. Uses bin indices
@@ -1024,7 +1026,7 @@ void SharedSpectralAnalysis::computeShapeFeaturesRaw() {
     float energySum = 0.0f;      // Σ |X|²
     float hfcSum = 0.0f;         // Σ k · |X|²
     float peakMag = 0.0f;        // max |X|
-    float logMagFloorSum = 0.0f; // Σ log(max(|X|, 1e-10))   for flatness geo-mean
+    LogSum logMagFloor;          // Σ log(max(|X|, 1e-10))   for flatness geo-mean
     float magFloorSum = 0.0f;    // Σ max(|X|, 1e-10)         for flatness arith-mean
     for (int i = FIRST; i < LAST; i++) {
         float mag = preWhitenMagnitudes_[i];
@@ -1040,7 +1042,7 @@ void SharedSpectralAnalysis::computeShapeFeaturesRaw() {
         // before Wiener-entropy — every bin contributes, quiet bins are
         // clamped rather than skipped.
         float magFloor = mag < 1e-10f ? 1e-10f : mag;
-        logMagFloorSum += logf(magFloor);
+        logMagFloor.add(magFloor);
         magFloorSum += magFloor;
     }
 
@@ -1063,7 +1065,7 @@ void SharedSpectralAnalysis::computeShapeFeaturesRaw() {
     // The deployed NN was trained on THIS flatness, not the compressed one
     // in computeDerivedFeatures.
     if (magFloorSum > 1e-10f) {
-        float geoMean = expf(logMagFloorSum / static_cast<float>(N));
+        float geoMean = expf(logMagFloor.sum() / static_cast<float>(N));
         float ariMean = magFloorSum / static_cast<float>(N);
         float flat = (ariMean > 1e-10f) ? geoMean / ariMean : 0.0f;
         rawFlatness_ = (flat < 0.0f) ? 0.0f : (flat > 1.0f) ? 1.0f : flat;

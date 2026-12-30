@@ -13,17 +13,9 @@
  *
  * Provides:
  * - Magnitude spectrum (128 bins, 0-8kHz at 16kHz sample rate)
- * - Phase spectrum (128 bins, for complex domain detection)
- * - Mel-scaled bands (26 bands, 60-8000 Hz, for perceptual analysis)
+ * - Mel-scaled bands (NUM_MEL_BANDS raw, on demand; the BASS_MEL_BANDS lowest whitened, every frame)
  *
- * Memory: ~4KB
- * - FFT buffers: 256*2 floats = 2KB
- * - Magnitude: 128 floats = 512B
- * - Phase: 128 floats = 512B
- * - Mel bands: 26 floats = 104B
- * - Mel filterbank: Pre-computed in PROGMEM = 0B RAM
- *
- * CPU: ~2ms per frame on Cortex-M4 @ 64MHz
+ * CPU: json info spectralUs, onsetUs (measured on the chip).
  */
 
 namespace SpectralConstants {
@@ -168,15 +160,6 @@ public:
 
     // --- Tuning parameters (public, persisted via ConfigStorage) ---
 
-    // Minimum statistics noise estimation + spectral subtraction (Martin 2001)
-    // Per-bin noise floor tracking with oversubtraction. Inserted after FFT,
-    // before preWhitenMagnitudes — benefits both BandFlux and NN paths.
-    bool noiseEstEnabled = false;   // Default OFF until A/B validated on hardware
-    float noiseSmoothAlpha = 0.92f;    // Power smoothing (0.9-0.99, higher = slower)
-    float noiseReleaseFactor = 0.999f; // Noise floor release rate (0.99-0.9999, ~16s at 0.999)
-    float noiseOversubtract = 1.5f;    // Oversubtraction factor (1.0-3.0)
-    float noiseFloorRatio = 0.02f;     // Spectral floor as fraction of original (prevents zero-out)
-
     // Soft-knee compressor (Giannoulis/Massberg/Reiss, JAES 2012)
     bool compressorEnabled = true;
     float compThresholdDb = -30.0f;  // dB threshold
@@ -287,33 +270,40 @@ public:
     const float* getPrevMagnitudes() const { return prevMagnitudes_; }
 
     /**
-     * Get mel-scaled bands (26 bands) — compressed + whitened
-     * Log-compressed, suitable for perceptual analysis
+     * The lowest BASS_MEL_BANDS mel bands, compressed + whitened: AudioTracker's bass energy (rhythm source 1), the
+     * one reader. The others were computed every frame for nobody.
      * Valid after process() returns, until next process() call
      */
-    const float* getMelBands() const { return melBands_; }
+    static constexpr int BASS_MEL_BANDS = 6;
+    const float* getBassMelBands() const { return melBands_; }
 
     /**
-     * Get mel-scaled bands (26 bands) — post-noise-subtraction, NO compression, NO whitening
+     * Get mel-scaled bands (NUM_MEL_BANDS) — NO compression, NO whitening
      * Computed from pre-compressor magnitudes with only log compression.
-     * When noise estimation is enabled, these bands reflect noise-subtracted spectra.
      * Closely matches the training pipeline (firmware_mel_spectrogram()).
-     * Used for NN inference and mic calibration streaming.
+     * Used for NN inference and mic calibration streaming, and computed when one of them asks (once per frame, from
+     * the magnitudes the last process() left): a build with no NN and no such stream never pays for them.
      *
      * Note: firmware applies a 1e-6 silence threshold (bandEnergy < 1e-6 → 0.0)
      * that the Python path does not. In practice this only affects near-silent
      * frames and has negligible impact on inference accuracy.
      */
-    const float* getRawMelBands() const { return rawMelBands_; }
+    const float* getRawMelBands() const {
+        if (rawMelFrame_ != frameCount_) computeRawMelBands();
+        return rawMelBands_;
+    }
 
-    /** Raw mel values >= 0.99 (pinned at full scale) and total values. Both are
+    /** Raw mel values >= 0.99 (pinned at full scale) and total values, over the frames whose raw mels were read. Both are
      *  halved together before overflowing, so read them as a ratio. */
     uint32_t getRawMelSaturatedCount() const { return rawMelSaturated_; }
     uint32_t getRawMelTotalCount() const { return rawMelTotal_; }
 
     /** Linear mel energy (before log compression). Used by FrameOnsetNN
      *  for PCEN normalization — PCEN needs linear input, not log. */
-    const float* getLinearMelBands() const { return linearMelBands_; }
+    const float* getLinearMelBands() const {
+        if (rawMelFrame_ != frameCount_) computeRawMelBands();
+        return linearMelBands_;
+    }
 
     /**
      * Get number of FFT bins
@@ -469,7 +459,7 @@ public:
     // --- Parity-test hooks (tests/parity/ only) ---
     // These let the native parity harness inject a known magnitude spectrum
     // and invoke the shape-feature math in isolation — without running FFT,
-    // noise subtraction, or compressor. No-op / low-cost in production; the
+    // or compressor. No-op / low-cost in production; the
     // compiler will typically inline the setter call that never fires.
 
     /** Overwrite the internal pre-compressor magnitude snapshot from an
@@ -549,12 +539,12 @@ private:
 
     // Output buffers
     float magnitudes_[SpectralConstants::NUM_BINS];      // Compressed + whitened magnitudes (all detectors see this state)
-    float preWhitenMagnitudes_[SpectralConstants::NUM_BINS]; // Post-FFT, post-noise-subtraction, PRE-compressor AND pre-whitening. Snapshot taken in process() before applyCompressor() runs. Used by raw flux + raw mel bands for the NN hybrid input (must match training pipeline's STFT magnitudes).
+    float preWhitenMagnitudes_[SpectralConstants::NUM_BINS]; // Post-FFT, PRE-compressor AND pre-whitening. Snapshot taken in process() before applyCompressor() runs. Used by raw flux + raw mel bands for the NN hybrid input (must match training pipeline's STFT magnitudes).
     float prevMagnitudes_[SpectralConstants::NUM_BINS];
     float prevRawMagnitudes_[SpectralConstants::NUM_BINS]; // Previous frame pre-compressor mags (for raw flux)
-    float melBands_[SpectralConstants::NUM_MEL_BANDS];   // Whitened mel bands (SpectralFlux, Novelty use these)
-    float rawMelBands_[SpectralConstants::NUM_MEL_BANDS]; // Pre-compressor mel bands (noise-subtracted if enabled, no whitening) for NN + calibration
-    float linearMelBands_[SpectralConstants::NUM_MEL_BANDS]; // Linear mel energy (pre-log) for PCEN
+    float melBands_[BASS_MEL_BANDS];   // getBassMelBands
+    mutable float rawMelBands_[SpectralConstants::NUM_MEL_BANDS]; // Pre-compressor mel bands (no whitening) for NN + calibration, computed on demand
+    mutable float linearMelBands_[SpectralConstants::NUM_MEL_BANDS]; // Linear mel energy (pre-log) for PCEN
     float linearMelInvWeightSum_[SpectralConstants::NUM_MEL_BANDS]; // Precomputed 1/weightSum per band
 
     // Mel-band whitening: per-band running maximum for adaptive normalization
@@ -562,11 +552,7 @@ private:
     // - HFC/ComplexDomain need raw magnitudes for absolute energy metrics
     // - SpectralFlux/Novelty compute change metrics that benefit from normalization
     // - 26 bands vs 128 bins = less memory, more perceptually meaningful
-    float melRunningMax_[SpectralConstants::NUM_MEL_BANDS];
-
-    // Noise estimation state (Martin 2001 minimum statistics, simplified)
-    float smoothedPower_[SpectralConstants::NUM_BINS];  // Smoothed power spectral density
-    float noiseFloorEst_[SpectralConstants::NUM_BINS];  // Estimated noise floor per bin
+    float melRunningMax_[BASS_MEL_BANDS];
 
     // Compressor state
     float smoothedGainDb_;
@@ -591,7 +577,7 @@ private:
     float onsetOut_[SpectralConstants::ONSET_FFT_SIZE];
     float onsetMag_[SpectralConstants::ONSET_NUM_BINS];
     float superFlux_[SpectralConstants::ONSET_FRAMES_PER_FRAME];  // per onset frame (getSuperFlux)
-    float prevLogBands_[SpectralConstants::SUPERFLUX_BANDS];  // previous onset frame's log bands
+    float prevBands_[SpectralConstants::SUPERFLUX_ONSET_BANDS + 1];  // previous onset frame's bands (linear)
     bool hasPrevOnsetFrame_;
     int onsetSpliceFrames_;    // onset frames left whose window spans a discontinuity
     // Phase 2a shape features — computed from preWhitenMagnitudes_ (pre-compressor)
@@ -607,18 +593,19 @@ private:
     bool hasPrevFrame_;
     uint32_t frameCount_;  // Monotonic counter for NN stream (survives resetFrameReady)
     uint32_t accumulatorOverflowSamples_ = 0;  // addSamples() overflow (caller bug if nonzero)
-    uint32_t rawMelSaturated_ = 0;             // see getRawMelSaturatedCount()
-    uint32_t rawMelTotal_ = 0;
+    static constexpr uint32_t NO_FRAME = 0xFFFFFFFFu;
+    mutable uint32_t rawMelFrame_ = NO_FRAME;  // frameCount_ the raw mels were computed at
+    mutable uint32_t rawMelSaturated_ = 0;             // see getRawMelSaturatedCount()
+    mutable uint32_t rawMelTotal_ = 0;
 
     // Helper methods
     void applyHammingWindow();
     void computeFFT();
     void computeMagnitudesAndPhases();
-    void estimateAndSubtractNoise();
     void applyCompressor();
     void computeMelBands();
-    void computeMelBandsFrom(const float* inputMagnitudes, float* outputMelBands);
-    void computeRawMelBands();
+    static void computeMelBandsFrom(const float* inputMagnitudes, float* outputMelBands, int bands);
+    void computeRawMelBands() const;
     void whitenMelBands();
     void computeDerivedFeatures();
     void computeShapeFeaturesRaw();  // Phase 2a: centroid/crest/rolloff/HFC/flatness on preWhitenMagnitudes_
