@@ -4747,6 +4747,8 @@ The track has a kick on every beat and a snare on every second one. K_snare fold
 - **The owner's decision (2026-12-30):** adopt sharing and delete the old predictors. The one path is what `share` ran; the record keeps its number, 4.
 - **Checked:** on the 36 recordings (18 tracks, both chips) the build with one predictor gives every output, record and dump of the old build under `share`'s settings, byte for byte. `rsBytes` 5176 → 4920.
 
+**S1's families reach x8 (2026-12-30).** The long candidates make an 8-beat cycle possible, and S1's family stopped at x4, so on A11 (a two-bar pattern) its lock went from the two bars (242 frames) to the beat (30) and back: two switches with no tempo change. `RhythmSignals::FAMILY_MAX` is 8 (sameFamily, foldTo, lockMultiple, S3's remap). On the 36 mic recordings the hits and the pattern lock's records are byte-identical; only the reported signals moved (`lock_period`, `lock_support`, the agreements, `rep_pred`, `beat_trust`). The hi-hat grid's family (`Tatum.h`) stays at x4.
+
 ### 5.4 Loops: each one and why it is safe
 
 | Loop | Path | Type | Why it can't run away | Tested by |

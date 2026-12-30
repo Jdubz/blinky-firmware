@@ -215,6 +215,17 @@ static void testOffLockReportsNan() {
     CHECK(!r.hasRepN(), "off-lock cycles report no repN (has %d, %f)", r.hasRepN(), r.repN());
 }
 
+// A two-bar cycle and its beat are one rhythm: locked at 240 (8 beats of 30), decisions at the beat neither switch the
+// lock nor move it, and they support it.
+static void testLockHoldsAtX8() {
+    RhythmSignals r;
+    drive(r, 0, 3000, 30, 240.0f, 240);
+    CHECK(r.locked() && r.lockPeriod() == 240.0f, "locked at 240: %f", r.lockPeriod());
+    drive(r, 3000, 1000, 30, 30.0f, 240);
+    CHECK(r.switches() == 0 && r.lockPeriod() == 240.0f && r.lockSupport() > 0.99f, "beat decisions: %f, %u switches, support %f",
+          r.lockPeriod(), r.switches(), r.lockSupport());
+}
+
 // Within the lock's family L tracks the tempo at its own multiple (plan 4.5, 2026-12-08): locked at 30, the decisions
 // move to 58.8, x2 of 29.4 (2% off 60: the family), and L follows to 29.4 with no switch. Until then L held 30.
 static void testLockTracksTheTempoAtX2() {
@@ -525,6 +536,9 @@ static void testFamilyBoundariesExact() {
     CHECK(RhythmSignals::sameFamily(25.0f, 52.0f) && RhythmSignals::sameFamily(25.0f, 48.0f), "x2 +- 4%%");
     CHECK(!RhythmSignals::sameFamily(25.0f, 52.01f) && !RhythmSignals::sameFamily(25.0f, 47.99f), "past x2 +- 4%%");
     CHECK(RhythmSignals::sameFamily(104.0f, 25.0f) && !RhythmSignals::sameFamily(104.01f, 25.0f), "x4 + 4%%");
+    CHECK(RhythmSignals::sameFamily(208.0f, 25.0f) && RhythmSignals::sameFamily(25.0f, 192.0f), "x8 +- 4%%");
+    CHECK(!RhythmSignals::sameFamily(208.01f, 25.0f) && !RhythmSignals::sameFamily(25.0f, 191.99f), "past x8 +- 4%%");
+    CHECK(!RhythmSignals::sameFamily(400.0f, 25.0f) && !RhythmSignals::sameFamily(75.0f, 25.0f), "x16, x3: other families");
     CHECK(RhythmSignals::ratioOne(26.0f, 25.0f) && !RhythmSignals::ratioOne(26.001f, 25.0f), "ratio one at 4%%");
 }
 
@@ -1111,6 +1125,7 @@ int main() {
     testS3KeepsItsCountsThroughLockDrift();
     testOffLockReportsNan();
     testLockTracksTheTempoAtX2();
+    testLockHoldsAtX8();
     testNoLockBeforeTheFirstLock();
     testCycleStartedBeforeTheLockHasNone();
     testLongCycleCounted();

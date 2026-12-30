@@ -109,6 +109,10 @@ public:
     static constexpr int IOI_BINS = 74;   // ceil((IOI_MAX - IOI_MIN) / IOI_BIN)
     static constexpr int IOI_MIN_COUNT = 4;
     static constexpr float FAMILY_TOL = 0.04f;
+    // A family's largest multiple: the longest cycle the tracker offers is 8 beats (the long-cycle candidates, plan 5.3n)
+    // and the shortest one beat. At x4, one beat and a two-bar cycle of the same music read as two tempos, and S1 switched
+    // between them (A11, 2026-12-30).
+    static constexpr int FAMILY_MAX = 8;
     static_assert(TATUM_MUTANT != 0 || Tatum::FAMILY_TOL == FAMILY_TOL, "the hi-hat grid's families are S1's");
     static_assert(VerifierVote::ALPHA == SnareCfgTarget::ALPHA && VerifierVote::Q_STEP == SnareCfgTarget::Q_STEP,
                   "4e's quantile moves at the snare normaliser's rates");
@@ -463,7 +467,9 @@ public:
     static bool sameFamily(float a, float b) {
         if (!(a > 0.0f && b > 0.0f)) return false;
         const float hi = a > b ? a : b, lo = a > b ? b : a;
-        return within(hi, lo) || within(hi, 2.0f * lo) || within(hi, 4.0f * lo);
+        for (int m = 1; m <= FAMILY_MAX; m *= 2)
+            if (within(hi, (float)m * lo)) return true;
+        return false;
     }
     static bool ratioOne(float a, float b) {
         const float hi = a > b ? a : b, lo = a > b ? b : a;
@@ -680,12 +686,12 @@ private:
         }
     }
 
-    // g moved by x1, x2 or x4 (either way) to the value nearest c, if within FAMILY_TOL of c (within(), inclusive);
+    // g moved by x1, x2, x4 or x8 (either way) to the value nearest c, if within FAMILY_TOL of c (within(), inclusive);
     // else 0.
     static float foldTo(float g, float c) {
-        const float fs[5] = {1.0f, 2.0f, 0.5f, 4.0f, 0.25f};
+        const float fs[7] = {1.0f, 2.0f, 0.5f, 4.0f, 0.25f, 8.0f, 0.125f};
         float best = 0.0f, bestErr = 1e30f;
-        for (int i = 0; i < 5; i++) {
+        for (int i = 0; i < 7; i++) {
             const float v = g * fs[i];
             const float err = fabsf(v - c);
             if (within(v, c) && err < bestErr) { best = v; bestErr = err; }
@@ -694,8 +700,8 @@ private:
     }
 
     // The largest family among gs (first-seen order breaks ties): its size; rep = its latest member. Each family keeps
-    // a centroid; a value joins if, folded by x1/x2/x4, it is within FAMILY_TOL of it (rhythm_ref._families): jitter
-    // stays one family and x2 steps can't chain one past x4.
+    // a centroid; a value joins if, folded by x1 to x8, it is within FAMILY_TOL of it (rhythm_ref._families): jitter
+    // stays one family and x2 steps can't chain one past x8.
     static int topFamily(const float* gs, int n, float& rep, float& centroid) {
         float cent[SUP_WIN], reps[SUP_WIN];
         uint8_t counts[SUP_WIN];
@@ -737,11 +743,11 @@ private:
         below_ = 0;
     }
 
-    // periodF's multiple of the lock (1/4, 1/2, 1, 2 or 4; sameFamily's test), 0 with no lock or off its family.
+    // periodF's multiple of the lock (1/8 to 8, a power of two; sameFamily's test), 0 with no lock or off its family.
     static float lockMultiple(float periodF, float lock) {
         if (!(lock > 0.0f && periodF > 0.0f)) return 0.0f;
         const float hi = periodF > lock ? periodF : lock, lo = periodF > lock ? lock : periodF;
-        for (float m = 1.0f; m <= 4.0f; m *= 2.0f)
+        for (float m = 1.0f; m <= (float)FAMILY_MAX; m *= 2.0f)
             if (within(hi, m * lo)) return periodF >= lock ? m : 1.0f / m;
         return 0.0f;
     }
@@ -763,17 +769,17 @@ private:
     // within the tolerance of the one recorded, re-recorded at every remap, so S1's drift chained past it instead
     // (reggaeton-fuego-lento's breakdown: 19.58 recorded, then 20.38 with no switch, 4.1% off: a reset).
     bool s3Remap(float periodF, float lockAtStart, uint16_t swAtStart) {
-        const float ks[5] = {1.0f, 2.0f, 4.0f, 0.5f, 0.25f};
+        const float ks[7] = {1.0f, 2.0f, 4.0f, 8.0f, 0.5f, 0.25f, 0.125f};
         float m = 0.0f;
         const float kNew = lockMultiple(periodF, lockAtStart);
         if (kNew > 0.0f && lockMult_ > 0.0f && swAtStart == lockSw_) {
             const float r = kNew / lockMult_;   // a power of two, exact
-            for (int ki = 0; ki < 5; ki++)
+            for (int ki = 0; ki < 7; ki++)
                 if (r == ks[ki]) m = r;
         } else {
             int ki = 0;
-            while (ki < 5 && !within(periodF, ks[ki] * cycle_)) ki++;
-            if (ki < 5) m = ks[ki];
+            while (ki < 7 && !within(periodF, ks[ki] * cycle_)) ki++;
+            if (ki < 7) m = ks[ki];
         }
         if (m == 1.0f) { cycle_ = periodF; return true; }   // a new bin width; the pointers keep their carry
         if (m == 0.0f) return false;

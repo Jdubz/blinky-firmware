@@ -778,7 +778,7 @@ index 950c414..689c57d 100644
 +        choice_ = 1;
      }
  
-     // periodF's multiple of the lock (1/4, 1/2, 1, 2 or 4; sameFamily's test), 0 with no lock or off its family.
+     // periodF's multiple of the lock (1/8 to 8, a power of two; sameFamily's test), 0 with no lock or off its family.
 @@ -786,11 +823,13 @@ private:
                  gateC_[i] = (uint8_t)(gateC_[i % nb_] / k);
                  gateN_[i] = (uint8_t)(gateN_[i % nb_] / k);

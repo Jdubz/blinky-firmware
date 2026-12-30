@@ -32,7 +32,7 @@ FPS = 62.5   # spectral frames per second (RhythmSignals' clock)
 # --- the period families (R5) --------------------------------------------------------------------------------------------
 
 
-FAMILY = (1.0, 2.0, 4.0)
+FAMILY = (1.0, 2.0, 4.0, 8.0)
 
 
 FAMILY_TOL = 0.04
@@ -46,7 +46,7 @@ def within(x: float, y: float, tol: float = FAMILY_TOL) -> bool:
 
 
 def family_ratio(a: float, b: float, tol: float = FAMILY_TOL) -> float | None:
-    """The family multiple (1, 2 or 4) relating two periods, or None if they are not in one family."""
+    """The family multiple (1, 2, 4 or 8) relating two periods, or None if they are not in one family."""
     if not (a > 0 and b > 0):
         return None
     hi, lo = max(a, b), min(a, b)

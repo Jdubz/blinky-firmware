@@ -57,6 +57,7 @@
 #include <cstdio>
 #include <cstring>
 #include <functional>
+#include <random>
 #include <string>
 #include <vector>
 
@@ -1021,7 +1022,41 @@ static void testShare() {
     CHECK(near(longest[0], 91) && near(longest[1], 91), "P 93.7: %s | %s", str(longest[0]).c_str(), str(longest[1]).c_str());
 }
 
+// --- 16 ---
+// The signal's lock over a steady kick (13 + 32 n), reported every 32 frames from 64: the share of the reports in
+// [from, to] with the lock on.
+static double lockedShare(const Events& k, uint32_t from, uint32_t to) {
+    Drive d;
+    int n = 0, on = 0;
+    for (uint32_t s = 64; s <= to; s += 32) {
+        d.run(s, k);
+        d.cycle(s, 0.0f, 32.0f);
+        if (s < from) continue;
+        n++;
+        on += d.pl.locked() ? 1 : 0;
+    }
+    return (double)on / n;
+}
+static void testLockThroughBreaksAndDrops() {
+    // steady: locked at every report from 10 s to 60 s
+    const Events steady = [](uint32_t f) { return f >= 13 && (f - 13) % 32 == 0; };
+    CHECK(lockedShare(steady, 625, 3750) == 1.0, "steady: %f", lockedShare(steady, 625, 3750));
+    // a 15 s break from 30 s: off at its end, back once three bars (6.1 s) have been heard again and three of their
+    // predictions met
+    const Events brk = [&](uint32_t f) { return steady(f) && !(f >= 1875 && f < 2813); };
+    CHECK(lockedShare(brk, 625, 1875) == 1.0, "before the break: %f", lockedShare(brk, 625, 1875));
+    CHECK(lockedShare(brk, 2400, 2813) == 0.0, "late in the break: %f", lockedShare(brk, 2400, 2813));
+    CHECK(lockedShare(brk, 2813 + 625, 4500) == 1.0, "10 s after the return: %f", lockedShare(brk, 2813 + 625, 4500));
+    // one kick in five missing, drawn per kick: the lock holds
+    std::mt19937 rng(1);
+    std::vector<char> miss(200);
+    for (auto& m : miss) m = rng() % 5 == 0;
+    const Events drop = [&](uint32_t f) { return steady(f) && !miss[(f - 13) / 32]; };
+    CHECK(lockedShare(drop, 937, 3750) >= 0.9, "a fifth of the kicks missing: %f", lockedShare(drop, 937, 3750));
+}
+
 int main() {
+    testLockThroughBreaksAndDrops();
     testShare();
     testFill();
     testSize();
