@@ -1,6 +1,6 @@
-# A small model that nudges the pattern lock's predictions (ESP32-S3): design for approval (2026-12-29)
+# A small model that nudges the pattern lock's predictions (ESP32-S3): the design (2026-12-29)
 
-**Status: a proposal. Nothing is trained, and nothing will be until the owner approves this.**
+**Status: approved by the owner, 2026-12-29. Nothing is trained yet.** The first training run only answers section 6 step 0: can a model predict well enough on songs it has not seen?
 
 **Owner, 2026-12-29:**
 - The model is one more input to the coupled rhythm plan. It corrects and nudges the tuned logic, and never replaces it.
@@ -92,13 +92,11 @@ The model file names the firmware commit and input list it was trained for. Chan
 - **Remaking the inputs:** the C++ harness on the build host, as one-shot jobs.
 - **Audio logic:** C++ only. The trainer reads the C++ output and never recomputes a measurement.
 
-## 8. Decisions for the owner
+## 8. Decided, and open
 
-1. **Approve the design** (sections 2b-6), so the input files can be built and the first training run started?
-2. **Record about 100 songs through the test box's microphones?** Recommended, because the chips' microphones have reversed clean-audio results before. It takes the box for about a night.
-3. **Order:** start after the current chip comparison (section 5.3n of the plan) picks its winner. Recommended, since that verdict changes the pattern evidence and would force a retrain straight away.
-
-4. **Test the stricter vote on the chips?** It needs no model and is a separate, smaller change. The cut is chosen with each track held out first.
+- **Approved (owner, 2026-12-29):** this design, and a chip test of a stricter vote (`COUPLED_RHYTHM_PLAN_2026_12.md` §5.3p).
+- **Order:** the data tool is built now. The training inputs are made once the running chip comparison (§5.3n) has picked its winner, since that changes what the lock estimates.
+- **Open:** recording about 100 of the songs through the test box's microphones (about a night). Recommended, not yet approved. Without it, the only test of the microphone gap is the 18 tracks' recordings.
 
 ## Sources
 
