@@ -1,4 +1,4 @@
-# A small model that nudges the hits (ESP32-S3): design for approval (2026-12-29)
+# A small model that nudges the pattern lock's predictions (ESP32-S3): design for approval (2026-12-29)
 
 **Status: a proposal. Nothing is trained, and nothing will be until the owner approves this.**
 
@@ -9,39 +9,51 @@
 
 ## 1. What it could fix
 
-| Gap today | Measured | Can the model help? |
-|---|---|---|
-| Hits sent that aren't labelled drums | 25–28% of sent hits | Yes. This is its main job |
-| Drums that repeat but aren't predicted | 25% of drums (17–19% with beat sharing and fill-ins) | Partly: better-weighted hits give the pattern cleaner evidence |
-| Drums never offered as a candidate | about 10% | No. It only scores what was heard |
+| Gap today | Measured |
+|---|---|
+| Drums that repeat but aren't predicted | 25% of drums (17-19% with beat sharing and fill-ins) |
+| Hits sent that aren't labelled drums | 25-28% of sent hits |
+| Drums never offered as a candidate | about 10% |
 
-An unfinished host pilot on the 18 tracks (held out by track, the chips' own microphone recordings) gives the size of the prize. Mean drum F, nRF / S3: today's hit score 0.69 / 0.71, a score that also reads hit history 0.77 / 0.78, a perfect judge 0.90 / 0.92. Two warnings from it: a plain weighted sum did as well as a small network, and dubstep got worse (0.70 to about 0.50). It says nothing yet about pattern lock.
+## 2. Where a nudge helps: simulated, no model trained (2026-12-29)
 
-## 2. What it does
+The real rhythm code ran on both chips' microphone recordings of the 18 tracks, three start offsets each, with made-up opinions added: perfect ones (from the reviews), and ones that are wrong at a realistic rate. In the "repeated" rows a wrong opinion tends to be wrong at the same place every bar, as a real model's would be. A "good" model separates right from wrong at AUC 0.92 by itself, a "modest" one at 0.76. Host replay, exploratory, decided by no rule.
 
-At each candidate hit it reads the recent past and gives two numbers:
-1. **Drum:** is this a real kick or snare?
-2. **Repeats:** will a hit come at this place again in the next repeats?
+**Pattern lock score, change from 0.48** (the pending long-cycle + sharing package; nRF / S3):
 
-- **The nudge is small and capped.** It shifts the hit score (`pHit`) up or down by at most a fixed amount. The picker, the early vote, the vote memory and the pattern lock stay as they are and read the shifted score.
+| What is nudged | Perfect | Good, repeated errors | Modest, repeated errors | Useless but confident |
+|---|---|---|---|---|
+| Each heard hit, as the lock reads it | +0.036 / +0.036 | +0.016 / +0.015 | +0.006 / +0.001 | -0.107 / -0.076 |
+| **The lock's next predictions** | **+0.131 / +0.129** | **+0.057 / +0.055** | +0.011 / +0.011 (not clear of zero) | -0.260 / -0.244 |
+
+- **Correct the predictions, not the hits.** It is worth three to four times as much. A good model would take the share of drums predicted ahead from 60% to 70%, with predictions right as often as now (about 90%).
+- **Most of that is adding places the lock leaves out** (+0.09 / +0.10 of the perfect gain). Dropping wrong predictions gives +0.035. Simply copying what was heard in the last two bars loses (-0.05), so it takes judgement.
+- **Fills:** knowing which hits are one-offs adds nothing beyond knowing which are drums (+0.036-0.038 either way). A "this is a fill" output isn't worth building for this.
+- **Feeding the lock its own predictions as evidence hurts** (-0.02 at a nudge of 2). The model's corrections must not go back into the lock's evidence.
+- **Hit accuracy needs no model first.** A plainly stricter vote (the cut near 0.3 instead of 0.1) gives drum F +0.07, as much as a good model's nudge (+0.08) and most of a perfect judge's (+0.10). It costs 6-8 points of the drums that fall off the pattern. Using the lock's predictions in the vote gives about 0.01 more at a similar cost, and keeps more of the on-pattern drums.
+
+**What these numbers can't say:** whether a model can be that good. The simulated opinions come from the answers, and no model can know that a drummer will leave out one beat. The predictions were corrected in the score, on the reviews' beat grid; the chip has only its own. `pHit`'s weights were fitted on these tracks, so the vote's gain is optimistic.
+
+## 2b. What it does
+
+At the start of each cycle it looks at every 16th place in the coming cycle and gives one number: how likely is a drum here?
+- **It nudges the lock's own estimate for that place** by a capped amount. The lock's rule then predicts as it does today. Tempo, picker, vote and evidence stay as they are.
 - **"Not sure" means no shift.** That is an ordinary output of the one code path, not a fallback. A missing or mismatched model is a build failure.
-- **A third output, "this is a fill: hold the pattern", comes later.** Its answers must come from each song's own repeating pattern, and the tool that finds that pattern hasn't passed its check on the 18 tracks (blinky-corpus#74).
-- **LEDs:** the two numbers per hit are in a form the generators could use. No LED work is part of this.
+- **For the LEDs, later:** they'd get more of the coming hits ahead of time, each with a confidence, so an effect can build towards a hit instead of reacting after it. No LED work is part of this.
 
 ## 3. What it reads
 
 All of it is computed on the chip already:
-- **The hit:** its 50 sound measurements and `pHit`.
-- **History:** for the last 32 or so candidates, the time since each, its strength, low/high balance and `pHit`.
-- **Pattern evidence:** the cycle length and how often it switches, how full the hit's own place in the cycle was over the last repeats, and the trust signals.
+- **What was heard at each place** in the last several bars: `pHit`, strength, low/high balance.
+- **What the lock makes of it:** its estimate for the place, the cycle length and how often it switches, and the trust signals.
 
-**One danger is a loop:** if the model reads the lock's own predictions, its nudges confirm those predictions, which then feed the model. So it reads what was *heard* at that place in earlier repeats, never what was predicted. Adding predictions would be a separate test.
+**One danger is a loop:** predictions that count as evidence confirm themselves (section 2). So the lock's evidence is only what was heard, and the model never reads its own earlier corrections.
 
 ## 4. Training data: a fixed half and a remade half
 
 | | Fixed: made once, kept | Remade: for each firmware version |
 |---|---|---|
-| What | Audio, drum stems, corrected labels, people's checks, microphone recordings | Every candidate with its measurements, history and pattern evidence |
+| What | Audio, drum stems, corrected labels, people's checks, microphone recordings | Every cycle: what was heard at each place, and the lock's estimates |
 | Made by | The Spark, and people in the drum reviewer | The firmware's own C++, run on the audio |
 | Tagged with | Song hash, labelling method id | Firmware commit |
 
@@ -50,7 +62,7 @@ All of it is computed on the chip already:
   - a moment where the label sources disagree is left out of training, not counted as "no hit";
   - inside a section a person checked, the person's labels are used;
   - the 24 songs in the reviewer measure how good the labels really are on new music.
-- **"Repeats" answers** come from the song's own labels: does the same drum come back at this place in the following repeats? A song with no clear cycle gives no "repeats" answers.
+- **The answers** come from the song's own labels: did a drum come at this place in the next cycle?
 - **The microphone gap:** the chips hear a speaker in a room, and results on clean audio have reversed on the chips before. Record about 100 of the songs once through the test box's microphones (about one night). The recordings are raw audio, so every later firmware version can be run on them. They stay private.
 
 ## 5. When to retrain
@@ -64,6 +76,7 @@ The model file names the firmware commit and input list it was trained for. Chan
 
 ## 6. How it is judged
 
+0. **Is it good enough to matter?** On held-out songs it must tell coming drums from empty places nearly as well as the simulated "good" model. A "modest" one gains nothing, and a confidently wrong one does real damage. If it falls short, stop there: nothing goes on the chip.
 1. **Simple first.** A weighted sum, then a small network (10–50 thousand weights). The network is used only if it beats the sum on held-out songs.
 2. **Songs are split by artist:** about 200 are held out for every choice made along the way.
 3. **How much data is enough:** train on 100, 200, 400, 800 and all songs. If the curve is flat, more songs aren't needed.
@@ -71,7 +84,7 @@ The model file names the firmware commit and input list it was trained for. Chan
 5. **On the chip it only reports at first.** Then one comparison of two builds, today against today + nudge. The better one stays and the other is deleted.
 6. **To be adopted:** pattern lock up, with drum F, repeat consistency and frame timing not worse. The exact rule is written down before any number is seen. Dubstep is reported by name.
 
-**Cost on the S3:** about 7 ms a frame is free for a model, and this one runs only at a candidate hit. The nRF52840 doesn't get it.
+**Cost on the S3:** about 7 ms a frame is free for a model, and this one runs once a cycle. The nRF52840 doesn't get it.
 
 ## 7. Where each part runs
 
@@ -81,9 +94,11 @@ The model file names the firmware commit and input list it was trained for. Chan
 
 ## 8. Decisions for the owner
 
-1. **Approve the design** (sections 2–6), so the input files can be built and the first training run started?
+1. **Approve the design** (sections 2b-6), so the input files can be built and the first training run started?
 2. **Record about 100 songs through the test box's microphones?** Recommended, because the chips' microphones have reversed clean-audio results before. It takes the box for about a night.
 3. **Order:** start after the current chip comparison (section 5.3n of the plan) picks its winner. Recommended, since that verdict changes the pattern evidence and would force a retrain straight away.
+
+4. **Test the stricter vote on the chips?** It needs no model and is a separate, smaller change. The cut is chosen with each track held out first.
 
 ## Sources
 
