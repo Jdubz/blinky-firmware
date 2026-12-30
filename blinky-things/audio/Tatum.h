@@ -14,9 +14,12 @@
 //
 // What it computes, each from the last WINDOW frames only (causal), absent until the window is full:
 //   r(L)    the window's mean-subtracted autocorrelation, normalised unbiased as the tempo refinement's: (C[L]/(n-L)) /
-//           (C[0]/n). Samples are SlidingAcf's Q24, so every lag sum is exact in int64. Each lag is summed from scratch
-//           when tau is asked for (at a decision), only at the lags the search reads. A running table of the 82 lags
-//           would cost 656 B more for less CPU than this needs.
+//           (C[0]/n). The lag products are kept as a running table (SlidingAcf's scheme: a new sample adds its products,
+//           the one leaving takes its own out), exact in integers, so it never drifts. Samples are 16 bits: 256 products
+//           of two fit 40 bits, whatever comes in, so a lag is a uint32 and a byte above it. (12 bits would fit a
+//           uint32, but the real high flux is weak: its rounding turned tau on or off at 2% of the decisions.)
+//           Until 2026-12-29 the samples were Q24 and each lag was summed from scratch at every decision: about 1 ms
+//           in one frame of the nRF52840, 0.16-0.23 ms a frame on average.
 //   mass    a peak's height at about lag c: the larger of the two adjacent pairs holding c (each pair the sum of its two
 //           lags when both are positive, else the larger). A period between two lags puts each pair of pulses on one
 //           lag or the other in shares set by the fraction, so a single lag reads only part of the peak; the pair
@@ -35,7 +38,7 @@
 // keeps the noise out, not each floor alone.
 //
 // The one implementation (owner, 2026-12-09): C++, on both chips (plan 4.16, section 9).
-// RAM: 1032 B (the Q24 ring). R6 rose to 5 KB for it (owner, 2026-12-24).
+// RAM: 944 B (the ring 512, the table 420). R6 rose to 5 KB for it (owner, 2026-12-24).
 
 #include <math.h>
 #include <stdint.h>
@@ -56,8 +59,9 @@ public:
     static constexpr float R_FLOOR = TATUM_MUTANT == 4 ? -1.0f : 0.40f;
     static constexpr float H_FLOOR = TATUM_MUTANT == 4 ? -1.0f : 0.40f;
     static constexpr float ZERO_LAG_MIN = 1e-10f;  // C[0] below this: silence or a constant (as the tempo ACF)
-    static constexpr float Q_SCALE = 16777216.0f;              // 2^24, SlidingAcf's
-    static constexpr float INV_Q2F = 1.0f / 281474976710656.0f;  // 2^-48
+    static constexpr float Q_SCALE = 65535.0f;    // 16 bits
+    static_assert(static_cast<uint64_t>(WINDOW) * 65535u * 65535u < (1ull << 40), "a lag's products fit the table");
+    static_assert(LAG_MAX < WINDOW, "the table's lags are inside the window");
     static constexpr float FAMILY_TOL = 0.04f;    // T1's 4%, RhythmSignals::FAMILY_TOL
     static constexpr float REDUCE_MAX = 80.0f;    // the beat-lag range's top (ACF_MAX_LAG)
     static constexpr float VOTE_MIN = 20.0f;      // its bottom (ACF_MIN_LAG)
@@ -75,7 +79,13 @@ public:
             rejected_++;
             return false;
         }
-        ring_[head_] = static_cast<int32_t>(x * Q_SCALE + 0.5f);   // SlidingAcf::quantize
+        const uint32_t q = static_cast<uint32_t>(x * Q_SCALE + 0.5f);
+        const uint32_t old = TATUM_MUTANT == 11 ? 0u : ring_[head_];   // leaving (0 until the window fills); mutant 11: it stays
+        ring_[head_] = static_cast<uint16_t>(q);
+        sum_ += q - old;
+        move(0, q * q, old * old);
+        for (int L = 1; L <= LAG_MAX; L++)
+            move(L, q * ring_[(head_ - L) & (WINDOW - 1)], old * ring_[(head_ + L) & (WINDOW - 1)]);
         head_ = static_cast<uint16_t>((head_ + 1) % WINDOW);
         if (count_ < WINDOW) count_++;
         return true;
@@ -146,11 +156,7 @@ public:
     // r(L) of the window, each lag computed once when first read (the search reads 19 lags and at most 6 more for
     // each peak's support). Host tests read it directly.
     struct R {
-        explicit R(const Tatum& t) : w(t) {
-            S = sumRun(w.ring_, WINDOW);   // the whole window, in whatever order
-            sOverN2 = static_cast<double>(S) / (static_cast<double>(WINDOW) * static_cast<double>(WINDOW));
-            c0 = centered(0);
-        }
+        explicit R(const Tatum& t) : w(t) { c0 = centered(0); }
         float at(int L) {
             if (L < 0 || L > LAG_MAX) return 0.0f;
             if (!(done[L >> 3] & (1u << (L & 7)))) {
@@ -160,29 +166,22 @@ public:
             }
             return r[L];
         }
-        // C[L] in source units^2: SlidingAcf::centered's operations on from-scratch sums (exact in int64).
-        float centered(int L) const {
-            // P = sum of sample(i + L) * sample(i), and the window's first and last L samples: over contiguous runs of
-            // the ring (at most three), not a masked index per sample. Integers, so the order doesn't matter.
-            int64_t P = 0;
-            for (int i = 0; i < WINDOW - L;) {
-                const int a = (w.head_ + i + L) & (WINDOW - 1), b = (w.head_ + i) & (WINDOW - 1);
-                int run = WINDOW - L - i;
-                if (run > WINDOW - a) run = WINDOW - a;
-                if (run > WINDOW - b) run = WINDOW - b;
-                P += macRun(&w.ring_[a], &w.ring_[b], run);
-                i += run;
-            }
-            const int64_t head = w.sumFrom(0, L), tail = w.sumFrom(WINDOW - L, L);
-            const int64_t n = WINDOW;
-            const int64_t ab = 2 * S - head - tail;
-            const int64_t d = n * ab - (n - L) * S;
-            const double c = static_cast<double>(P) - sOverN2 * static_cast<double>(d);
-            return static_cast<float>(c) * INV_Q2F;
+        // C[L] = sum (x_i - mu)(x_{i+L} - mu) in source units^2, for L <= LAG_MAX.
+        float centered(int L) { return centered(w.lag(L), L); }
+        // From the lag's products P: n^2 C = n^2 P - S (n (A + B) - (n - L) S), S the window's sum, A and B its sums
+        // without the last and without the first L samples. Every term is below 2^58: exact in int64.
+        float centered(int64_t P, int L) {
+            // head + tail, the sums of the first and the last L samples, walked from the last lag read
+            for (; endsAt < L; endsAt++) ends += w.sample(endsAt) + w.sample(WINDOW - 1 - endsAt);
+            for (; endsAt > L; endsAt--) ends -= w.sample(endsAt - 1) + w.sample(WINDOW - endsAt);
+            const int64_t n = WINDOW, S = w.sum_;
+            const int64_t d = n * (2 * S - ends) - (n - L) * S;
+            return static_cast<float>(n * n * P - S * d) * INV_N2Q2;
         }
+        static constexpr float INV_N2Q2 = 1.0f / (static_cast<float>(WINDOW) * WINDOW * Q_SCALE * Q_SCALE);
         const Tatum& w;
-        int64_t S = 0;
-        double sOverN2 = 0.0;   // S / n^2, the window's (once, not per lag)
+        int64_t ends = 0;
+        int endsAt = 0;
         float c0 = 0.0f;
         float r[LAG_MAX + 1] = {0};
         uint8_t done[(LAG_MAX + 8) / 8] = {0};
@@ -190,33 +189,8 @@ public:
 
     // Sample i of the window, oldest first (0 .. WINDOW - 1). The window must be full.
     // A mask, not %: head_ + i >= 0, so the same slot, without signed division's fix-up in the lag loops.
-    int32_t sample(int i) const { return ring_[(head_ + i) & (WINDOW - 1)]; }
+    uint32_t sample(int i) const { return ring_[(head_ + i) & (WINDOW - 1)]; }
     static_assert((WINDOW & (WINDOW - 1)) == 0, "the window is a power of two (sample's mask)");
-
-    // Sums of n contiguous int32 products / samples. Out of line and in fours: on the M4 a multiply-accumulate is one
-    // SMLAL and the loads pair up, about half the cycles a sample of the loop they replace.
-    __attribute__((noinline)) static int64_t macRun(const int32_t* a, const int32_t* b, int n) {
-        int64_t s = 0;
-        for (; n >= 4; n -= 4, a += 4, b += 4) {
-            s += static_cast<int64_t>(a[0]) * b[0];
-            s += static_cast<int64_t>(a[1]) * b[1];
-            s += static_cast<int64_t>(a[2]) * b[2];
-            s += static_cast<int64_t>(a[3]) * b[3];
-        }
-        for (; n > 0; n--) s += static_cast<int64_t>(*a++) * *b++;
-        return s;
-    }
-    static int64_t sumRun(const int32_t* a, int n) {
-        int64_t s = 0;
-        for (int i = 0; i < n; i++) s += a[i];
-        return s;
-    }
-    // The sum of samples i .. i + n - 1.
-    int64_t sumFrom(int i, int n) const {
-        const int a = (head_ + i) & (WINDOW - 1);
-        const int run = n < WINDOW - a ? n : WINDOW - a;
-        return sumRun(&ring_[a], run) + sumRun(ring_, n - run);
-    }
 
     static bool isPeak(R& r, int L) { return r.at(L) > r.at(L - 1) && r.at(L) >= r.at(L + 1); }
     // The two adjacent lags L and L + 1 together: their sum when both are positive, else the larger.
@@ -264,7 +238,18 @@ public:
     }
 
 private:
-    int32_t ring_[WINDOW] = {0};
+    // One lag's product comes in and one goes out. Products of two 16-bit samples fit a uint32.
+    void move(int L, uint32_t in, uint32_t out) {
+        const int64_t v = lag(L) + in - out;
+        lag_[L] = static_cast<uint32_t>(v);
+        lagTop_[L] = static_cast<uint8_t>(v >> 32);
+    }
+    int64_t lag(int L) const { return static_cast<int64_t>(static_cast<uint64_t>(lagTop_[L]) << 32 | lag_[L]); }
+
+    uint32_t lag_[LAG_MAX + 1] = {0};   // the window's lag products, sum of q_i q_{i+L}: bits 0 to 31
+    uint8_t lagTop_[LAG_MAX + 1] = {0};   // bits 32 to 39 of each
+    uint32_t sum_ = 0;                  // and its samples' sum
+    uint16_t ring_[WINDOW] = {0};
     uint16_t head_ = 0;    // the slot the next sample goes to (the oldest sample once full)
     uint16_t count_ = 0;
     uint32_t rejected_ = 0;
