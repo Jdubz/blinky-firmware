@@ -1079,6 +1079,24 @@ jobs:
           echo "mutant $m caught: $(grep -c FAIL build/opl_mutant_$m.txt) check(s) failed"
         done
 
+    # Each onset band's noise floor (BandNoiseFloor.h, plan 5.3o): known answers, then each must-fail mutant (BNF_MUTANT
+    # 1-4) must fail them.
+    - name: BandNoiseFloor unit tests and mutants (UBSan; -O1 and -Ofast)
+      run: |
+        for opt in -O1 -Ofast; do
+          g++ -std=c++17 -Wall -Wextra -Werror $opt -g -fsanitize=undefined,float-cast-overflow,float-divide-by-zero \
+            -fno-sanitize-recover=all -Iblinky-things tests/unit/test_band_noise_floor.cpp -o build/test_band_noise_floor
+          build/test_band_noise_floor
+        done
+        for m in $(seq 1 4); do
+          g++ -std=c++17 -Wall -Wextra -Werror -O1 -DBNF_MUTANT=$m -Iblinky-things tests/unit/test_band_noise_floor.cpp \
+            -o build/test_band_noise_floor_m$m
+          if build/test_band_noise_floor_m$m > build/bnf_mutant_$m.txt; then
+            echo "mutant $m passed the tests: they don't catch it"; exit 1
+          fi
+          echo "mutant $m caught: $(grep -c FAIL build/bnf_mutant_$m.txt) check(s) failed"
+        done
+
     # RhythmSignals' host-only switches for the snare memory by PL (plan 4.28; -DBLINKY_HOST_HARNESS, as the harness
     # builds): the events S3 learns, the replayed S1 re-open and snare restarts; each must-fail mutant (RS_HOST_MUTANT
     # 1-4) must fail them.

@@ -4778,6 +4778,8 @@ Several start offsets a track (4), averaged: one replay of a track is noisy.
 - The vote ran as it is; no refit was needed.
 - Worst tracks without added noise: techno-dub-groove -0.029 (nRF52840), trance-party -0.032 (ESP32-S3).
 - **What it doesn't fix:** at 10 dB most hits stay lost.
+- **Faint kicks in noise are heard better:** a kick whose peak is 8 times the RMS of a pink bed is found 99% of the time, 56% today; at 6 times, 51% and 18%.
+- **Noise that changes level (host, 10 minutes a case, once a 12 s cycle):** a jump of 6 to 20 dB fires once, at the jump, as today. A swell of 20 dB in 3 s fires in 12 to 22 of 50 (today 1): the floor follows a rise only after 1.5 to 1.9 s. At 10 dB in 3 s, 1 or 2 of 50, as today.
 - The noise was added to the recordings in the computer. The chips decide.
 
 ### 5.4 Loops: each one and why it is safe

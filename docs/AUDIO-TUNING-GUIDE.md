@@ -38,7 +38,7 @@ PDM Microphone (16kHz, mono)
         ├── [ONSET PATH]  (devices: spectral flux; the onset NN is compiled out)
         │   SuperFlux ODF (audio/OnsetDetector.h)
         │   → shared online picker (Böck 2012): max of 30 ms, ≥ mean of 100 ms + δ,
-        │     δ = max(4.5, fluxpeak × the recent ODF peak)
+        │     δ = max(1.0, fluxpeak × the recent ODF peak)
         │     (× pattern bias), 30 ms minimum gap (AudioTracker::pickOnset)
         │   → activation 0-1 (same scale as the NN)
         │   → onset event, pulse envelope (onset strength, 150 ms decay), onset density
@@ -157,7 +157,7 @@ Every parameter below is a serial setting: `set <name> <value>`, `get <name>`, `
 
 | Command | Default | Range | Saved | Description |
 |---------|---------|-------|-------|-------------|
-| `fluxpeak` | 0.215 | 0-1 | yes | Flux onset threshold: SuperFlux must exceed its 96 ms mean by this share of its largest recent peak (4 s decay), and by at least 4.5 (device onset path) |
+| `fluxpeak` | 0.215 | 0-1 | yes | Flux onset threshold: SuperFlux must exceed its 96 ms mean by this share of its largest recent peak (4 s decay), and by at least 1.0 (device onset path) |
 | `fluxavgframes` | 6 | 0-16 | runtime | Flux picker moving-average frames (W3, 96 ms) |
 | `onsetmaxframes` | 2 | 0-16 | runtime | Picker: onset must be the max of this many previous frames (W1, 32 ms) |
 | `onsetmingap` | 2 | 0-30 | runtime | Picker: minimum frames between onsets (W5, 32 ms) |
@@ -322,7 +322,7 @@ Watch the fire generator on a bench device with music:
 
 ### Missing Transients
 
-1. Lower `fluxpeak` (δ never goes under 4.5, the steady-noise floor).
+1. Lower `fluxpeak` (δ never goes under 1.0, the steady-noise floor).
 2. Check the mic level isn't near zero (weak mic or blocked enclosure holes).
 
 ### Rhythm Not Locking
