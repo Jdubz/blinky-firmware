@@ -4727,6 +4727,35 @@ The track has a kick on every beat and a snare on every second one. K_snare fold
 - Sharing itself costs techno-machine-drum (-0.02, -0.01, -0.07 on clean audio), breakbeat-drive (-0.03 on the ESP32-S3's) and dnb-energetic (-0.02 on both chips'): the tracks whose beats differ most.
 - At one half a beat never heard stays silent: its bin reaches at most (q - 1) / (2q - 1) of its copies', under the peak rule's half.
 
+### 5.3o Onsets in steady noise: each band's rise against its own noise floor (designed 2026-12-29, the owner's go-ahead; before any number of the build)
+
+**The fault.** Steady noise under the music nearly stops the hits. On 9 tracks' recordings (host, exploratory): pink noise 20 dB under the music takes drum F from 0.71 to 0.46 and 10 dB to 0.06; the lock goes with it (on 79% of the time, then 38%, then 0). Noise in the voice band does the same; turning the volume down by 24 dB does nothing. It isn't the vote.
+
+**The cause.** SuperFlux sums each band's rise in log10(32768 S + 1). Over a noise bed N the same hit D rises by log((N + D) / N) and no more, so its sum falls toward the noise's own, while the picker's floor (4.5) stays: it is set so that noise alone rarely crosses it. Lowering the floor fires on noise (1.3 a minute at 3.5). The bands that hold only noise add as much to the sum as those that hold the hit: that is what has to change.
+
+**The published answer.** Compress each band against a running estimate of its own background: per-channel energy normalisation (Wang et al., ICASSP 2017), which generalises log spectral flux and lowers false alarms in noise against a plain log (Lostanlen et al., DCASE 2019). It was shown on speech and animal calls, not drums. The background here is a windowed minimum of the smoothed band (Martin, IEEE TSAP 2001), not PCEN's running mean: a mean follows dense music up and flattens its hits, and a leaky minimum creeps up too (issue #18).
+
+**The design** (`audio/BandNoiseFloor.h`, `computeOnsetFrame`). For each voting band m with linear value S:
+- N[m]: the band smoothed (0.85 a step of 8 ms), its minimum over the last 1.5 s, kept as 4 sub-windows of 48 steps (Martin's window and scheme). Read before this step's value goes in.
+- The rise: log10((S + R) / (P + R)), only when positive; P the largest of the last step's three neighbouring bands, as today; R = 1/32768 + c N[m].
+- c = 0 is today's SuperFlux. A band well above its floor rises as today; one that only wavers around its floor counts for about 1/(1 + c) of what it did.
+- One path: no switch on the device. The old noise subtraction (off, never read) is deleted with it.
+- **The picker's floor follows from c, by the rule behind 4.5:** the lowest multiple of 0.25 that noise alone crosses less than once in 10 minutes: white and pink, at -90, -60 and -40 dBFS, 40 minutes each, the worst case. The peak-relative weight (0.215) has no unit and stays.
+- The hit score reads SuperFlux. It is first run as it is; if the vote is what loses, it is refitted held out by track before the verdict, and that is said.
+
+**Choosing c.** 1, 2, 4 or 8, on the 9 tracks already used above (every other one by name, the development half), both chips' recordings: the best mean drum F over no added noise and pink at 20 and 10 dB. If none loses less than 0.01 without added noise, the design stops there.
+
+**The host verdict, on the other 9 tracks,** never run with added noise before this. It goes to the chips when all hold, on both chips' recordings:
+1. No added noise: drum F's mean change at or above -0.005, and PL_f's (bar null) at or above -0.01.
+2. Pink 20 dB: drum F's 95% interval above 0. Pink 10 dB and voice band 20 dB: mean above 0.
+3. `rep` and `repS` without added noise: mean change at or above -0.01.
+4. Noise alone: fewer than one onset in 10 minutes in every case above, on other seeds than the ones that set the floor.
+Several start offsets a track (4), averaged: one replay of a track is noisy.
+
+**The chips decide.** The two builds in turn, 18 reviews: music alone, and with pink noise mixed in at 20 dB. It replaces today's when conditions 1-3 hold there and the frame clock and load rules pass. The better build stays; the other is deleted.
+
+**Not covered:** speech and crowds rise and fall, so they aren't a floor. This is for steady noise: fans, generators, wind, a distant crowd's wash, the mic's own.
+
 ### 5.4 Loops: each one and why it is safe
 
 | Loop | Path | Type | Why it can't run away | Tested by |
