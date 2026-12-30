@@ -4756,6 +4756,30 @@ Several start offsets a track (4), averaged: one replay of a track is noisy.
 
 **Not covered:** speech and crowds rise and fall, so they aren't a floor. This is for steady noise: fans, generators, wind, a distant crowd's wash, the mic's own.
 
+**The floors (host, 40 minutes of noise a case, six cases, the first 10 s apart):** 3.25 at c = 1, 2.25 at 2, 1.5 at 4, 1.0 at 8. The same count reads 1.5 onsets in 10 minutes for today's 4.5, not the 0.75 its header gives: today's floor misses its own rule. At c = 8 ten minutes of noise never pass 1.0. The first frame of sound fires once in either build.
+
+**Choosing c (development half, 9 tracks, mean of 4 start offsets):** c = 8. Mean drum F over the three conditions, both chips: 0.382 today, 0.397, 0.436, 0.463 and 0.469 at 1, 2, 4 and 8. Without added noise c = 8 moves drum F by -0.001 (nRF52840) and +0.019 (ESP32-S3).
+- Dubstep's missed hits come back with it: drum F 0.55 to 0.70, and 0.59 to 0.76. techno-deep-ambience pays (0.75 to 0.60, 0.86 to 0.79; why was not traced).
+- On this half the nRF52840's `rep` and `repS` fell by 0.017 and 0.019.
+
+**The host verdict (2026-12-29, the 9 tracks held out, c = 8 fixed): it goes to the chips.** Change against today, mean [95% CI over tracks]:
+
+| | nRF52840 recordings | ESP32-S3 recordings |
+|---|---|---|
+| no added noise: drum F | 0.719 to 0.743, +0.024 [-0.000, +0.052] | 0.727 to 0.749, +0.021 [+0.003, +0.040] |
+| PL_f (bar null) | +0.012 [+0.001, +0.028] | +0.004 [-0.010, +0.020] |
+| `rep` / `repS` | +0.006 / -0.001 | +0.023 / +0.019 |
+| pink 20 dB: drum F | 0.535 to 0.726, +0.191 [+0.085, +0.314] | 0.578 to 0.756, +0.178 [+0.062, +0.320] |
+| PL_f | 0.273 to 0.388, +0.115 [+0.034, +0.237] | 0.290 to 0.396, +0.107 [+0.026, +0.228] |
+| voice band 20 dB: drum F | 0.382 to 0.621, +0.239 [+0.156, +0.339] | 0.423 to 0.644, +0.221 [+0.145, +0.314] |
+| pink 10 dB: drum F | 0.083 to 0.264, +0.180 [+0.080, +0.281] | 0.067 to 0.250, +0.183 [+0.077, +0.292] |
+| noise alone, other seeds | 0 onsets in 240 minutes | the same code |
+
+- The vote ran as it is; no refit was needed.
+- Worst tracks without added noise: techno-dub-groove -0.029 (nRF52840), trance-party -0.032 (ESP32-S3).
+- **What it doesn't fix:** at 10 dB most hits stay lost.
+- The noise was added to the recordings in the computer. The chips decide.
+
 ### 5.4 Loops: each one and why it is safe
 
 | Loop | Path | Type | Why it can't run away | Tested by |
