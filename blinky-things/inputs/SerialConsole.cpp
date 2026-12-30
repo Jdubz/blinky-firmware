@@ -331,7 +331,7 @@ void SerialConsole::registerTrackerSettings() {
         "Onset rhythm-pattern bias: max threshold boost off-pattern (0=off)", 0.0f, 2.0f);
     // 4e, the onset verifier as a vote (VerifierVote.h, coupled-rhythm plan 5.3g). Runtime only.
     settings_.registerUint8("verifiervote", &audioCtrl_->verifierVote, "tracker",
-        "Onset verifier vote (plan 5.3g): 0 off, 1 wait (hold each scored pick 32 ms, drop pHit < 0.1), 2 early",
+        "Onset verifier vote (plan 5.3g): 0 off, 1 wait (hold each scored pick 32 ms, drop pHit < 0.15), 2 early",
         0, VerifierVote::MODES - 1);
     settings_.registerUint8("votememory", &audioCtrl_->voteMemory, "tracker",
         "Onset vote's memory of the bars before (plan 5.3g): 0 off, 1 while the pattern lock is locked, 2 always",

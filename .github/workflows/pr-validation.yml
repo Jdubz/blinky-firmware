@@ -863,7 +863,7 @@ jobs:
     # 4e, the onset verifier as a vote (plan 5.3g; blinky-things/audio/VerifierVote.h, AudioTracker::voteFrame, the
     # setting verifiervote, default early): known answers by construction at -O1 and -Ofast on a fake snare score (WAIT's
     # hold and its exact cut, the picks without a candidate or in the warm-up, EARLY's test and its quantile, the flush,
-    # both onsets of a frame), then each must-fail mutant (VV_MUTANT 1-8, 10 and 11: keep iff pHit > 0.1, unmatched picks
+    # both onsets of a frame), then each must-fail mutant (VV_MUTANT 1-8, 10 and 11: keep iff pHit > the cut, unmatched picks
     # dropped, warm-up picks dropped, the early test without the quantile, the quantile at the median, a held onset
     # timed at its emission, early keeps before the warm-up, a held onset lost when switched off, two emissions in one
     # frame cut to the stronger, a held onset's frame its emission's) must fail them. Mutant 9 (the vote before the snare step) is AudioTracker's: the vote

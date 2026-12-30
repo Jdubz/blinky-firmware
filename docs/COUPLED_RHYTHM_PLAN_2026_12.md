@@ -4749,6 +4749,64 @@ The track has a kick on every beat and a snare on every second one. K_snare fold
 
 **S1's families reach x8 (2026-12-30).** The long candidates make an 8-beat cycle possible, and S1's family stopped at x4, so on A11 (a two-bar pattern) its lock went from the two bars (242 frames) to the beat (30) and back: two switches with no tempo change. `RhythmSignals::FAMILY_MAX` is 8 (sameFamily, foldTo, lockMultiple, S3's remap). On the 36 mic recordings the hits and the pattern lock's records are byte-identical; only the reported signals moved (`lock_period`, `lock_support`, the agreements, `rep_pred`, `beat_trust`). The hi-hat grid's family (`Tatum.h`) stays at x4.
 
+### 5.3p A stricter vote (designed 2026-12-29, the owner's go-ahead; before any number of the screen below)
+
+The vote drops a pick whose `pHit` is below 0.1. That cut was the owner's first choice (2026-12-26), not a fitted one, and 25-28% of the hits sent are still not labelled drums.
+
+**Why 0.1 is probably too low, from what is already measured:**
+- **Both chips, offline** (ONSET_VERIFIER_DESIGN_2026_12.md §6 step 3): dropping today's picks below 0.3 instead of 0.1 took drum F to 0.771 and 0.782, against +0.093 and +0.090 for 0.1. No rule was set for 0.3, the picks were cut after the fact, and no delay was counted.
+- **The nudge simulation** (HIT_NUDGE_DESIGN_2026_12.md §2): shifting every hit score down by 1 to 2 logits gives drum F +0.055 to +0.077 on both chips' recordings, and loses more of the drums that fall off the pattern (0.83 to 0.70-0.79 still sent). This was seen before the rule below was written; kick and snare recall were not.
+
+**The change.** One number, no new mechanism: `VerifierVote`'s cut, for the late decision, the early test and the memory's average alike. A temporary setting `votecut` (hundredths, default 10, runtime only) carries it for the test. Afterwards the setting is deleted and one constant stays.
+
+**The host screen.**
+- **Data:** the 18 complete reviews on both chips' microphone recordings, three start offsets each (0, 53 and 131 samples), averaged. The chips' settings, the memory on.
+- **Cuts:** 0.10, 0.15, 0.20, 0.25, 0.30, 0.35, 0.40, 0.50.
+- **The choice:** the largest mean drum F over both chips, among the cuts whose mean kick recall and mean snare recall (50 ms) are each no more than 0.02 below 0.10's. Every row is scored at 0.10's lag, so a hit sent later pays for it.
+- **Held out:** for each track the cut is chosen on the other 17 and scored on it. It goes to the chips if the held-out drum F gain's 95% interval is above 0 on both chips. The cut that goes is the choice on all 18.
+- **Known optimism:** `pHit`'s weights were fitted on these tracks, so its scores separate them better than new music's. Holding out the cut doesn't remove that.
+- **Reported beside:** each track, drums sent on and off the lock's pattern, the share of hits sent late.
+
+**The chip job.** One build, two configs in turn: today's cut and the chosen one, both on the predictor §5.3n settles. The 18 reviews x 3 runs on both chips. Per chip, paired over tracks:
+1. drum F: the 95% interval above 0;
+2. kick and snare recall: each mean above -0.03;
+3. repeat consistency (`rep`): mean above -0.02, since a higher cut could make more hits come and go between repeats;
+4. pattern lock (PL_f, bar null): the interval's low end above -0.01;
+5. the box's latency check and strict rules: nothing blocked that today's cut passes.
+
+It must pass on both chips. The owner then decides the default. Dubstep and trap, the vote's known losers, are reported by name.
+
+**The host screen (2026-12-29): 0.15 goes to the chips.** 864 runs; the lock's record is the same at every cut, and at 0.10 the output is staging's, byte for byte (one track).
+
+| Cut | Drum F, nRF / S3 | Change from 0.10 | Kicks sent | Snares sent | Sent hits that are drums | Hits sent late |
+|---|---|---|---|---|---|---|
+| 0.10 (today) | 0.714 / 0.733 | | 0.874 / 0.885 | 0.880 / 0.899 | 0.641 / 0.660 | 63% / 62% |
+| **0.15** | 0.740 / 0.760 | +0.026 / +0.027 | 0.867 / 0.878 | 0.868 / 0.888 | 0.684 / 0.704 | 68% / 67% |
+| 0.20 | 0.759 / 0.780 | +0.045 / +0.048 | 0.859 / 0.867 | 0.854 / 0.876 | 0.719 / 0.740 | 72% / 71% |
+| 0.30 | 0.781 / 0.799 | +0.068 / +0.066 | 0.837 / 0.842 | 0.824 / 0.847 | 0.776 / 0.793 | 76% / 76% |
+| 0.40 | 0.791 / 0.804 | +0.077 / +0.072 | 0.816 / 0.815 | 0.798 / 0.820 | 0.816 / 0.831 | 80% / 79% |
+
+- **Held out by track:** drum F +0.024 [+0.009, +0.039] on the nRF52840's recordings and +0.025 [+0.007, +0.041] on the ESP32-S3's, 17 tracks up and 1 down on both. The other 17 tracks choose 0.15 for 17 of the 18, 0.20 for one.
+- **The recall limit decides it.** 0.20 loses 0.025 of the snares, over the 0.02 allowed. The limit was set before the numbers and doesn't move.
+- **Dubstep is the one loser** (0.56 to 0.53, 0.59 to 0.55; snares 0.32 to 0.24, 0.49 to 0.39). Trap gains slightly.
+
+**Added to the chip job, before it runs: a third config at 0.30, reported only.** 0.30 is the cut the owner was told about when they approved this test, and how many drums to give up for fewer false hits is their call. It can't be adopted by the rule above, and it changes nothing about how 0.15 is read.
+
+**The chips (2026-12-30): 0.15 passes on both.** 162 plays: the 18 reviews x 3 runs of each config (jobs 7c0d8cdba0eb, 1d443a1a2e40, da1fbad91ef2; the first stopped after 75 plays on a serial fault that lost one reply, #654, and the other two ran the rest with it fixed).
+
+| Change from 0.10, ESP32-S3 / nRF52840 | 0.15 | Needed | 0.30 (reported only) |
+|---|---|---|---|
+| Drum F | **+0.030** [+0.018, +0.043] / **+0.023** [+0.012, +0.033] | above 0 | +0.073 / +0.067 |
+| Kicks sent | -0.009 / -0.005 | above -0.03 | -0.040 / -0.025 |
+| Snares sent | -0.009 / -0.011 | above -0.03 | -0.051 / -0.048 |
+| Repeat consistency (15 tracks) | -0.012 / -0.001 | above -0.02 | -0.011 / -0.013 |
+| Pattern lock, the interval's low end | -0.005 / -0.008 | above -0.01 | -0.005 / -0.009 |
+| Sent hits that are drums | 0.651 to 0.697 / 0.627 to 0.664 | | 0.790 / 0.747 |
+
+- **The host screen said the same** (+0.027 / +0.026): it can be trusted for this kind of change.
+- **Dubstep is still the loser:** drum F 0.592 to 0.581 / 0.592 to 0.574, snares 0.515 to 0.485 / 0.460 to 0.379. At 0.30 it falls to 0.467 / 0.539. **Trap gains:** 0.617 to 0.639 / 0.645 to 0.664.
+- **The owner's decision (2026-12-30): 0.15 is the cut.** One constant, `VerifierVote::CUT`; the setting and the harness's switch are deleted.
+
 ### 5.4 Loops: each one and why it is safe
 
 | Loop | Path | Type | Why it can't run away | Tested by |
