@@ -63,7 +63,7 @@ All of it is computed on the chip already:
   - inside a section a person checked, the person's labels are used;
   - the 24 songs in the reviewer measure how good the labels really are on new music.
 - **The answers** come from the song's own labels: did a drum come at this place in the next cycle?
-- **The microphone gap:** the chips hear a speaker in a room, and results on clean audio have reversed on the chips before. Record about 100 of the songs once through the test box's microphones (about one night). The recordings are raw audio, so every later firmware version can be run on them. They stay private.
+- **The microphone gap:** the chips hear a speaker in a room, and results on clean audio have reversed on the chips before. So no song goes in clean: each one first passes through the measured path from file to microphone (`tests/tracker/mic_path.h`: speaker, room, microphone and noise, measured with test sweeps, not from the 18 reviewed tracks), with the level, noise and filter varied so the model doesn't learn one room. A filter made the same way from recordings matched the ESP32-S3's real ones closely (hit agreement 0.889 against 0.79 for clean files; pattern lock within 0.004), except on dubstep. The songs themselves aren't recorded.
 
 ## 5. When to retrain
 
@@ -96,7 +96,7 @@ The model file names the firmware commit and input list it was trained for. Chan
 
 - **Approved (owner, 2026-12-29):** this design, and a chip test of a stricter vote (`COUPLED_RHYTHM_PLAN_2026_12.md` §5.3p).
 - **Order:** the data tool is built now. The training inputs are made once the running chip comparison (§5.3n) has picked its winner, since that changes what the lock estimates.
-- **Open:** recording about 100 of the songs through the test box's microphones (about a night). Recommended, not yet approved. Without it, the only test of the microphone gap is the 18 tracks' recordings.
+- **Settled (2026-12-30):** the songs aren't recorded through the test box's microphones; the measured path (above) stands in, once it passes the rule in `tests/tracker/mic_path.cpp`.
 
 ## Sources
 
