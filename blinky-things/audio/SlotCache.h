@@ -13,19 +13,19 @@
 // Widmer, ISMIR 2013; Holzapfel, Krebs & Srinivasamurthy, ISMIR 2014). Here the patterns are S3's own, learned online.
 //
 // The four rules (plan phase 4, 4b), as built:
-//   1. No confidence boost on recall. Nothing reads the cache but S3 (a seed) and K_MEM (its fourth memory, MEM mode).
+//   1. No confidence boost on recall. Nothing reads the cache but S3 (a seed).
 //      Q and S1 read S3's repPred, which scores S3 against the cycle's own kick events: a seed is evidence S3 predicts
 //      with, never a confidence (plan 5.3: "stored memories contribute predictions, never confidence").
 //   2. A recall seeds S3 at N0 = 2 cycles per bin: ADD (the primary, the 2026-12-09 what-if's better variant) adds
 //      the slot's p as N0 pseudo-cycles to S3's counts; REPLACE (its pre-registered second variant) sets S3's counts
-//      to them. MEM seeds nothing: K_MEM reads the recalled slot as a fourth memory C while it predicts better than S3.
+//      to them.
 //   3. A lock change. The 2026-12-09 what-if cleared every slot at S1's switches, and they emptied the cache 55 times
 //      on the 18 reviews (11 on garage alone): S1 flips between two families there, and each return found nothing. A
 //      slot here is keyed by the cycle its bins span instead and is read only in that cycle's x1/x2/x4 family (4%,
 //      S3's remap rule), so a pattern is never read on another period, which is what the reset was for, and a family
 //      the lock returns to finds its pattern. The literal rule is a host switch (clearOnSwitch(), a secondary row).
 //   4. A save gate on Q: S3's posterior is saved only while the trust Q is at least SAVE_Q (0.5, the maps' decision
-//      point, K_Q's Q_SOFT: they are fitted as P(the next cycle's kicks are predicted)) and S3 holds at least N0
+//      point: they are fitted as P(the next cycle's kicks are predicted)) and S3 holds at least N0
 //      cycles per bin, never on a cycle a seed was written (a seed isn't saved back).
 //
 // Recall, by prediction (Krebs 2013's and Holzapfel 2014's choice of pattern state, in place of today's B11 cosine on
@@ -48,7 +48,7 @@
 //
 // Must-fail mutants (PL_MUTANT 49-58, tests/unit/test_slot_cache.cpp; 0 in every real build): 49 a recall on one
 // cycle's lead, 50 no save gate on Q, 51 a seed saved back, 52 a slot read off its family, 53 no release on S3's
-// reset or novelty, 54 ADD writing REPLACE's counts, 55 the active slot compared, 56 MEM's C kept after S3 caught up,
+// reset or novelty, 54 ADD writing REPLACE's counts, 55 the active slot compared,
 // 57 the slot's bins mapped without the cycle's multiple, 58 a new slot evicting the one used last.
 //
 // C++11 (the nRF52840 core's gnu++11); no NaN (-Ofast): "none" is an index of -1 or an empty slot (nb 0).
@@ -63,7 +63,7 @@
 
 class SlotCache {
 public:
-    enum Mode : uint8_t { OFF = 0, ADD = 1, REPLACE = 2, MEM = 3, MODES = 4 };
+    enum Mode : uint8_t { OFF = 0, ADD = 1, REPLACE = 2, MODES = 3 };
     // What the last cycle call did (bits; the harness's --slot-dump and its invariants).
     enum : uint8_t { A_SAVE = 1, A_OPEN = 2, A_RECALL = 4, A_SEED = 8, A_RELEASE = 16, A_CLEAR = 32, A_LONG = 64 };
 
@@ -71,7 +71,7 @@ public:
     static constexpr int MAX_BINS = 64;     // S3 bins a slot holds (cycles up to 128 frames, 2 s)
     static constexpr int N0 = 2;            // a seed: N0 pseudo-cycles per bin (plan 4b)
     static constexpr int LEAD = 2;          // scored cycles in a row a slot must beat S3 on (S3's NOVELTY_CYCLES)
-    static constexpr float SAVE_Q = 0.5f;   // the save gate on Q (PatternLockSignal::Q_SOFT, the maps' decision point)
+    static constexpr float SAVE_Q = 0.5f;   // the save gate on Q (the maps' decision point)
     static constexpr float SAVE_N = 2.0f;   // ... and S3's mean cycles per bin (N0)
     static constexpr float TOL = 0.04f;     // the family tolerance (RhythmSignals::FAMILY_TOL, asserted there)
     static constexpr int LEVELS = 16;       // p in 4 bits
@@ -190,8 +190,7 @@ public:
 
     // A cycle S3 scored (kick events in it), before it learns: s3p(i) S3's p per bin (nb), keepHit the cycle's kept
     // hits (nh heard bins), cycle S3's cycle (frames). Each slot's lead moves; a recall is chosen (for learning()) when a
-    // slot reached LEAD, the lowest ic of those at this cycle (the first of equals). Under MEM the recall in force (C)
-    // ends at the first cycle S3 ties or beats it. Returns the slot chosen or -1.
+    // slot reached LEAD, the lowest ic of those at this cycle (the first of equals). Returns the slot chosen or -1.
     template <class P>
     int compare(const P& s3p, const bool* keepHit, int nh, int nb, float cycle) {
         compared_ = true;
@@ -216,25 +215,16 @@ public:
                 best = icK;
             }
         }
-        if (mode() == MEM) {
-            // the recall in force while its slot keeps beating S3 (mutant 56: kept after S3 caught up)
-            if (recalled_ >= 0 && slots_[recalled_].lead == 0 && PL_MUTANT != 56) recalled_ = -1;
-            if (pending_ >= 0 && pending_ != recalled_) {
-                recalled_ = pending_;
-                mru_ = (uint8_t)pending_;
-                action_ |= A_RECALL;
-            }
-        }
         return pending_;
     }
 
-    // S3 is about to learn the cycle (after its novelty quarter): under ADD and REPLACE the chosen recall seeds S3's Q8
+    // S3 is about to learn the cycle (after its novelty quarter): the chosen recall seeds S3's Q8
     // counts (alpha, beta over nb bins of `cycle` frames) with N0 pseudo-cycles of the slot's p per bin, added (ADD) or
     // in place of the counts (REPLACE), with S3's count ceiling (halving, as its learning). The slot becomes the active
     // one and the one used last; every lead restarts. Returns whether it seeded.
     bool learning(uint16_t* alpha, uint16_t* beta, int nb, float cycle, uint32_t ceilQ8) {
         scored_ = true;
-        if ((mode() != ADD && mode() != REPLACE) || pending_ < 0) return false;
+        if (pending_ < 0) return false;
         const Slot& s = slots_[pending_];
         const float m = slotMultiple(s, cycle);
         if (m == 0.0f) return false;   // unreachable: compare() read it on this cycle
@@ -258,16 +248,14 @@ public:
     }
 
     // The call ends: hasQ, q the trust at the report; s3p(i) S3's p per bin after it learned (nb bins of `cycle`
-    // frames), repN S3's mean cycles per bin. A call S3 didn't compare at ends every lead (and MEM's recall in force).
+    // frames), repN S3's mean cycles per bin. A call S3 didn't compare at ends every lead.
     // The save gate (rule 4), on a call S3 learned at, writes S3's posterior into the active slot, opening one when
     // there is none.
     template <class P>
     void end(bool hasQ, float q, const P& s3p, int nb, float cycle, float repN) {
-        if (!compared_) {
+        if (!compared_)
             for (int k = 0; k < SLOTS; k++) slots_[k].lead = 0;
-            if (mode() == MEM) recalled_ = -1;
-        }
-        if (mode() != MEM && !(action_ & A_SEED)) recalled_ = -1;   // ADD, REPLACE: the seed's call only
+        if (!(action_ & A_SEED)) recalled_ = -1;   // the seed's call only
         pending_ = -1;
         if (!scored_ || seeded_) return;
         if (!(PL_MUTANT == 50 || (hasQ && q >= SAVE_Q)) || !(repN >= SAVE_N)) return;   // mutant 50: no Q gate
@@ -278,10 +266,9 @@ public:
         if (active_ < 0) {
             int k = -1;
             for (int j = 0; j < SLOTS && k < 0; j++)
-                if (slots_[j].nb == 0 && j != recalled_) k = j;
-            // else the one used least recently (mutant 58: the one used last), never MEM's recall in force
+                if (slots_[j].nb == 0) k = j;
+            // else the one used least recently (mutant 58: the one used last)
             if (k < 0) k = PL_MUTANT == 58 ? mru_ : (mru_ + 1) % SLOTS;
-            if (k == recalled_ && PL_MUTANT != 58) k = (k + 1) % SLOTS;
             active_ = (int8_t)k;
             action_ |= A_OPEN;
         }
@@ -295,10 +282,10 @@ public:
         action_ |= A_SAVE;
     }
 
-    // --- outputs (the harness, the tests; K_MEM's fourth memory) ---
+    // --- outputs (the harness, the tests) ---
     const Slot& slot(int k) const { return slots_[k]; }
     int active() const { return active_; }
-    // ADD, REPLACE: the slot seeded at the last call (-1: none); MEM: the recall in force (K_MEM's C).
+    // The slot seeded at the last call (-1: none).
     int recalled() const { return recalled_; }
     int usedLast() const { return mru_; }
     uint8_t action() const { return action_; }

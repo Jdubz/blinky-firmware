@@ -11,7 +11,8 @@
  *      Wrong variant (exactPeakLag = false, the rounded vertex): 30. It must fail the check.
  *   2. The same train smeared (decay 0.9 a frame, a wide ACF peak): 29 both ways, so the variant differs only where the
  *      parabola is biased.
- *   3. A sharp train at 21.4 frames (the peak beside an odd lag): 21; the rounded vertex gives 22.
+ *   3. A sharp train at 21.4 frames (the peak beside an odd lag): pass 1's beat peak is at 21; the rounded vertex gives
+ *      22. The peak, not the decision: the train repeats exactly at 5 beats (107), which case 13 offers and pass 2 may choose.
  *   4. A pulse train at exactly 30 frames: 30 (the exact peak never moves a peak already on the grid).
  *   5. Two syncopation-derived bars within 10% of each other (one source): the one with the higher ACF stays. An 88-frame
  *      bar with hits at 21 and 55 (beat peaks at 34 and 54) and a ghost at 59: the 34-frame peak's bar is 4 x 23 = 92
@@ -86,7 +87,7 @@ static constexpr int N = 792;   // AudioTracker's source buffers (12.7 s at 62.5
 
 // Pulses at k * period (+ 0.4, so no onset is an exact integer), each a one-frame attack with a per-frame decay,
 // mean-subtracted as AudioTracker's snapshot is. Rhythm source 2 (the level); sources 0 and 1 are silent.
-static int decide(float period, float decay, bool exact) {
+static AcfRefDecision decision(float period, float decay, bool exact) {
     std::vector<float> lvl(N, 0.0f), zero(N, 0.0f);
     for (float t = 0.4f; t < N; t += period) {
         float v = 1.0f;
@@ -103,10 +104,13 @@ static int decide(float period, float decay, bool exact) {
     // The rounded-vertex variant is read as it was written (2026-12-07), before the bar candidates took their own ACF
     // peak: since then a x2 candidate finds the true double beat (58.6) even from a beat peak rounded to 30, so the
     // variant alone no longer misses the beat. Each named variant isolates its own mechanism.
-    if (!exact) prm.barOwnPeak = false;
-    const AcfRefDecision d = acfReferenceDecision(src, counts, prm);
-    if (!d.valid) return -1;
-    return d.period / d.multiplier;
+    // The long cycle (case 13) likewise offers the train's true multiples whatever the beat peak.
+    if (!exact) prm.barOwnPeak = prm.longCycle = false;
+    return acfReferenceDecision(src, counts, prm);
+}
+static int decide(float period, float decay, bool exact) {
+    const AcfRefDecision d = decision(period, decay, exact);
+    return d.valid ? d.period / d.multiplier : -1;
 }
 
 // Case 6: pass 1's beat peaks for a pulse train (as decide()); returns the decision with its peak list.
@@ -174,6 +178,7 @@ static AcfRefDecision breakbeat(float bpm, bool own) {
     const int counts[3] = { N, N, N };
     AcfRefParams prm{0.2f, 1.0f, 0.8f};
     prm.barOwnPeak = own;
+    if (!own) prm.longCycle = false;   // the variant as written, before the long cycle offered the bar's own peak (case 13)
     return acfReferenceDecision(src, counts, prm);
 }
 static float ratio(const AcfRefDecision& d, float bpm) { return d.valid ? d.period / (62.5f * 60.0f / bpm) : 0.0f; }
@@ -322,8 +327,9 @@ int main() {
     EXPECT(sharpOld != 29, "the wrong variant (rounded vertex) must miss 29 on the sharp train: got %d", sharpOld);
     const int wide = decide(29.3f, 0.9f, true), wideOld = decide(29.3f, 0.9f, false);
     EXPECT(wide == 29 && wideOld == 29, "smeared 29.3-frame train: beat lags %d and %d, want 29 both", wide, wideOld);
-    const int odd = decide(21.4f, 0.3f, true), oddOld = decide(21.4f, 0.3f, false);
-    EXPECT(odd == 21 && oddOld != 21, "sharp 21.4-frame train: beat lag %d (rounded vertex %d), want 21 (the variant: not 21)", odd, oddOld);
+    const AcfRefDecision odd = decision(21.4f, 0.3f, true), oddOld = decision(21.4f, 0.3f, false);
+    EXPECT(hasPeakIn(odd, 21, 21) && !hasPeakIn(odd, 22, 22), "sharp 21.4-frame train: its beat peak must be at 21");
+    EXPECT(hasPeakIn(oddOld, 22, 22) && !hasPeakIn(oddOld, 21, 21), "the wrong variant (rounded vertex) must put it at 22");
     const int onGrid = decide(30.0f, 0.3f, true);
     EXPECT(onGrid == 30, "30-frame train: beat lag %d, want 30", onGrid);
     int der = 0, derOld = 0;

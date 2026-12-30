@@ -1,7 +1,7 @@
 #pragma once
 // Cold-start template bank: 8 common rhythmic patterns (16 bins = 16th-note resolution), each normalized to sum ~1.0.
-// AudioTracker uses them ONLY for 1-bar seeding during cold start (checkPatternSlots); the pattern lock signal's
-// K_MEM reads them as its long-term memory T, off on the chips (PatternLockSignal.h; plan 5.3). ~512 bytes flash.
+// AudioTracker uses them ONLY for 1-bar seeding during cold start (checkPatternSlots).
+// ~512 bytes flash.
 static constexpr int NUM_SEED_TEMPLATES = 8;
 static constexpr int SEED_TEMPLATE_BINS = 16;
 static const float SEED_TEMPLATES[NUM_SEED_TEMPLATES][SEED_TEMPLATE_BINS] = {

@@ -39,17 +39,7 @@
 // Must-fail mutants (TP_MUTANT, tests/unit/test_tatum_period.cpp; 0 in every real build): 1 BEAT reading the whole
 // period (PERIOD's test: assumes the metre), 2 no abstain (none kept: no candidate, the last period kept), 3 H1 standing
 // in for the vote's family (Tatum::ok: whole multiples of the grid, so 6 sixteenths pass), 4 tau kept from an earlier
-// decision when absent at this one, 5 the beat at the integer period over the multiplier; for the soft factor, 6 no
-// tatum weighing 0 instead of 1, 7 the factor as the hard test (1 in the family, 0 outside).
-//
-// The soft factor (factor(); for part C's Design 1, the bar-cycle filter, which reads it as one prior factor among
-// others and is never bound by it): the same evidence as a weight in (0, 1] per candidate beat. 1 with no tatum. Else a
-// Gaussian in the beat's distance d, in octaves, from the nearest power-of-two multiple of the tatum's vote:
-// exp(-d^2 / (2 SIGMA^2)). Klapuri, Eronen & Astola 2006 model the tactus-tatum relation as a Gaussian mixture about
-// whole ratios, favouring 2 and 4. Their weights and widths are a hand-set figure, so none are copied: the components
-// here are the binary ones H2 tests, and SIGMA is T1's 4% (log2 1.04 octaves), so the hard test's edge is one SIGMA
-// (weight 0.61). A 3:2, 5:4 or 8:5 beat is 0.32-0.42 octaves from the family and weighs below 1e-6; the weight never
-// reaches 0 (at most 0.5 octaves away, so exp(-39), a normal float).
+// decision when absent at this one, 5 the beat at the integer period over the multiplier.
 //
 // C++11 (the nRF52840 core's gnu++11); no NaN (-Ofast): "none" is a negative score.
 
@@ -114,15 +104,6 @@ public:
 
     Action action() const { return action_; }
     Mode currentMode() const { return mode_; }
-    // The soft factor (above): a pure function of a tatum measurement and a beat in frames (> 0), so it needs no state.
-    static constexpr float SIGMA_OCT = 0.056583528f;   // log2(1.04)
-    static float factor(const Tatum::Measured& m, float beatF) {
-        if (!m.have) return TP_MUTANT == 6 ? 0.0f : 1.0f;
-        if (TP_MUTANT == 7) return Tatum::inVoteFamily(beatF, m.tau) ? 1.0f : 0.0f;
-        const float x = log2f(beatF / Tatum::vote(m.tau));
-        const float d = x - floorf(x + 0.5f);
-        return expf(-(d * d) / (2.0f * SIGMA_OCT * SIGMA_OCT));
-    }
     bool hasTau() const { return haveTau_; }
     float tau() const { return tau_; }
     const Best& kept() const { return best_; }

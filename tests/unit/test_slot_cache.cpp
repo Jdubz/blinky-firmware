@@ -17,21 +17,18 @@
  *      seed is never saved back on its own call.
  *   7. The family read: a slot on a 32-frame cycle is never read on 48 (x1.5), and is on 64 (x2, tiled).
  *   8. Release and eviction: S3's reset or novelty releases the active slot, so the next save opens the empty one, and
- *      with both full the one used least recently; MEM's recall in force is never the one evicted.
+ *      with both full the one used least recently.
  *   9. The active slot is never compared (it is S3's own section).
- *  10. MEM: the recall is K_MEM's C while its slot beats S3, ended by the first cycle S3 ties or beats it and by an
- *      unscored call; nothing seeds S3's counts.
  *  11. Rule 3's literal variant (clearOnSwitch) clears every slot at a lock change, and only then.
  *  12. End to end through RhythmSignals, a section A, a section B, 35 s of silence (S3 resets) and A again: the cache
  *      saves A and B in two slots (B's novelty released A's), recalls A on the second scored cycle back and seeds it
  *      (ADD), so S3's repPred after the seed is above the same run's with the cache off; up to the seed's own report
  *      every output equals the off run's (L3: the seed comes after S3 scored the cycle, and nothing else moves). Off,
- *      nothing acts and every slot stays empty. MEM: no seed (repPred the off run's at every report) and K_MEM reads
- *      the recall as its fourth memory.
+ *      nothing acts and every slot stays empty.
  *
- * Must-fail mutants: SlotCache.h's PL_MUTANT 49-58 (a recall on one cycle's lead, no Q gate, a seed saved back, a slot
- * read off its family, no release, ADD writing REPLACE's counts, the active slot compared, MEM's C kept after S3
- * caught up, the multiple ignored in the mapping, the eviction of the slot used last). CI builds this file once per
+ * Must-fail mutants: SlotCache.h's PL_MUTANT 49-55, 57 and 58 (a recall on one cycle's lead, no Q gate, a seed saved back, a slot
+ * read off its family, no release, ADD writing REPLACE's counts, the active slot compared, the
+ * multiple ignored in the mapping, the eviction of the slot used last). CI builds this file once per
  * mutant and requires a failure (pr-validation.yml, "4b slot cache unit tests").
  *
  *   g++ -std=c++17 -O1 -I blinky-things tests/unit/test_slot_cache.cpp -o build/test_slot_cache
@@ -433,35 +430,6 @@ static void testReleaseAndEviction() {
     cycleCall(c, k);
     CHECK(c.active() == 0 && SC::nibble(c.slot(0), 2) == SC::level(0.95f) && SC::nibble(c.slot(1), 6) == SC::level(0.95f),
           "C evicts the slot used least recently (0): active %d", c.active());
-    // MEM's recall in force is never evicted: slot 1 (B) recalled under MEM, then a new section saves
-    SC::mode() = SC::MEM;
-    {
-        SC m;
-        Call s = k;
-        s.pBefore = pA;
-        cycleCall(m, s);   // A in slot 0 (active)
-        m.release();
-        s.pBefore = pB;
-        cycleCall(m, s);   // B in slot 1 (active, used last)
-        m.release();
-        // S3 learns a new section: flat p, hits of A: slot 0 recalled (MEM), the save opens...
-        float s3[16];
-        flat(s3, 16);
-        Call r = k;
-        r.pBefore = s3;
-        r.keep = kA;
-        r.any = true;
-        r.q = 0.0f;
-        cycleCall(m, r);
-        cycleCall(m, r);
-        CHECK(m.recalled() == 0 && m.usedLast() == 0, "MEM recalls A: recalled %d, used last %d", m.recalled(),
-              m.usedLast());
-        r.q = 0.9f;
-        r.pAfter = pC;
-        cycleCall(m, r);
-        CHECK(m.recalled() == 0 && m.active() == 1 && SC::nibble(m.slot(0), 4) == SC::level(0.95f),
-              "the save opens slot 1, never MEM's recall in force (active %d, recalled %d)", m.active(), m.recalled());
-    }
     SC::mode() = SC::ADD;
 }
 
@@ -487,49 +455,6 @@ static void testActiveNotCompared() {
           "the active slot is S3's own: never compared (%d %d %d, lead %d)", r1, r2, r3, c.slot(0).lead);
 }
 
-// --- 10: MEM ---
-static void testMem() {
-    SC::mode() = SC::MEM;
-    float pA[16], s3[16], good[16];
-    bool keep[16];
-    patA(pA, keep);
-    flat(s3, 16);
-    for (int i = 0; i < 16; i++) good[i] = keep[i] ? 0.99f : 0.01f;   // S3 better than the slot's levels
-    SC c = withA();
-    uint16_t al[16], be[16];
-    for (int i = 0; i < 16; i++) { al[i] = 256; be[i] = 256; }
-    Call k;
-    k.pBefore = s3;
-    k.keep = keep;
-    k.nh = k.nb = 16;
-    k.q = 0.0f;
-    k.alpha = al;
-    k.beta = be;
-    cycleCall(c, k);
-    cycleCall(c, k);
-    bool untouched = true;
-    for (int i = 0; i < 16; i++) untouched = untouched && al[i] == 256 && be[i] == 256;
-    CHECK(c.recalled() == 0 && (c.action() & SC::A_RECALL) && !(c.action() & SC::A_SEED) && untouched,
-          "MEM recalls without a seed: recalled %d, action %d", c.recalled(), c.action());
-    cycleCall(c, k);
-    CHECK(c.recalled() == 0 && !(c.action() & SC::A_RECALL), "in force while it beats S3 (recalled %d, action %d)",
-          c.recalled(), c.action());
-    k.pBefore = good;
-    cycleCall(c, k);
-    CHECK(c.recalled() == -1, "ended at the first cycle S3 beats it (recalled %d)", c.recalled());
-    // an unscored call ends it too
-    SC d = withA();
-    k.pBefore = s3;
-    cycleCall(d, k);
-    cycleCall(d, k);
-    Call none = k;
-    none.any = false;
-    none.scored = false;
-    cycleCall(d, none);
-    CHECK(d.recalled() == -1, "an unscored call ends MEM's recall (recalled %d)", d.recalled());
-    SC::mode() = SC::ADD;
-}
-
 // --- 11: the literal rule 3 ---
 static void testClearOnSwitch() {
     SC::mode() = SC::ADD;
@@ -550,15 +475,13 @@ struct Report {
     float repPred, trust;
     uint8_t action;
     int recalled;
-    uint8_t mem;
 };
 // 64-frame cycles (32 bins), S1 locked at 64 by decisions; section A (kicks at 0, 16, 32, 48 frames into each cycle) for
 // 40 cycles, B (0, 24, 40) for 40, 35 s of silence (S3 resets, cycles go on), then A for 12 cycles.
-static std::vector<Report> runAba(SC::Mode mode, int variant = PatternLockSignal::K_GATE) {
+static std::vector<Report> runAba(SC::Mode mode) {
     SC::mode() = mode;
     static RhythmSignals r;
     r.reset();
-    r.setPatternLockVariant((uint8_t)variant);
     static float a[PatternLockSignal::MAX_BINS], b[PatternLockSignal::MAX_BINS];
     const int lag[3] = {64, 64, 64};
     const float str[3] = {0.5f, 0.5f, 0.5f};
@@ -574,8 +497,7 @@ static std::vector<Report> runAba(SC::Mode mode, int variant = PatternLockSignal
         if (off == 0) {
             r.onCycle(f, 0.0f, 64.0f, a, b);
             const SC& c = r.slotCache();
-            out.push_back(Report{r.hasRepPred(), r.repPred(), r.trust(), c.action(), c.recalled(),
-                                 r.patternLock().memories()});
+            out.push_back(Report{r.hasRepPred(), r.repPred(), r.trust(), c.action(), c.recalled()});
         }
     }
     SC::mode() = SC::OFF;
@@ -642,21 +564,6 @@ static void testEndToEnd() {
               "after the seed S3 predicts better: repPred %g against %g off", (double)add[seedAt + 1].repPred,
               (double)off[seedAt + 1].repPred);
     }
-    // MEM: no seed (S3 untouched: repPred the off run's at every report); K_MEM reads the recall as C
-    const std::vector<Report> mem = runAba(SC::MEM, PatternLockSignal::K_MEM);
-    const std::vector<Report> memOff = runAba(SC::OFF, PatternLockSignal::K_MEM);
-    bool sameRep = mem.size() == memOff.size(), anyC = false, cOnlyRecalled = true;
-    for (size_t i = 0; sameRep && i < mem.size(); i++) {
-        sameRep = mem[i].hasRep == memOff[i].hasRep && same(mem[i].repPred, memOff[i].repPred);
-        const bool c = (mem[i].mem & PatternLockSignal::MEM_C) != 0;
-        anyC = anyC || c;
-        cOnlyRecalled = cOnlyRecalled && (!c || mem[i].recalled >= 0);
-    }
-    CHECK(sameRep, "MEM seeds nothing: S3's repPred the off run's");
-    CHECK(anyC && cOnlyRecalled, "K_MEM reads C, only with a recall in force (any %d)", (int)anyC);
-    bool memOffNoC = true;
-    for (const Report& x : memOff) memOffNoC = memOffNoC && !(x.mem & PatternLockSignal::MEM_C);
-    CHECK(memOffNoC, "off: K_MEM never reads C");
 }
 
 // The host hook (the harness's --slot-dump): called at every comparison of the A B A run, every ic finite and >= 0.
@@ -682,7 +589,6 @@ int main() {
     testFamilyRead();
     testReleaseAndEviction();
     testActiveNotCompared();
-    testMem();
     testClearOnSwitch();
     testEndToEnd();
     testSeedKeepsGateCounts();

@@ -57,9 +57,10 @@ struct AcfRefParams {
     // is the biased normalized ACF at its own peak, pass 1's estimator (its lag is still found on the unbiased one).
     // false: the unbiased value, 1/(1 - L/N) above a beat's at the same periodicity; the named wrong variant of case 12.
     bool oneEstimator = true;
-    // Plan 5.3n (AudioTracker::longCycle): each source's strongest ACF peak above the beat range is a candidate too.
-    bool longCycle = false;
-    // With longCycle: its strength is the biased ACF. false: the unbiased value; the named wrong variant of case 14.
+    // Plan 5.3n (AudioTracker::acfLongCandidates): each source's strongest ACF peak above the beat range is a candidate
+    // too. false: the beat peaks' only; the named wrong variant of case 13.
+    bool longCycle = true;
+    // Its strength is the biased ACF. false: the unbiased value; the named wrong variant of case 14.
     bool longBiased = true;
     // The accent's continuity prior (AudioTracker::plpPhasePrior, 2026-12-23): the accent bin the running phase
     // predicts (the trace's priorBin; the reference has no running phase), -1 for none: the fold's largest value.

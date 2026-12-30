@@ -49,7 +49,6 @@ struct Args {
     std::string harness, ffmpeg, corpus = "corpus/edm";
     std::vector<std::string> tracks;
     double fps = 60.0, levelDb = DEVICE_LEVEL_DB, maxPeriodF = 1e-3, maxPhase = 1e-4;
-    bool longCycle = false;   // the harness with --long-cycle=on (plan 5.3n)
     unsigned jobs = std::max(1u, std::thread::hardware_concurrency());
 };
 
@@ -72,7 +71,6 @@ Result traceTrack(const std::string& stem, const Args& a, const std::string& ffm
         char fps[32];
         std::snprintf(fps, sizeof fps, "%g", a.fps);
         std::vector<std::string> argv{a.harness, pcm, dir + "/out.csv", fps, "0.25", "1", "--acf-trace=" + trace};
-        if (a.longCycle) argv.push_back("--long-cycle=on");
         const gate::Run h = gate::run(argv, dir + "/harness");
         if (h.exitCode != 0) {
             r.error = "harness exit " + std::to_string(h.exitCode) + ": " + h.err.substr(0, 2000);
@@ -122,7 +120,7 @@ Result traceTrack(const std::string& stem, const Args& a, const std::string& ffm
 int usage(const char* argv0) {
     std::fprintf(stderr,
                  "usage: %s --harness PATH [--tracks STEM ...] [--fps F] [--ffmpeg PATH] [--level-db DB] "
-                 "[--jobs N] [--max-period-f F] [--max-phase F] [--corpus DIR] [--long-cycle]\n",
+                 "[--jobs N] [--max-period-f F] [--max-phase F] [--corpus DIR]\n",
                  argv0);
     return 2;
 }
@@ -141,7 +139,6 @@ int main(int argc, char** argv) {
             if (k == "--harness") a.harness = val();
             else if (k == "--ffmpeg") a.ffmpeg = val();
             else if (k == "--corpus") a.corpus = val();
-            else if (k == "--long-cycle") a.longCycle = true;
             else if (k == "--fps") a.fps = std::stod(val());
             else if (k == "--level-db") a.levelDb = std::stod(val());
             else if (k == "--max-period-f") a.maxPeriodF = std::stod(val());

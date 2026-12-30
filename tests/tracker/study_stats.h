@@ -2,7 +2,7 @@
 // The statistics of a paired study over tracks (docs/COUPLED_RHYTHM_PLAN_2026_12.md section 6, "How a verdict is
 // read", and 5.3's decision rule): the mean of per-track deltas, its paired bootstrap 95% interval, a paired
 // sign-flip permutation p, and Benjamini-Hochberg's q over a family of secondary rows. Used by tests/tracker/
-// pl_study.cpp; tested by tests/tracker/test_pl_cycles.cpp (known answers by hand, must-fail mutants).
+// bias_study.cpp, phase_study.cpp and chip_pl.cpp; tested by tests/tracker/test_pl_cycles.cpp (known answers by hand, must-fail mutants).
 //
 //   - pairedBootstrapCI: the percentile interval of the mean of (a_i - b_i), each resample drawing n track indices
 //     with replacement and taking both arms of each drawn track (the pairing), from a seeded SplitMix64 (the scorer's,
@@ -18,7 +18,7 @@
 //
 //   - Summary / summarize: one paired row (a - b over tracks): n, the mean, the bootstrap interval, the sign-flip p and
 //     its method, and the tracks won and lost (beside them, by more than MOVE); summaryLine and summaryJson print it
-//     (pl_study's and chip_pl's rows read the same).
+//     (the studies' and chip_pl's rows read the same).
 //
 // Must-fail mutants (PLS_MUTANT): 3 BH without the sort (the rows taken in the given order), 4 the bootstrap unpaired
 // (each arm resampled on its own), 7 the sign-flip p one-sided, 13 Holm without its running maximum.
@@ -151,7 +151,7 @@ inline std::vector<double> bh(const std::vector<double>& p) {
 }
 
 // Holm's step-down adjusted p per row (NaN in, NaN out, not counted): the i-th smallest of m finite p's (from 0) times
-// m - i, capped at 1, made monotone by a running maximum from the smallest up (pl_study's break rows, bias_study's
+// m - i, capped at 1, made monotone by a running maximum from the smallest up (bias_study's
 // primary rows).
 inline std::vector<double> holm(const std::vector<double>& p) {
     std::vector<size_t> idx;

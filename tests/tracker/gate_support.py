@@ -860,10 +860,11 @@ def rows_without(path: Path, drop=SNARE_COLUMNS) -> list[str]:
 
 
 def snare_l4_check(on: dict[str, Path], off: dict[str, Path], also=()) -> dict:
-    """L4: with the snare score off (--no-snare=1) the harness rows without the snare columns, and every other file
-    both runs wrote (pairs in `also`), are byte-identical; the score ran in one run and not in the other. The runs'
-    pattern lock rule must read no snare event (K), or its columns follow the score by design."""
-    out = {"rows_identical": rows_without(on["rows"]) == rows_without(off["rows"])}
+    """L4: with the snare score off (--no-snare=1) the harness rows without the snare columns and the pattern
+    lock's (it weighs its candidates by the score), and every other file
+    both runs wrote (pairs in `also`), are byte-identical; the score ran in one run and not in the other."""
+    drop = (*SNARE_COLUMNS, *PL_COLUMNS)
+    out = {"rows_identical": rows_without(on["rows"], drop) == rows_without(off["rows"], drop)}
     for k, (a, b) in enumerate(also):
         out[f"also{k}_identical"] = Path(a).read_bytes() == Path(b).read_bytes()
     ron, roff = np.genfromtxt(on["rows"], delimiter=",", names=True), np.genfromtxt(off["rows"], delimiter=",", names=True)
