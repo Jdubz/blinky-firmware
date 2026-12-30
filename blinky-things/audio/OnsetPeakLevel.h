@@ -13,9 +13,9 @@
 // about half the S3's ODF above the same floor, so they sat at the delta and were lost (plan 9, "The picker's margin
 // at the kicks").
 //
-// DELTA_MIN is the lowest delta that steady noise crosses less than once in 10 minutes. SuperFlux is a log difference,
-// so its excursions on steady noise hardly depend on the level. White and pink at -90 and -60 dBFS, 40 minutes each
-// (host harness), the worst case's onsets per minute at a fixed delta of 3.5 / 4 / 4.5 / 5: 1.3 / 0.23 / 0.075 / 0. An
+// DELTA_MIN is the lowest quarter that steady noise crosses less than once in 10 minutes, measured with SuperFlux's
+// noise weight at 8 (SharedSpectralAnalysis::ONSET_NOISE_WEIGHT; COUPLED_RHYTHM_PLAN 5.3o): white and pink at -90, -60
+// and -40 dBFS, 40 minutes each (host harness), the first 10 s apart; other seeds gave 0 onsets in 240 minutes. An
 // adaptive baseline without such a floor settled on the noise and fired 3-6/s (AUDIO_ARCHITECTURE.md, "Don't retry").
 //
 // WEIGHT_DEFAULT keeps the old delta's rate of onsets that are neither kick nor snare (2.8/s over both chips and the
@@ -30,7 +30,7 @@
 class OnsetPeakLevel {
 public:
     static constexpr float WEIGHT_DEFAULT = 0.215f;
-    static constexpr float DELTA_MIN = 4.5f;       // SuperFlux units
+    static constexpr float DELTA_MIN = 1.0f;       // SuperFlux units
     // Per 8 ms ODF step, e^(-0.008 / 4): a 4 s time constant. A bar at 80-180 BPM keeps 47-72% of the level, and one
     // loud bang at 2.5 times the music's peaks is forgotten in 3.7 s.
     static constexpr float DECAY = 0.998002f;

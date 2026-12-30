@@ -76,15 +76,16 @@ def test_noise_after_music_fires_nothing_either(tmp_path):
     assert (hits > 21.0).sum() == 0, hits[hits > 21.0]
 
 
-@pytest.mark.parametrize("peak_over_rms", [10.0, 12.0])
+@pytest.mark.parametrize("peak_over_rms", [8.0, 10.0, 12.0])
 def test_low_contrast_kicks_are_heard(tmp_path, peak_over_rms):
-    """Kicks barely over a pink bed: under 8 above the ODF between them (the old delta), and still all there."""
+    """Kicks barely over a pink bed: under 3 above the ODF between them, and still there. Before each band was measured
+    against its own noise floor (plan 5.3o), 56% of them were heard at a peak of 8 times the bed's RMS."""
     rms = 100.0
     times = kick_times(40.0)
     hits, ft, sf = run(tmp_path, with_kicks(noise("pink", 40.0, rms), times, peak_over_rms * rms))
     at = np.array([sf[(ft >= t - 0.02) & (ft <= t + 0.08)].max() for t in times])
     between = np.median(sf[(ft > 2.0)])
-    assert 5.0 < np.median(at) - between < 8.0, (np.median(at), between)   # the construction
+    assert 0.5 < np.median(at) - between < 3.0, (np.median(at), between)   # the construction
     late = times[times > 6.0]
     assert recall(hits, late) >= 0.9, recall(hits, late)
 

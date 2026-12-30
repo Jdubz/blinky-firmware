@@ -4727,6 +4727,61 @@ The track has a kick on every beat and a snare on every second one. K_snare fold
 - Sharing itself costs techno-machine-drum (-0.02, -0.01, -0.07 on clean audio), breakbeat-drive (-0.03 on the ESP32-S3's) and dnb-energetic (-0.02 on both chips'): the tracks whose beats differ most.
 - At one half a beat never heard stays silent: its bin reaches at most (q - 1) / (2q - 1) of its copies', under the peak rule's half.
 
+### 5.3o Onsets in steady noise: each band's rise against its own noise floor (designed 2026-12-29, the owner's go-ahead; before any number of the build)
+
+**The fault.** Steady noise under the music nearly stops the hits. On 9 tracks' recordings (host, exploratory): pink noise 20 dB under the music takes drum F from 0.71 to 0.46 and 10 dB to 0.06; the lock goes with it (on 79% of the time, then 38%, then 0). Noise in the voice band does the same; turning the volume down by 24 dB does nothing. It isn't the vote.
+
+**The cause.** SuperFlux sums each band's rise in log10(32768 S + 1). Over a noise bed N the same hit D rises by log((N + D) / N) and no more, so its sum falls toward the noise's own, while the picker's floor (4.5) stays: it is set so that noise alone rarely crosses it. Lowering the floor fires on noise (1.3 a minute at 3.5). The bands that hold only noise add as much to the sum as those that hold the hit: that is what has to change.
+
+**The published answer.** Compress each band against a running estimate of its own background: per-channel energy normalisation (Wang et al., ICASSP 2017), which generalises log spectral flux and lowers false alarms in noise against a plain log (Lostanlen et al., DCASE 2019). It was shown on speech and animal calls, not drums. The background here is a windowed minimum of the smoothed band (Martin, IEEE TSAP 2001), not PCEN's running mean: a mean follows dense music up and flattens its hits, and a leaky minimum creeps up too (issue #18).
+
+**The design** (`audio/BandNoiseFloor.h`, `computeOnsetFrame`). For each voting band m with linear value S:
+- N[m]: the band smoothed (0.85 a step of 8 ms), its minimum over the last 1.5 s, kept as 4 sub-windows of 48 steps (Martin's window and scheme). Read before this step's value goes in.
+- The rise: log10((S + R) / (P + R)), only when positive; P the largest of the last step's three neighbouring bands, as today; R = 1/32768 + c N[m].
+- c = 0 is today's SuperFlux. A band well above its floor rises as today; one that only wavers around its floor counts for about 1/(1 + c) of what it did.
+- One path: no switch on the device. The old noise subtraction (off, never read) is deleted with it.
+- **The picker's floor follows from c, by the rule behind 4.5:** the lowest multiple of 0.25 that noise alone crosses less than once in 10 minutes: white and pink, at -90, -60 and -40 dBFS, 40 minutes each, the worst case. The peak-relative weight (0.215) has no unit and stays.
+- The hit score reads SuperFlux. It is first run as it is; if the vote is what loses, it is refitted held out by track before the verdict, and that is said.
+
+**Choosing c.** 1, 2, 4 or 8, on the 9 tracks already used above (every other one by name, the development half), both chips' recordings: the best mean drum F over no added noise and pink at 20 and 10 dB. If none loses less than 0.01 without added noise, the design stops there.
+
+**The host verdict, on the other 9 tracks,** never run with added noise before this. It goes to the chips when all hold, on both chips' recordings:
+1. No added noise: drum F's mean change at or above -0.005, and PL_f's (bar null) at or above -0.01.
+2. Pink 20 dB: drum F's 95% interval above 0. Pink 10 dB and voice band 20 dB: mean above 0.
+3. `rep` and `repS` without added noise: mean change at or above -0.01.
+4. Noise alone: fewer than one onset in 10 minutes in every case above, on other seeds than the ones that set the floor.
+Several start offsets a track (4), averaged: one replay of a track is noisy.
+
+**The chips decide.** The two builds in turn, 18 reviews: music alone, and with pink noise mixed in at 20 dB. It replaces today's when conditions 1-3 hold there and the frame clock and load rules pass. The better build stays; the other is deleted.
+
+**Not covered:** speech and crowds rise and fall, so they aren't a floor. This is for steady noise: fans, generators, wind, a distant crowd's wash, the mic's own.
+
+**The floors (host, 40 minutes of noise a case, six cases, the first 10 s apart):** 3.25 at c = 1, 2.25 at 2, 1.5 at 4, 1.0 at 8. The same count reads 1.5 onsets in 10 minutes for today's 4.5, not the 0.75 its header gives: today's floor misses its own rule. At c = 8 ten minutes of noise never pass 1.0. The first frame of sound fires once in either build.
+
+**Choosing c (development half, 9 tracks, mean of 4 start offsets):** c = 8. Mean drum F over the three conditions, both chips: 0.382 today, 0.397, 0.436, 0.463 and 0.469 at 1, 2, 4 and 8. Without added noise c = 8 moves drum F by -0.001 (nRF52840) and +0.019 (ESP32-S3).
+- Dubstep's missed hits come back with it: drum F 0.55 to 0.70, and 0.59 to 0.76. techno-deep-ambience pays (0.75 to 0.60, 0.86 to 0.79; why was not traced).
+- On this half the nRF52840's `rep` and `repS` fell by 0.017 and 0.019.
+
+**The host verdict (2026-12-29, the 9 tracks held out, c = 8 fixed): it goes to the chips.** Change against today, mean [95% CI over tracks]:
+
+| | nRF52840 recordings | ESP32-S3 recordings |
+|---|---|---|
+| no added noise: drum F | 0.719 to 0.743, +0.024 [-0.000, +0.052] | 0.727 to 0.749, +0.021 [+0.003, +0.040] |
+| PL_f (bar null) | +0.012 [+0.001, +0.028] | +0.004 [-0.010, +0.020] |
+| `rep` / `repS` | +0.006 / -0.001 | +0.023 / +0.019 |
+| pink 20 dB: drum F | 0.535 to 0.726, +0.191 [+0.085, +0.314] | 0.578 to 0.756, +0.178 [+0.062, +0.320] |
+| PL_f | 0.273 to 0.388, +0.115 [+0.034, +0.237] | 0.290 to 0.396, +0.107 [+0.026, +0.228] |
+| voice band 20 dB: drum F | 0.382 to 0.621, +0.239 [+0.156, +0.339] | 0.423 to 0.644, +0.221 [+0.145, +0.314] |
+| pink 10 dB: drum F | 0.083 to 0.264, +0.180 [+0.080, +0.281] | 0.067 to 0.250, +0.183 [+0.077, +0.292] |
+| noise alone, other seeds | 0 onsets in 240 minutes | the same code |
+
+- The vote ran as it is; no refit was needed.
+- Worst tracks without added noise: techno-dub-groove -0.029 (nRF52840), trance-party -0.032 (ESP32-S3).
+- **What it doesn't fix:** at 10 dB most hits stay lost.
+- **Faint kicks in noise are heard better:** a kick whose peak is 8 times the RMS of a pink bed is found 99% of the time, 56% today; at 6 times, 51% and 18%.
+- **Noise that changes level (host, 10 minutes a case, once a 12 s cycle):** a jump of 6 to 20 dB fires once, at the jump, as today. A swell of 20 dB in 3 s fires in 12 to 22 of 50 (today 1): the floor follows a rise only after 1.5 to 1.9 s. At 10 dB in 3 s, 1 or 2 of 50, as today.
+- The noise was added to the recordings in the computer. The chips decide.
+
 ### 5.4 Loops: each one and why it is safe
 
 | Loop | Path | Type | Why it can't run away | Tested by |
