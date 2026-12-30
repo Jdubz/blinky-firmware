@@ -64,6 +64,26 @@ int main() {
     CHECK(m.harmonicDb[1][10] < -45, "distortion %.1f dB in a linear room", m.harmonicDb[1][10]);
     CHECK(m.highDb < -40, "nothing above 8 kHz was in the recording: %.1f dB", m.highDb);
 
+    std::printf("the convolution, against its definition\n");
+    {
+        std::mt19937_64 g(3);
+        std::normal_distribution<double> d;
+        for (size_t nx : {1u, 90u, 97u, 98u, 1000u}) {   // blocks of 97 (128 - 32 + 1): one short, exact, one over, many
+            V x(nx), h(32);
+            for (double& v : x) v = d(g);
+            for (double& v : h) v = d(g);
+            const V y = convolve(x, h, 10);
+            double worst = 0;
+            for (size_t i = 0; i < nx; i++) {
+                double want = 0;
+                for (size_t k = 0; k < h.size(); k++)
+                    if (i + 10 >= k && i + 10 - k < nx) want += h[k] * x[i + 10 - k];
+                worst = std::max(worst, std::fabs(y[i] - want));
+            }
+            CHECK(y.size() == nx && worst < 1e-12, "%zu samples: off by %.2g", nx, worst);
+        }
+    }
+
     std::printf("applying it: the file as the room gives it, and the noise\n");
     std::mt19937_64 r(11);
     std::normal_distribution<double> nd;

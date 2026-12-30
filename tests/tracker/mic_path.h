@@ -88,14 +88,20 @@ inline CV spectrum(const V& x, size_t n) {
     return a;
 }
 // x * h, h's sample `zero` at no delay; as long as x.
+// In blocks a few times h's length, added where they overlap (one transform of a whole song is slow: it outgrows the
+// caches).
 inline V convolve(const V& x, const V& h, size_t zero) {
-    const size_t n = pow2(x.size() + h.size());
-    CV a = spectrum(x, n);
+    const size_t n = pow2(4 * h.size()), step = n - h.size() + 1;
     const CV b = spectrum(h, n);
-    for (size_t i = 0; i < n; i++) a[i] *= b[i];
-    fft(a, true);
     V y(x.size());
-    for (size_t i = 0; i < y.size(); i++) y[i] = a[i + zero].real();
+    for (size_t from = 0; from < x.size(); from += step) {
+        const size_t to = std::min(x.size(), from + step);
+        CV a = spectrum(V(x.begin() + static_cast<long>(from), x.begin() + static_cast<long>(to)), n);
+        for (size_t i = 0; i < n; i++) a[i] *= b[i];
+        fft(a, true);
+        for (size_t i = from < zero ? zero - from : 0; i < to - from + h.size() - 1 && from + i - zero < y.size(); i++)
+            y[from + i - zero] += a[i].real();
+    }
     return y;
 }
 // x at a fractional position (windowed sinc, 48 taps); 0 outside it.
