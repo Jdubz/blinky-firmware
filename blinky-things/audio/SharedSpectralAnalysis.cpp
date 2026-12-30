@@ -334,6 +334,7 @@ void SharedSpectralAnalysis::reset() {
     onsetWrite_ = 0;
     for (int i = 0; i < SpectralConstants::ONSET_FRAMES_PER_FRAME; i++) superFlux_[i] = 0.0f;
     memset(prevBands_, 0, sizeof prevBands_);
+    onsetNoise_.reset();
     hasPrevOnsetFrame_ = false;
     onsetSpliceFrames_ = 0;
 }
@@ -643,8 +644,10 @@ void SharedSpectralAnalysis::computeOnsetFrame(int endOffset, int slot) {
     if (hasPrevOnsetFrame_ && !spliced) {
         // Reference = previous onset frame (one hop back: the paper's ratio-0.5 rule) max-filtered over +-1 band
         // (vibrato suppression); half-wave rectified, summed unweighted over the voting bands (<= 5 kHz).
-        // Each band's rise is log10(lambda S + 1) - log10(lambda P + 1) = log10((S + e) / (P + e)), e = 1 / lambda, and
-        // the rises are summed as one log of the product: a division a band, not a log (~100 logs a step on the M4's
+        // Each band's rise is log10((S + R) / (P + R)), R = 1 / lambda + ONSET_NOISE_WEIGHT * its noise floor
+        // (per-channel energy normalisation's compression against the band's own background, Wang et al. 2017 and
+        // Lostanlen et al. 2019, with Martin's minimum as the background; plan 5.3o). With no floor that is
+        // log10(lambda S + 1) - log10(lambda P + 1). The rises are summed as one log of the product: a division a band, not a log (~100 logs a step on the M4's
         // FPU, which has no log). A ratio is at most lambda * S + 1 < 1e8, so the product stays finite below the flush.
         const float eps = 1.0f / superFluxLambda;
         float product = 1.0f;
@@ -652,12 +655,15 @@ void SharedSpectralAnalysis::computeOnsetFrame(int endOffset, int slot) {
             float ref = fmaxf(prevBands_[m], prevBands_[m + 1]);
             if (m > 0) ref = fmaxf(ref, prevBands_[m - 1]);
             if (bands[m] <= ref) continue;
-            product *= (bands[m] + eps) / (ref + eps);
+            const float r = eps + ONSET_NOISE_WEIGHT * onsetNoise_.floor(m);
+            product *= (bands[m] + r) / (ref + r);
             if (product > 1e25f) { flux += log10f(product); product = 1.0f; }
         }
         flux += log10f(product);
     }
     superFlux_[slot] = flux;
+    // A window over a discontinuity isn't the room's: it says nothing about the noise.
+    if (!spliced) onsetNoise_.step(bands);
     for (int m = 0; m < BANDS; m++) prevBands_[m] = bands[m];
     hasPrevOnsetFrame_ = !spliced;
 }

@@ -4,6 +4,7 @@
 #include <math.h>
 #include "../hal/Platform.h"
 #include "../hal/interfaces/ISystemTime.h"
+#include "BandNoiseFloor.h"
 
 /**
  * SharedSpectralAnalysis - Shared FFT computation for ensemble detectors
@@ -185,6 +186,12 @@ public:
     // log10(X + 1) to magnitudes of int16 samples, which are ours x 32768.
     // Not persisted: a design constant, settable for host sweeps.
     float superFluxLambda = 32768.0f;
+
+    // How much of a band's own noise floor its rise is measured against (computeOnsetFrame): 0 is plain log flux, where
+    // a band that only wavers around its noise counts as much as one a hit lands in. The best of 1, 2, 4 and 8 on nine
+    // tracks with and without added noise, held up on nine others (COUPLED_RHYTHM_PLAN 5.3o). The picker's floor
+    // follows from it: OnsetPeakLevel::DELTA_MIN is what noise reaches at this weight. Change them together.
+    static constexpr float ONSET_NOISE_WEIGHT = 8.0f;
 
     // Spectral flux band weights (v74: exposed for tuning, was hardcoded).
     // Only energy synthesis and the pickOnset presence / bass-ratio inputs
@@ -578,6 +585,7 @@ private:
     float onsetMag_[SpectralConstants::ONSET_NUM_BINS];
     float superFlux_[SpectralConstants::ONSET_FRAMES_PER_FRAME];  // per onset frame (getSuperFlux)
     float prevBands_[SpectralConstants::SUPERFLUX_ONSET_BANDS + 1];  // previous onset frame's bands (linear)
+    BandNoiseFloor<SpectralConstants::SUPERFLUX_ONSET_BANDS> onsetNoise_;  // each voting band's background
     bool hasPrevOnsetFrame_;
     int onsetSpliceFrames_;    // onset frames left whose window spans a discontinuity
     // Phase 2a shape features — computed from preWhitenMagnitudes_ (pre-compressor)
