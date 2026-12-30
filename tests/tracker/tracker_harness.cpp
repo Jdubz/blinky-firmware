@@ -677,19 +677,21 @@ void hook(char kind, uint32_t frame, const float* v, int nv) {
         // either side
         const PatternLockSignal& pl = tracker->getRhythmSignals().patternLock();
         const int nb = pl.foldLen();
-        bool found = false;
+        bool found = false, isOne = false;   // isOne: off is the distance to a predicted kick
         double best = 0.0;
         for (int j = 0; j < nb; j++) {
             if (!pl.foldPredicted(j)) continue;
             for (int k = -1; k <= 1; k++) {
                 const double d = before * P - ((double)j * P / nb + k * P);
+                isOne = isOne || std::fabs(off - d) <= 1e-3;
                 if (!found || std::fabs(d) < std::fabs(best) - 1e-9 ||
                     (std::fabs(std::fabs(d) - std::fabs(best)) <= 1e-9 && d > best))
                     best = d, found = true;
             }
         }
         if (!found) fail("an event placed with no predicted kick", frame, off, 0.0);
-        else if (std::fabs(off - best) > 1e-3) fail("the offset isn't the live phase's", frame, off, best);
+        // midway between two kicks, the chip's rounding may take either: as near as the nearest, and really a kick's
+        else if (!isOne || std::fabs(std::fabs(off) - std::fabs(best)) > 1e-3) fail("the offset isn't the live phase's", frame, off, best);
         if (std::fabs(w - wNow()) > 1e-4) fail("w isn't the live synchrony before the event", frame, w, wNow());
         // the replica's update (Synchrony: s - 0.2 (s - cos(pi u)), capped at 0.95)
         double u = off * 16.0 / 100.0;
