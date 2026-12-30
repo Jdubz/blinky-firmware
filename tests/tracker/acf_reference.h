@@ -13,6 +13,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <algorithm>
+#include <utility>
+#include <vector>
 
 struct AcfRefParams {
     float plpDecayRate;
@@ -55,6 +57,10 @@ struct AcfRefParams {
     // is the biased normalized ACF at its own peak, pass 1's estimator (its lag is still found on the unbiased one).
     // false: the unbiased value, 1/(1 - L/N) above a beat's at the same periodicity; the named wrong variant of case 12.
     bool oneEstimator = true;
+    // Plan 5.3n (AudioTracker::longCycle): each source's strongest ACF peak above the beat range is a candidate too.
+    bool longCycle = false;
+    // With longCycle: its strength is the biased ACF. false: the unbiased value; the named wrong variant of case 14.
+    bool longBiased = true;
     // The accent's continuity prior (AudioTracker::plpPhasePrior, 2026-12-23): the accent bin the running phase
     // predicts (the trace's priorBin; the reference has no running phase), -1 for none: the fold's largest value.
     float priorBin = -1.0f;
@@ -74,11 +80,11 @@ struct AcfRefDecision {
     float beatPeakStrength[5];
     // The candidates pass 2 scored (period, strength, multiplier, derived), for the known-answer tests.
     int numCandidates;
-    int candPeriod[40];
-    float candStrength[40];
-    int candMult[40];
-    bool candDerived[40];
-    float candPeriodF[40];   // the fractional period pass 2 folds each at (its integer period without fractionalPass2)
+    int candPeriod[43];
+    float candStrength[43];
+    int candMult[43];
+    bool candDerived[43];
+    float candPeriodF[43];   // the fractional period pass 2 folds each at (its integer period without fractionalPass2)
 };
 
 inline AcfRefDecision acfReferenceDecision(const float* const srcIn[3], const int countsIn[3],
@@ -232,7 +238,7 @@ inline AcfRefDecision acfReferenceDecision(const float* const srcIn[3], const in
     // (L*2/3, L*2/5) x 2 bar multipliers (2x, 4x).
     static constexpr int SYNC_FRACS = 2;
     static constexpr int SYNC_MULTS = 2;
-    static constexpr int MAX_CANDIDATES = TOP_N * (NUM_MULTIPLIERS + SYNC_FRACS * SYNC_MULTS);
+    static constexpr int MAX_CANDIDATES = TOP_N * (NUM_MULTIPLIERS + SYNC_FRACS * SYNC_MULTS) + 3;
 
     struct ScoredCandidate {
         float acfStrength;
@@ -241,7 +247,7 @@ inline AcfRefDecision acfReferenceDecision(const float* const srcIn[3], const in
         int multiplier;   // 1=beat, 2/3/4=bar-level
         bool derived;     // syncopation-derived (#166): score scaled by syncopatedCandidateScale
     };
-    static_assert(MAX_CANDIDATES == TOP_N * (NUM_MULTIPLIERS + SYNC_FRACS * SYNC_MULTS),
+    static_assert(MAX_CANDIDATES == TOP_N * (NUM_MULTIPLIERS + SYNC_FRACS * SYNC_MULTS) + 3,
                   "MAX_CANDIDATES invariant");
     ScoredCandidate candidates[MAX_CANDIDATES] = {};
     int numCandidates = 0;
@@ -410,7 +416,43 @@ inline AcfRefDecision acfReferenceDecision(const float* const srcIn[3], const in
         }
     }
 
-    static_assert(MAX_CANDIDATES <= 40, "AcfRefDecision's candidate arrays");
+    // --- The long cycle (plan 5.3n) ---
+    // Written from the rule, not from the firmware's code: every lag's ACF first, then the peaks, then the largest.
+    if (prm.longCycle) for (int src = 0; src < 3; src++) {
+        const int count = sourceCounts[src];
+        if (count < 160) continue;   // pass 1 reads no shorter window
+        double zero = 0.0;
+        for (int i = 0; i < count; i++) zero += static_cast<double>(sources[src][i]) * sources[src][i];
+        if (static_cast<float>(zero) < 1e-10f) continue;
+        std::vector<double> r(MAX_PATTERN_LEN + 2, 0.0);   // unbiased, over the zero lag's mean
+        const int top = min(MAX_PATTERN_LEN, count / 2 - 2);
+        for (int L = 80; L <= top + 1; L++) {
+            double sum = 0.0;
+            for (int i = 0; i + L < count; i++) sum += static_cast<double>(sources[src][i]) * sources[src][i + L];
+            r[L] = (sum / (count - L)) / (zero / count);
+        }
+        int lag = 0;
+        for (int L = 81; L <= top; L++)
+            if (r[L] > 0.0 && r[L] > r[L - 1] && r[L] >= r[L + 1] && (lag == 0 || r[L] > r[lag])) lag = L;
+        if (lag == 0) continue;
+        const float strength = prm.longBiased ? rS(src, lag) : static_cast<float>(r[lag]);
+        if (strength < 0.05f) continue;
+        std::vector<std::pair<double, int>> levels;   // the weight, and -m (of equal weights the smaller m)
+        for (int m : {2, 3, 4, 6, 8})
+            if (lag >= 20 * m && lag <= 80 * m) {
+                const double oct = std::log2(static_cast<double>(lag) / m / 31.25) / tempoPriorWidth;
+                levels.push_back({std::exp(-0.5 * oct * oct) / std::sqrt(static_cast<double>(m)), -m});
+            }
+        const int mult = -std::max_element(levels.begin(), levels.end())->second;
+        int dup = -1;
+        for (int c = 0; c < numCandidates && dup < 0; c++)
+            if (candidates[c].source == src && std::abs(lag - candidates[c].period) <= lag / 10) dup = c;
+        const ScoredCandidate add = { clampf(strength, 0.0f, 1.0f), lag, src, mult, false };
+        if (dup < 0) candidates[numCandidates++] = add;
+        else if (candidates[dup].period != lag && rS(src, lag) > rS(src, candidates[dup].period)) candidates[dup] = add;
+    }
+
+    static_assert(MAX_CANDIDATES == 43, "AcfRefDecision's candidate arrays");
     out.numCandidates = numCandidates;
     for (int c = 0; c < numCandidates; c++) {
         out.candPeriod[c] = candidates[c].period; out.candStrength[c] = candidates[c].acfStrength;

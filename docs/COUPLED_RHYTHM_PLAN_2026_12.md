@@ -4631,6 +4631,102 @@ Printed beside: `rep`, `repS`, U, the share of labels predicted, predictions a m
 - **On top of Design 1** the gain is the same: +0.026, +0.037 and +0.022. Both together less today: +0.022 [-0.006, +0.047] on the nRF52840 recordings, +0.055 [+0.025, +0.092] on the ESP32-S3's. Design 1 alone reads -0.004 and +0.017 there.
 - **What this doesn't show.** These are the 18 tracks the idea came from, and three host gains before it reversed on the chips. The chips decide.
 
+### 5.3n The long cycle, and which predictor reads it (designed 2026-12-29, the owner's go-ahead; before any number of the build)
+
+The exploratory result is in 5.3j ("The two tracks that never lock"). Dubstep and dnb-energetic repeat every 8 beats. The tracker builds every candidate from a beat peak (x1 to x4, or a syncopation-derived bar), so that repeat is never offered.
+
+**Part 1, the design (`longcycle`).** At each tempo decision, after today's candidates:
+- Each of the three inputs proposes one more: the strongest local maximum of its own autocorrelation between 81 frames and 264, or half the window if that is shorter. It is located on the unbiased estimate; its strength is the biased one, as for every other bar candidate; below 0.05 there is none.
+- Its multiplier m is the one of 2, 3, 4, 6 and 8 that puts its beat inside 20-80 frames and has the highest tempo prior over sqrt(m). Pass 2 then scores it exactly as it scores the others.
+- Against a candidate of the same input within 10%, the one with the higher autocorrelation stays: the rule the derived bars have.
+- **Precedent:** Klapuri, Eronen & Astola (2006) estimate the measure's period from its own periodicity, jointly with the beat's, not as a multiple of a beat already chosen. We keep our fold score instead of their probabilistic model.
+- **No constant is new** but the multiplier set. A x8 multiple was the alternative: it needs a beat peak, which these two tracks lack, and gained +0.001 on clean audio.
+
+**Part 2, the predictor.** K_gate takes a steady period as the sign that K_snare is the better reader. A long cycle found at last is steady, so the gate moves those tracks to K_snare, which folds stage D's snares only and reads them worse. The simplest answer is one predictor and no gate: K_soft always (`plvariant 4`, already on the chips). No new choosing rule is tried: six label-free choosers failed on the chips or missed their screens (section 9; 5.3b).
+- **Known cost:** the steady tracks. In the exploratory run trance-goa lost 0.10/0.20 and techno-minimal-emotion 0.05/0.01.
+- **Known doubt:** K_soft tied K_gate on the chips before (section 9, 2026-12-14/15). It hasn't been compared there since the vote, its memory and the new lock rule.
+
+**Tests:**
+- *Known answers* (`test_acf_peak_lag`, on the batch reference): an 8-beat phrase with no beat peak is decided at its own length; an even kick train's decision doesn't change. Must fail: no long candidate, and its strength on the unbiased estimate.
+- *The firmware against the batch reference:* `acf_gate` runs a second time with the setting on.
+- *Off is today:* every output byte-identical with the setting off.
+- *Cost:* 3 more candidates (about 100 B of the tracker, none of `rsBytes`), one more scan in the snapshot frame, up to 3 more folds. The hardware test's clock and load rules decide; the ACF stage's time is reported for both chips, off and on.
+
+**The host screen (bugs and a sanity gate, not the decision).** `barcycle_study --screen long`: today, soft, long, long+soft, on clean audio and each chip's recordings. long+soft goes to the chips if its mean PL_f gain (bar null) is above 0 on both chips' recordings and drum F falls by no more than 0.005 on either.
+
+**The chips decide.** Four configs, 18 reviews x 3 runs, both chips, no shadow stream: `today` {plvariant 5}, `soft` {plvariant 4}, `long` {plvariant 5, longcycle 1}, `longsoft` {plvariant 4, longcycle 1}. It runs after the fill-ins' job (5.3m); whatever that decides is in all four.
+
+`longsoft` passes against `today` when all hold:
+1. PL_f: the 95% interval over tracks above 0 on one chip, its low end above -0.01 on the other.
+2. Without the track that gains most, the mean gain is above 0 on both chips.
+3. Drum F and kickR50: low ends above -0.01 on both chips.
+4. The share of time wrong and locked rises by no more than 0.02 on either chip.
+5. The frame clock and load rules pass (no late frames).
+
+Then each part must earn its place: `longsoft` less `soft` for the long cycle, and `longsoft` less `long` for K_soft, a mean PL_f gain above 0 on both chips. A part that doesn't is deleted, and the other is adopted alone only if its own config passes 1-5 against `today`. If `longsoft` fails, `long` and `soft` are each read against `today` by the same five rules with 97.5% intervals (two looks).
+
+Whatever passes becomes the only path and its switch is deleted; whatever doesn't has its code deleted. If K_soft is adopted, K_gate and K_snare's prediction retire (the owner's decision).
+
+**The host screen (2026-12-29, `barcycle_study --screen long`): it goes to the chips.** With the setting off the output is today's, byte for byte (two tracks). The firmware equals the batch reference on every decision on the 18 tracks, on and off (23,581 each).
+
+| PL_f (bar null), mean over 18 | today | soft | long | long+soft | long+soft less today [95% CI] | Without its best track |
+|---|---|---|---|---|---|---|
+| nRF52840 recordings | 0.393 | 0.415 | 0.409 | 0.446 | +0.053 [+0.008, +0.106] | +0.037 [-0.002, +0.083] |
+| ESP32-S3 recordings | 0.409 | 0.434 | 0.431 | 0.469 | +0.061 [+0.007, +0.123] | +0.037 [-0.003, +0.077] |
+| Clean audio | 0.288 | 0.339 | 0.329 | 0.379 | +0.091 [+0.040, +0.148] | +0.075 [+0.031, +0.127] |
+
+- Drum F: -0.002 on both chips' recordings, +0.003 on clean audio (the limit is -0.005).
+- Each part adds on top of the other on all three: the long cycle +0.031, +0.036 and +0.040, K_soft +0.037, +0.039 and +0.049. On the chips' recordings most of the long cycle's part is dubstep and dnb-energetic, the tracks it is for: without the better one it is +0.015 and +0.013, with 0 inside the interval.
+- **Down by more than 0.02:** trance-goa (0.32 to 0.22, 0.68 to 0.48), and on the nRF52840 techno-minimal-emotion (0.63 to 0.58). Both are K_soft's; the long cycle doesn't move them.
+- **What this doesn't show.** The idea came from these tracks, and host gains have reversed on the chips three times. The chips decide.
+
+**Why trance-goa loses under K_soft (2026-12-29, the owner's question; exploratory, nothing adopted).** Scratch traces of both predictors on the host. K_soft isn't wrong there, it is silent: it predicts nothing in 30% of the beat-long cycles on the ESP32-S3's recording (K_snare 3%), and 93% of its on-beat predictions are right.
+
+The track has a kick on every beat and a snare on every second one. K_snare folds one beat, so all its beats share their evidence. K_soft folds the 4-beat bar, so each beat stands alone, and a bin is predicted only at half the fold's range or more. On the ESP32-S3's recording:
+
+| Beat of the bar | 1 | 2 (snare) | 3 | 4 (snare) |
+|---|---|---|---|---|
+| Hit score summed within 66 ms, mean | 0.38-0.40 | 0.83 | 0.58 | 0.82-0.84 |
+| Height in the fold (0.5 is needed) | 0.38-0.40 | 0.88 | 0.62 | 0.86 |
+| Reports in which the beat is silent | 76-80% | 6-8% | 33-41% | 6-8% |
+
+- The hit score rates this track's kick lower where no snare plays with it. The strong beats set the scale, and the weak ones fall under half of it. techno-minimal-emotion is the same, milder (0.11-0.32 silent a beat); trance-party has it on beat 1 only.
+- **The nRF52840's recording of trance-goa is about 50 ms misplaced** (its delay is the rig's, not its own). Moved by 50 ms it reads K_snare 0.69, K_soft 0.57: the same loss as the ESP32-S3's, not the 0.32 and 0.22 of the table.
+- **A lead: share evidence between the beats.** Each bar bin moved part of the way (w) to the mean of the bins a period apart, before the peak rule: the bar's estimate backed off to the beat's, as interpolated smoothing does between context lengths in IDyOM (Pearce 2005) and n-gram models. With the long cycle on, PL_f:
+
+| Mean PL_f, long+soft | today | w 0 | w 1/4 | w 1/2 | w 3/4 | w 1 (beat only) | w 1/2 less w 0 [95% CI] |
+|---|---|---|---|---|---|---|---|
+| nRF52840 recordings | 0.393 | 0.446 | 0.454 | 0.459 | 0.458 | 0.446 | +0.013 [+0.003, +0.023] |
+| ESP32-S3 recordings | 0.409 | 0.469 | 0.479 | 0.482 | 0.480 | 0.464 | +0.012 [-0.002, +0.034] |
+| Clean audio | 0.288 | 0.379 | 0.388 | 0.398 | 0.412 | 0.405 | +0.020 [+0.002, +0.037] |
+
+  At 1/2, trance-goa's ESP32-S3 row is 0.64 (0.48 without, 0.68 today). breakbeat-drive and dnb-energetic lose about 0.02 there, techno-machine-drum 0.01-0.02 (0.07 on clean audio). w was read on the tracks it is judged on, so none of this decides.
+
+**Beat sharing (`plshare`; designed 2026-12-29, the owner's go-ahead to build it and add it to the same chip job; before any number of the build and before the job).** It is the lead above with w fixed at 1/2.
+- In K_soft's fold, after the bar's per-bin means and before the peak rule: each bin becomes half its own mean and half the average of the bins a period apart round the bar (the q copies, q = `barMultiple`, 2 or more). A bar of one period (q = 1) has nothing to share, so it is unchanged. The bins' variances stay the bar's.
+- **w = 1/2 doesn't move.** It is the equal-weight choice. It isn't the best row on every source above (3/4 leads on clean audio), and no other value goes to the chips.
+- It reads the tracker's period only, no metre: on a period of 4 beats or a whole phrase there is nothing to share.
+- **Tests:** known answers (a weak beat under the half-height rule is silent without it and predicted with it; a hit on one beat of the bar only, with nothing on the others, stays on that beat alone; q = 1 is unchanged; off is today's), each with a mutant that must fail: no sharing, sharing whole (w = 1), the copies at a wrong distance. The host screen gains the row long+soft+share; its gate is the one above, against today.
+
+**The chip job, as it will run (replaces the four configs above; written before it starts).** A fifth config, `share` {plvariant 4, longcycle 1, plshare 1}, 18 reviews x 3 runs, both chips. The looks are in a fixed order, each only if the one before calls for it, so the 95% intervals stay:
+1. `share` against `today` by conditions 1-5. If it passes, sharing must earn its place: `share` less `longsoft`, a mean PL_f gain above 0 on both chips. If it does, `share` is the candidate; the long cycle and K_soft must then each earn theirs as written above (`longsoft` less `soft`, `longsoft` less `long`).
+2. If `share` fails, or sharing doesn't earn its place: `plshare` is deleted, and `longsoft` is read as written above.
+3. If `share` passes but one of the other two parts doesn't earn its place, nothing is adopted from this job on that combination: it wasn't measured. What was measured is read as in 2.
+- trance-goa and techno-minimal-emotion are reported by name (what sharing is for), and the nRF52840's trance-goa with the rest: the chips' own clock places it, not the host's recording.
+
+**The host screen with sharing (2026-12-29): `share` goes to the chips.** Off is today: the output and the records are byte-identical, for K_gate and K_soft (two tracks). `rsBytes` stays 5176.
+
+| PL_f (bar null), mean over 18 | today | long+soft | long+soft+share | share less today [95% CI] | Without its best track | share less long+soft |
+|---|---|---|---|---|---|---|
+| nRF52840 recordings | 0.393 | 0.446 | 0.459 | +0.066 [+0.027, +0.112] | +0.051 [+0.020, +0.090] | +0.013 [+0.003, +0.024] |
+| ESP32-S3 recordings | 0.409 | 0.469 | 0.484 | +0.075 [+0.034, +0.129] | +0.054 [+0.027, +0.086] | +0.014 [-0.001, +0.036] |
+| Clean audio | 0.288 | 0.379 | 0.402 | +0.114 [+0.059, +0.175] | +0.096 [+0.049, +0.151] | +0.023 [+0.005, +0.041] |
+
+- Drum F: -0.002, -0.002 and +0.004.
+- Down by more than 0.02 against today: trance-goa on both chips' recordings (-0.03, -0.04; without sharing -0.10, -0.20), and garage on the nRF52840's (-0.02).
+- Sharing itself costs techno-machine-drum (-0.02, -0.01, -0.07 on clean audio), breakbeat-drive (-0.03 on the ESP32-S3's) and dnb-energetic (-0.02 on both chips'): the tracks whose beats differ most.
+- At one half a beat never heard stays silent: its bin reaches at most (q - 1) / (2q - 1) of its copies', under the peak rule's half.
+
 ### 5.4 Loops: each one and why it is safe
 
 | Loop | Path | Type | Why it can't run away | Tested by |
