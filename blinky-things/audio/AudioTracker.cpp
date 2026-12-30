@@ -1737,6 +1737,7 @@ void AudioTracker::updatePlpAnalysis() {
         static constexpr int MAX_EPOCHS = 12;
         float epochVals[MAX_EPOCHS];
         float epochWeights[MAX_EPOCHS];
+        FoldLinear::Epoch epochs[MAX_EPOCHS];   // the fold source, one reader per epoch
         int actualEpochs = (numEpochs < MAX_EPOCHS) ? numEpochs : MAX_EPOCHS;
 
         // First pass: compute weights (recency × level "confidence"). Source 2
@@ -1749,12 +1750,12 @@ void AudioTracker::updatePlpAnalysis() {
                 // Mean source-2 (mic level) value for this epoch
                 float nnMean = 0.0f;
                 if (nnCount >= count) {
-                    for (int j = 0; j < patLen; j++) {
-                        nnMean += FoldLinear::sample(nnLinear_, start + j);
-                    }
+                    FoldLinear::Epoch level(nnLinear_, start);
+                    for (int j = 0; j < patLen; j++) nnMean += level.at(j);
                     nnMean /= patLen;
                 }
                 epochWeights[ep] = w * (0.5f + clampf(nnMean, 0.0f, 0.5f));
+                epochs[ep] = FoldLinear::Epoch(epochFoldLinear_, start);
                 w *= decayFactor;
                 ep++;
             }
@@ -1766,11 +1767,7 @@ void AudioTracker::updatePlpAnalysis() {
 
         for (int j = 0; j < patLen; j++) {
             // Collect this bin's value across all epochs
-            int ep = 0;
-            for (float start = static_cast<float>(count - patLen); start >= 0.0f && ep < actualEpochs; start -= step) {
-                epochVals[ep] = FoldLinear::sample(epochFoldLinear_, start + j);
-                ep++;
-            }
+            for (int e = 0; e < actualEpochs; e++) epochVals[e] = epochs[e].at(j);
 
             // Winsorize: find min/max indices and exclude them from weighted sum
             // (only when we have enough epochs to afford dropping 2)

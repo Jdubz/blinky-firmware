@@ -731,7 +731,7 @@ jobs:
             -fno-sanitize-recover=all -Iblinky-things tests/unit/test_fold_linear.cpp -o build/test_fold_linear
           build/test_fold_linear
         done
-        for m in 1 2; do
+        for m in 1 2 3 4; do
           g++ -std=c++17 -Wall -Wextra -Werror -O1 -DFOLD_MUTANT=$m -Iblinky-things tests/unit/test_fold_linear.cpp \
             -o build/test_fold_linear_m$m
           if build/test_fold_linear_m$m > build/fold_mutant_$m.txt; then
