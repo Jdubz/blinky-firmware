@@ -521,15 +521,15 @@ private:
             maxRel = self->haveFrame_ ? ahead : -1;
             minRel = ahead - (RING - 1);
         }
-        static bool bit(const uint8_t* ring, int32_t base, int32_t rel) {
+        static bool evAt(const uint8_t* ring, int32_t base, int32_t rel) {
             int32_t i = base + rel;
             if (i < 0) i += RING;
             else if (i >= RING) i -= RING;
             return bitAt(ring, (uint32_t)i);
         }
         bool in(int32_t rel) const { return rel >= minRel && rel <= maxRel; }
-        bool kick(int32_t rel) const { return in(rel) && bit(o->kick_, base, rel); }
-        bool snare(int32_t rel) const { return in(rel) && bit(o->snare_, base, rel); }
+        bool kick(int32_t rel) const { return in(rel) && evAt(o->kick_, base, rel); }
+        bool snare(int32_t rel) const { return in(rel) && evAt(o->snare_, base, rel); }
         // an event of the check: a gated kick, or (both: the signal's) a stage D event or a kick with none within 3 frames
         bool hit(int32_t rel, bool both) const {
             if (!both) return kick(rel);
