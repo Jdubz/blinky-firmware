@@ -214,7 +214,7 @@ Code-only (no serial command): `acfPeriodMs` 100 (saved), `plpActivation` 0.3 (s
 | `peaktau` | 2.0 | 0.5-10.0 s | Peak adaptation speed |
 | `releasetau` | 5.0 | 1.0-30.0 s | Peak release speed |
 
-The compressor (-30 dB threshold, 3:1, 15 dB knee, +6 dB makeup, 2 s release) and noise estimation (off) are code constants in `SharedSpectralAnalysis.h`, not serial settings.
+The compressor (-30 dB threshold, 3:1, 15 dB knee, +6 dB makeup, 2 s release) is a set of code constants in `SharedSpectralAnalysis.h`, not serial settings.
 
 ### Generator categories
 

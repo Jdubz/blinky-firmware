@@ -405,10 +405,10 @@ void AudioTracker::processFrame(bool mayRunExpensive, float elapsedFrames) {
 
     // Bass energy (PLP dual-source AND energy synthesis). Mel bands 0-5
     // cover the bass region (mel band indices, not FFT bins).
-    const float* mel = spectral_.getMelBands();  // member array, never null
+    const float* mel = spectral_.getBassMelBands();  // member array, never null
     cachedBassEnergy_ = 0.0f;
-    for (int i = 0; i <= 5; i++) cachedBassEnergy_ += mel[i];
-    cachedBassEnergy_ /= 6.0f;
+    for (int i = 0; i < SharedSpectralAnalysis::BASS_MEL_BANDS; i++) cachedBassEnergy_ += mel[i];
+    cachedBassEnergy_ /= static_cast<float>(SharedSpectralAnalysis::BASS_MEL_BANDS);
     float rhythmSource1 = cachedBassEnergy_;
 #ifdef BLINKY_HOST_HARNESS
     if (rhythmOverrideHook_) rhythmSource1 = rhythmOverrideHook_(rhythmOverrideCtx_, 1, rhythmSource1);
