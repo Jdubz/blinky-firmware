@@ -279,12 +279,11 @@ public:
     // and the next command's "OK" went with it (the ESP32-S3's 'stream fast'
     // timed out on blinky-firmware#313). STREAM_LINE_RESERVE bounds a line.
     static const size_t STREAM_LINE_RESERVE = 2 * LineBuffer::CAPACITY;
-    static bool streamRoom(size_t reserve = STREAM_LINE_RESERVE) {
+    static bool streamRoom() {
 #if BLINKY_SERIAL_OUT
         static_assert(STREAM_LINE_RESERVE <= SerialOut::RING_SIZE / 2, "a reserve the ring can always free");
-        return SerialOut::instance().roomForLine(reserve);
+        return SerialOut::instance().roomForLine(STREAM_LINE_RESERVE);
 #else
-        (void)reserve;
         return true;
 #endif
     }
