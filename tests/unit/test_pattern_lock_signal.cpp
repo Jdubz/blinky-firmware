@@ -122,6 +122,23 @@ struct PatternLockSignalTest {
     static float chance(const PatternLockSignal& pl) {
         return pl.chanceLevel(PatternLockSignal::Reader(&pl, pl.last_), pl.last_, PatternLockSignal::LATE);
     }
+    // the same from its definition: at each of the last frames, the largest weight within NEAR of it
+    static float chanceByFrame(const PatternLockSignal& pl) {
+        const int32_t late = PatternLockSignal::LATE, near = PatternLockSignal::NEAR;
+        const PatternLockSignal::Reader rd(&pl, pl.last_);
+        const int64_t heard = (int64_t)(int32_t)(pl.last_ - pl.first_) + 1 - late;
+        const int n = heard < PatternLockSignal::BUFFER ? (int)heard : PatternLockSignal::BUFFER;
+        float sum = 0.0f;
+        for (int32_t c = -late - n + 1; c <= -late; c++) {
+            float m = 0.0f;
+            for (int32_t r = c - near; r <= c + near && r <= -late; r++) {
+                int k = 0;
+                m = std::fmax(m, pl.evWeight(rd, r, k));
+            }
+            sum += m;
+        }
+        return (sum + 0.5f) / ((float)n + 1.0f);
+    }
     static void setSeq(PatternLockSignal& pl, uint32_t s) { pl.seq_ = s; }
     static uint32_t seq(const PatternLockSignal& pl) { return pl.seq_; }
     // candidate k (0 the oldest): its frame and p in 1/P_UNIT
@@ -875,6 +892,26 @@ static void testChanceLevel() {
     empty.onFrame(0);
     CHECK(PatternLockSignalTest::chance(empty) == 0.5f, "nothing heard yet: %.3f", PatternLockSignalTest::chance(empty));
 }
+// The scan steps over the frames with nothing near them; frame by frame reads the same, bit for bit: kicks and
+// candidates at random, from none to crowded, at every phase of the ring's bytes and across its wrap.
+static void testChanceLevelSkips() {
+    Xorshift r{77};
+    int n = 0, differ = 0;
+    for (double rate : {0.0, 0.002, 0.01, 0.05, 0.3})
+        for (uint32_t start : {0u, 5000u, 0xFFFFF800u}) {
+            PatternLockSignal pl;
+            for (uint32_t i = 0; i < 4600; i++) {
+                const uint32_t f = start + i;
+                pl.onFrame(f);
+                if (r.next() < rate) pl.onKick(f);
+                if (i >= 2 && r.next() < rate) pl.onCandidate(f - 2, (float)r.next());
+                if (i < 20 || i % 7) continue;
+                n++;
+                differ += PatternLockSignalTest::chance(pl) != PatternLockSignalTest::chanceByFrame(pl);
+            }
+        }
+    CHECK(n > 9000 && differ == 0, "chance level: %d of %d differ from the frame-by-frame sum", differ, n);
+}
 // The evidence is capped, so a long lock is lost as fast as a new one.
 static void testEvidenceCap() {
     int off[2] = {0, 0};
@@ -1085,6 +1122,7 @@ int main() {
     testSoftWrap();
     testCandidates();
     testChanceLevel();
+    testChanceLevelSkips();
     testEvidenceCap();
     testTrialsWait();
     testOwnersCase();

@@ -532,6 +532,20 @@ private:
             else if (i >= RING) i -= RING;
             return bitAt(ring, (uint32_t)i);
         }
+        // the first gated kick in [rel, last], or INT32_MAX: empty bytes of the ring at a time
+        int32_t nextKick(int32_t rel, int32_t last) const {
+            if (rel < minRel) rel = minRel;
+            if (last > maxRel) last = maxRel;
+            while (rel <= last) {
+                int32_t i = base + rel;
+                if (i < 0) i += RING;
+                else if (i >= RING) i -= RING;
+                if ((i & 7) == 0 && o->kick_[i >> 3] == 0) rel += PL_MUTANT == 84 ? 16 : 8;   // mutant 84: a byte too far
+                else if (bitAt(o->kick_, (uint32_t)i)) return rel;
+                else rel++;
+            }
+            return INT32_MAX;
+        }
         bool in(int32_t rel) const { return rel >= minRel && rel <= maxRel; }
         bool kick(int32_t rel) const { return in(rel) && evAt(o->kick_, base, rel); }
         bool snare(int32_t rel) const { return in(rel) && evAt(o->snare_, base, rel); }
@@ -803,6 +817,17 @@ private:
         return (uint16_t)((uint16_t)last_ - candF_[(candHead_ + k) % CANDS]);
     }
     uint32_t candFrame(int k) const { return last_ - candAge(k); }
+    // The first candidate at or after frame rel, by halving: they are in frame order. ahead: the newest frame heard; both
+    // relative to the report.
+    int firstCand(int32_t ahead, int32_t rel) const {
+        int k = 0, hi = candN_;
+        while (k < hi) {
+            const int mid = (k + hi) / 2;
+            if (ahead - (int32_t)candAge(mid) < rel) k = mid + 1;
+            else hi = mid;
+        }
+        return k;
+    }
 
     // --- the check ---
     struct Item {
@@ -943,7 +968,7 @@ private:
         evidence_ = (uint16_t)((e < 0.0f ? 0.0f : e > top ? top : e) * EV_UNIT + 0.5f);
     }
     // An event's weight at a frame relative to the report, 0 with none.
-    // k: the candidate search's place, for calls in ascending rel (0 at the first).
+    // k: the candidate search's place, for calls in ascending rel (at the first, any at or before firstCand's).
     float evWeight(const Reader& rd, int32_t rel, int& k) const {
         if (rd.kick(rel)) return 1.0f;
         // a candidate's place relative to the report: the newest frame's (maxRel) less its age
@@ -975,14 +1000,24 @@ private:
                     if (win[i & 7] >= m) { m = win[i & 7]; mAt = i; }
             }
             if (r - NEAR >= from) sum += m;
+            if (m == 0.0f) {   // nothing within 2 NEAR back: on to the next event, the frames between add nothing
+                const int32_t kick = rd.nextKick(r + 1, -late);
+                while (k < candN_ && rd.maxRel - (int32_t)candAge(k) <= r) k++;
+                const int32_t cand = k < candN_ ? rd.maxRel - (int32_t)candAge(k) : INT32_MAX;
+                const int32_t next = kick < cand ? kick : cand;
+                if (next > -late) break;
+                memset(win, 0, sizeof(win));   // the ring's slot outside the window may still hold a weight
+                r = next - 1;
+            }
         }
         return (sum + 0.5f) / ((float)n + 1.0f);
     }
     // One prediction at t (Q16, relative to the report) judged: the largest weight within 50 ms of it against chance q.
     void trial(Check& c, const Reader& rd, int64_t t, float q) {
         float w = 0.0f;
-        int k = 0;
-        for (int32_t r = -floorQ(-(t - TOL_Q)); (int64_t)r * Q <= t + TOL_Q; r++) {
+        const int32_t first = -floorQ(-(t - TOL_Q));
+        int k = firstCand(rd.maxRel, first);
+        for (int32_t r = first; (int64_t)r * Q <= t + TOL_Q; r++) {
             const float x = evWeight(rd, r, k);
             if (x > w) w = x;
         }
