@@ -21,7 +21,7 @@
  * all output on it, whole replies and the rest of a stream line (the box's S3, 1 run in 7).
  *
  * How: a "no host" reading starts a suspicion, not a disconnect. While Suspect, SerialOut
- * keeps its output (writers append without waiting; the drain holds the ring), and a host
+ * keeps its output (writers append, waiting only for room; the drain holds the ring), and a host
  * that is still there clears the suspicion: its next "connected" reading, or bytes leaving
  * HWCDC's ring (moved: its ISR sends whatever HWCDC already holds). The port counts as Gone only
  * after the flag has read false, with nothing moving, for HoldMs of watching; then output

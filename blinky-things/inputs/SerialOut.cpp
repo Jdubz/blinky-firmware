@@ -80,22 +80,6 @@ size_t SerialOut::write(const uint8_t* data, size_t size) {
         stallReported_ = stallDropped_;
         if (n > 0) appendLocked(reinterpret_cast<const uint8_t*>(note), static_cast<size_t>(n));
     }
-    if (link == Link::Suspect) {
-        // The flag says "no host", but not for long: most likely a false reading (ESP32-S3,
-        // UsbLinkGate.h). Keep the bytes (the drain holds them until the flag is back), but never
-        // wait for room on this suspicion: a write that doesn't fit is dropped whole, and counted.
-        size_t done = 0;
-        if (RING_SIZE - used() >= size) {
-            appendLocked(data, size);
-            if (used() > highWater_) highWater_ = used();
-            done = size;
-        } else {
-            countDropped(data, size);
-        }
-        xSemaphoreGive(m);
-        xTaskNotifyGive(static_cast<TaskHandle_t>(drainTask_));
-        return done;
-    }
     size_t done = 0;
     uint32_t waitedFrom = 0;
     bool waited = false;
@@ -117,9 +101,11 @@ size_t SerialOut::write(const uint8_t* data, size_t size) {
                 countDropped(data + done, size - done);
                 break;
             }
-            // Suspect: most likely a false "no host" reading (ESP32-S3). Keep waiting for room,
-            // still bounded by STALL_MS: the drain holds the ring until the flag is back, or the
-            // gate confirms a disconnect and the drain discards it (counted).
+            // Suspect: most likely a false "no host" reading (ESP32-S3). Wait for room whether the
+            // reading came before this write or during it, still bounded by STALL_MS: the drain holds
+            // the ring until the flag is back, or the gate confirms a disconnect (its hold, 250 ms)
+            // and the drain discards it (counted). A write that started on one was dropped until
+            // 2026-12-30: a reply longer than the ring lost 1447 bytes from its middle.
             if (!waited) {
                 waited = true;
                 waitedFrom = millis();
