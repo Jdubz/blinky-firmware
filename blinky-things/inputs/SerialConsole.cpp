@@ -2206,9 +2206,9 @@ void SerialConsole::streamTick() {
         line.println(F("}"));
         StreamCost::line().add(
             (DefaultHal::time().costTicks() - t0) / DefaultHal::time().costTicksPerUs(), millis());
-        // streamRoom() reserved lineReserve for this line (STREAM_LINE_RESERVE): a longer one
-        // could stall mid-line again.
-        BLINKY_ASSERT_ONCE(line.lastLineLength() <= lineReserve,
+        // streamRoom() reserved STREAM_LINE_RESERVE for this line: a longer one could stall
+        // mid-line again.
+        BLINKY_ASSERT_ONCE(line.lastLineLength() <= STREAM_LINE_RESERVE,
                            "SerialConsole: a stream line is longer than its reserve (STREAM_LINE_RESERVE)");
     }
 
