@@ -11,7 +11,20 @@
 - **More songs won't close the gap:** AUC 0.888 with 100 songs, 0.897 with 800, 0.898 with all 1,176. The weighted sum stays at 0.884.
 - **In locked cycles it trades:** 0.81 of the drums predicted against 0.60, right 0.68 of the time against 0.72.
 - **Weakest styles:** drum and bass 0.860, dubstep 0.877. Best: trance 0.944.
-- **Open (owner):** whether the real model's predictions go through section 2's host simulation, which measures the effect on the pattern lock directly.
+
+**The real model on the 18 tracks' microphone recordings (owner's request, 2026-12-30): FAIL.** The rule was committed first (`tests/tracker/nudge_sim.cpp`, blinky-firmware#651). ESP32-S3 recordings, three starts each, three training runs, replayed on the host.
+
+| | Needed | Measured |
+|---|---|---|
+| Pattern lock, model less lock alone (0.480 to 0.508) | at least +0.030, interval above 0 | **+0.028** [-0.005, +0.061], 13 up, 5 down: fails |
+| The 9 tracks that lock best | above -0.010 | **-0.011** [-0.049, +0.023]: fails |
+| Model less the same rule on the lock's own estimate | interval above 0 | +0.073 [+0.044, +0.112]: passes |
+
+- **It predicts more, as reliably:** 0.77 of the drums against 0.66, right 0.885 of the time against 0.880. While locked it is right a little less often: 0.856 against 0.873.
+- **Most helped:** dubstep 0.29 to 0.48, breakbeat-drive +0.12, trap and garage +0.09. **Most hurt:** techno-minimal-emotion -0.11, dnb-liquid -0.10.
+- **The cap did nothing: a design fault.** At 2 logits a predicted place can always fall below the cut and an empty one can always rise above it, so the capped and uncapped results are identical. What was tested is the model's answer, not a nudge of the lock's.
+- **Seen on the 203 held-out songs:** the say improves F at every level of the lock's certainty. But where the lock is surest its own predictions are right 0.78 of the time, and the places the model adds only 0.56.
+- **Open (owner):** stop here, or correct that fault once: how far the model can move a place would shrink as the lock's evidence grows. It would be chosen on the training side's songs alone, then tested on the 18 one last time by the same rule. A second look at the same 18 is weaker evidence than a first.
 
 **Owner, 2026-12-29:**
 - The model is one more input to the coupled rhythm plan. It corrects and nudges the tuned logic, and never replaces it.
