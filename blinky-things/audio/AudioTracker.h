@@ -175,6 +175,7 @@ public:
     // until the next snapshot), so a test can recompute it with the old batch code.
     struct AcfTrace {
         const float* sources[3];
+        float means[3];          // what the snapshot subtracted from each
         int counts[3];
         uint32_t snapFrame;      // frame the snapshot was taken (old code decided here)
         uint32_t applyFrame;     // frame the decision was applied
@@ -695,10 +696,9 @@ private:
     // replaced (2026-12-25).
     static constexpr int ACF_PREFIX_POOL = 2 * (ACF_TABLE_MAX_LAG + 1);
     static constexpr int ACF_PREFIX_REGION = ACF_PREFIX_POOL / 3;
-    int64_t acfPrefix_[ACF_PREFIX_POOL] = {};
+    uint32_t acfPrefix_[ACF_PREFIX_POOL] = {};
     int acfPrefixStart_[3] = {0, 0, 0};
     int acfPrefixMaxLag_[3] = {-1, -1, -1};   // -1: none built for this window
-    double acfSumOverN2_[3] = {0.0, 0.0, 0.0};
     // acfCentered's values this decision, direct-mapped by (lag, source): pass 2 reads a lag again within a few reads
     // (rAt then rB, a refinement re-reading a peak), ~110 of ~450 reads a decision. Key src * 405 + lag, -1 empty.
     static constexpr int ACF_MEMO = 128;
@@ -775,6 +775,7 @@ private:
     uint32_t acfJobTicks_ = 0;       // this decision's ACF work so far (cost clock ticks; acfCost_)
 #ifdef BLINKY_HOST_HARNESS
     AcfTraceHook acfTraceHook_ = nullptr;
+    float acfSnapMean_[3] = {0.0f, 0.0f, 0.0f};
     void* acfTraceCtx_ = nullptr;
     SignalsTraceHook signalsTraceHook_ = nullptr;
     void* signalsTraceCtx_ = nullptr;
