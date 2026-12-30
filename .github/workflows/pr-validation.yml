@@ -962,6 +962,23 @@ jobs:
         done
         g++ $F -O2 tests/tracker/nudge_judge.cpp -o build/nudge_judge
 
+    # The hit nudge model's say on the lock's predictions, and its simulation on the recordings (tests/tracker/nudge_apply.h,
+    # nudge_sim.cpp; the recordings aren't here, so the simulation is only built): known answers, then each must-fail mutant (NA_MUTANT 1-5).
+    - name: Hit nudge say, tests and mutants (nudge_apply.h, nudge_sim.cpp)
+      run: |
+        F="-std=c++17 -Wall -Wextra -Werror -Wno-psabi -Icorpus/cpp -Itests/tracker"
+        g++ $F -O1 -g -fsanitize=undefined,address -no-pie -fno-sanitize-recover=all tests/tracker/test_nudge_apply.cpp \
+          -o build/test_nudge_apply
+        build/test_nudge_apply
+        for m in $(seq 1 5); do
+          g++ $F -O1 -DNA_MUTANT=$m tests/tracker/test_nudge_apply.cpp -o build/test_nudge_apply_m$m
+          if build/test_nudge_apply_m$m > build/na_mutant_$m.txt 2>&1; then
+            echo "mutant $m passed the tests: they don't catch it"; exit 1
+          fi
+        done
+        g++ $F -O2 -pthread -DBLINKY_HOST_HARNESS -DARDUINO_ARCH_NRF52 -DBLINKY_PLATFORM_NRF52840 \
+          -Iblinky-simulator/include -Iblinky-things tests/tracker/nudge_sim.cpp -o build/nudge_sim
+
     # The host studies' cycle placement and statistics (pl_cycles.h, study_stats.h) against known answers at -O0, -O2 and
     # under UBSan + ASan, every must-fail mutant (PLS_MUTANT 1-7, 12, 13: the lag's sign, bins at j P / (n + 1), BH
     # without the sort, the bootstrap unpaired, the 60 fps clock, back ignored, a one-sided p, the fold from the signal's
