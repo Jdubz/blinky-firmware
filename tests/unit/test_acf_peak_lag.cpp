@@ -430,8 +430,8 @@ int main() {
     for (int k = 0; k < 5; k++) std::printf(" %d(%.2f)", flOld.beatPeakLag[k], flOld.beatPeakStrength[k]);
     std::printf("\n");
     std::printf("derived bars: %d (x%d), the first-stays variant %d (x%d)\n", bar, der, barOld, derOld);
-    std::printf("beat lag: sharp %d (rounded vertex %d), smeared %d (%d), 21.4 %d (%d), on the grid %d\n", sharp,
-                sharpOld, wide, wideOld, odd, oddOld, onGrid);
+    std::printf("beat lag: sharp %d (rounded vertex %d), smeared %d (%d), on the grid %d\n", sharp,
+                sharpOld, wide, wideOld, onGrid);
     if (g_failed) { std::printf("%d FAILED\n", g_failed); return 1; }
     std::printf("all passed\n");
     return 0;
