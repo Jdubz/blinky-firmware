@@ -147,7 +147,7 @@ public:
     // each peak's support). Host tests read it directly.
     struct R {
         explicit R(const Tatum& t) : w(t) {
-            for (int i = 0; i < WINDOW; i++) S += w.sample(i);
+            S = sumRun(w.ring_, WINDOW);   // the whole window, in whatever order
             sOverN2 = static_cast<double>(S) / (static_cast<double>(WINDOW) * static_cast<double>(WINDOW));
             c0 = centered(0);
         }
@@ -162,12 +162,18 @@ public:
         }
         // C[L] in source units^2: SlidingAcf::centered's operations on from-scratch sums (exact in int64).
         float centered(int L) const {
-            int64_t P = 0, head = 0, tail = 0;
-            for (int i = L; i < WINDOW; i++) P += static_cast<int64_t>(w.sample(i)) * w.sample(i - L);
-            for (int i = 0; i < L; i++) {
-                head += w.sample(i);
-                tail += w.sample(WINDOW - 1 - i);
+            // P = sum of sample(i + L) * sample(i), and the window's first and last L samples: over contiguous runs of
+            // the ring (at most three), not a masked index per sample. Integers, so the order doesn't matter.
+            int64_t P = 0;
+            for (int i = 0; i < WINDOW - L;) {
+                const int a = (w.head_ + i + L) & (WINDOW - 1), b = (w.head_ + i) & (WINDOW - 1);
+                int run = WINDOW - L - i;
+                if (run > WINDOW - a) run = WINDOW - a;
+                if (run > WINDOW - b) run = WINDOW - b;
+                P += macRun(&w.ring_[a], &w.ring_[b], run);
+                i += run;
             }
+            const int64_t head = w.sumFrom(0, L), tail = w.sumFrom(WINDOW - L, L);
             const int64_t n = WINDOW;
             const int64_t ab = 2 * S - head - tail;
             const int64_t d = n * ab - (n - L) * S;
@@ -186,6 +192,31 @@ public:
     // A mask, not %: head_ + i >= 0, so the same slot, without signed division's fix-up in the lag loops.
     int32_t sample(int i) const { return ring_[(head_ + i) & (WINDOW - 1)]; }
     static_assert((WINDOW & (WINDOW - 1)) == 0, "the window is a power of two (sample's mask)");
+
+    // Sums of n contiguous int32 products / samples. Out of line and in fours: on the M4 a multiply-accumulate is one
+    // SMLAL and the loads pair up, about half the cycles a sample of the loop they replace.
+    __attribute__((noinline)) static int64_t macRun(const int32_t* a, const int32_t* b, int n) {
+        int64_t s = 0;
+        for (; n >= 4; n -= 4, a += 4, b += 4) {
+            s += static_cast<int64_t>(a[0]) * b[0];
+            s += static_cast<int64_t>(a[1]) * b[1];
+            s += static_cast<int64_t>(a[2]) * b[2];
+            s += static_cast<int64_t>(a[3]) * b[3];
+        }
+        for (; n > 0; n--) s += static_cast<int64_t>(*a++) * *b++;
+        return s;
+    }
+    static int64_t sumRun(const int32_t* a, int n) {
+        int64_t s = 0;
+        for (int i = 0; i < n; i++) s += a[i];
+        return s;
+    }
+    // The sum of samples i .. i + n - 1.
+    int64_t sumFrom(int i, int n) const {
+        const int a = (head_ + i) & (WINDOW - 1);
+        const int run = n < WINDOW - a ? n : WINDOW - a;
+        return sumRun(&ring_[a], run) + sumRun(ring_, n - run);
+    }
 
     static bool isPeak(R& r, int L) { return r.at(L) > r.at(L - 1) && r.at(L) >= r.at(L + 1); }
     // The two adjacent lags L and L + 1 together: their sum when both are positive, else the larger.
