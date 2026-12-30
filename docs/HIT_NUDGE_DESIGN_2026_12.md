@@ -1,6 +1,17 @@
 # A small model that nudges the pattern lock's predictions (ESP32-S3): the design (2026-12-29)
 
-**Status: approved by the owner, 2026-12-29. Nothing is trained yet.** The first training run only answers section 6 step 0: can a model predict well enough on songs it has not seen?
+**Status: approved by the owner, 2026-12-29. First training run, 2026-12-30: NO-GO, by 0.002.** Nothing goes on the chip. The run only answers section 6 step 0: can a model predict well enough on songs it has not seen?
+
+| On the held-out songs (197 that count, 101 artists) | Needed | Network (29,473 weights) | Lock alone |
+|---|---|---|---|
+| AUC | at least 0.900 | **0.898** [0.885, 0.910] | 0.840 |
+| Drums predicted, right as often | +0.05 | **+0.195** [0.176, 0.213]: 0.747 | 0.553 |
+| Predictions right | no more than 0.01 lower | -0.001: 0.647 | 0.648 |
+
+- **More songs won't close the gap:** AUC 0.888 with 100 songs, 0.897 with 800, 0.898 with all 1,176. The weighted sum stays at 0.884.
+- **In locked cycles it trades:** 0.81 of the drums predicted against 0.60, right 0.68 of the time against 0.72.
+- **Weakest styles:** drum and bass 0.860, dubstep 0.877. Best: trance 0.944.
+- **Open (owner):** whether the real model's predictions go through section 2's host simulation, which measures the effect on the pattern lock directly.
 
 **Owner, 2026-12-29:**
 - The model is one more input to the coupled rhythm plan. It corrects and nudges the tuned logic, and never replaces it.
