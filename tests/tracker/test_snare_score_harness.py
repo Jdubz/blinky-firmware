@@ -51,10 +51,9 @@ def runs(name, tmp_path_factory):
         p, truth = pcm_of(name, tmp)
         on = G.snare_harness(EXE, p, tmp / "on", ["--onset-pattern-bias=0.3"])
         b0 = G.snare_harness(EXE, p, tmp / "b0", ["--onset-pattern-bias=0"])
-        # L4 on K, the pattern lock rule that reads no snare event: under the default (K_gate) the pattern lock
-        # columns follow the score by design (plan §9, "K_gate on the chips"); everything else must not.
-        xon = G.harness(EXE, p, tmp / "xon", ["--onset-pattern-bias=0.3", "--pl-variant=K"])
-        xoff = G.harness(EXE, p, tmp / "xoff", ["--onset-pattern-bias=0.3", "--no-snare=1", "--pl-variant=K"])
+        # L4: the pattern lock weighs its candidates by the score, so its columns follow it; everything else must not
+        xon = G.harness(EXE, p, tmp / "xon", ["--onset-pattern-bias=0.3"])
+        xoff = G.harness(EXE, p, tmp / "xoff", ["--onset-pattern-bias=0.3", "--no-snare=1"])
         _cache[name] = (on, b0, xon, xoff, truth)
     return _cache[name]
 

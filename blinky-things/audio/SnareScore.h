@@ -145,7 +145,7 @@ public:
     float p() const { return p_; }                    // the last decided, scored candidate's p
     float logit() const { return logit_; }
     // The hit score's p of the last decided, scored candidate (the same features and z values under the hit weights,
-    // C::hitWRaw / hitWZ / HIT_BIAS: any labelled kick or snare; plan §9, 2026-12-14). The pattern lock's K_SOFT folds it.
+    // C::hitWRaw / hitWZ / HIT_BIAS: any labelled kick or snare; plan §9, 2026-12-14). The pattern lock folds it.
     float pHit() const { return pHit_; }
     bool lastEvent() const { return lastEvent_; }
     bool lastScored() const { return lastScored_; }  // the last decided candidate had z values (past the warm-up)

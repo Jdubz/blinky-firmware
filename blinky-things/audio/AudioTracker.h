@@ -3,7 +3,6 @@
 #include "RhythmSignals.h"
 #include "RsOwnTime.h"
 #include "CostWindow.h"
-#include "BarCycle.h"
 #include "S1Cycle.h"
 #include "TatumPeriod.h"
 #include "PhaseS5.h"
@@ -398,16 +397,6 @@ public:
     // Slot-cache resets on a tempo jump since begin() (BpmJump::resetsSlots; the host harness's slot_resets column).
     uint32_t getSlotResetCount() const { return slotResets_; }
     const RhythmSignals& getRhythmSignals() const { return rhythmSignals_; }
-    // The pattern lock's shadow record (plan Part C; PatternLockSignal::Shadow, reported only): its store, two slots (0
-    // the one each cycle report writes while `plshadow` is on, 1 the stream's copy, the loop task's alone). On the heap,
-    // allocated the first time the setting is on (allocPlShadow, from the loop task) and kept, so the default costs one
-    // pointer and none of R6 (rsBytes). nullptr until then.
-    PatternLockSignal::Shadow* plShadowStore() const { return __atomic_load_n(&plShadow_, __ATOMIC_ACQUIRE); }
-    // Allocates the store once; false when the heap refused it (the caller logs it).
-    bool allocPlShadow();
-    // The host harness's own store (two slots, as allocPlShadow's).
-    void setPlShadowStore(PatternLockSignal::Shadow* s) { __atomic_store_n(&plShadow_, s, __ATOMIC_RELEASE); }
-    static constexpr uint32_t plShadowBytes() { return static_cast<uint32_t>(2 * sizeof(PatternLockSignal::Shadow)); }
     const struct PatternSlot& getSlot(int i) const { return slots_[i]; }
     static constexpr int getSlotCount() { return SLOT_COUNT; }
     void resetSlots();
@@ -456,35 +445,13 @@ public:
     // (the hit score) and its memory (the pattern lock's state). false = not
     // computed (harness --no-rhythm-signals=1 proves the existing outputs don't depend on them, plan L4).
     bool rhythmSignalsEnabled = true;
-    // The pattern lock signal's predicted-hits rule (plan 4.27, PatternLockSignal::Variant; its lock gates voteMemory LOCKED): serial
-    // `plvariant`, runtime only, so the box can measure each rule on the chips. Applied at each cycle call.
-    uint8_t patternLockVariant = PatternLockSignal::DEFAULT_VARIANT;
-    // K_MEM's bias b (plan 5.3; PatternLockSignal::memBias): serial `plmembias`, runtime only, so the box can run K_MEM
-    // at each b on the chips. Applied at each cycle call; no other variant reads it.
-    uint8_t patternLockMemBias = PatternLockSignal::MEM_BIAS;
-    // Part C's Design 1 (BarCycle.h; plan 5.3-D1): the bar-cycle filter for K_soft's cycle, reported only. Serial
-    // `barcycle`, runtime only (off: K_soft folds at barMultiple of the tracker's period, today's), so the box can run it
-    // on the chips; the harness's --bar-cycle sets the same field. Read every frame.
-    bool barCycle = false;
     // The lock's gaps filled from repeated confident hits (plan 5.3m; PatternLockSignal::fillGaps): serial `plfill`,
     // runtime only, so the box can measure it against today's lock on the chips. Applied at each cycle call.
     bool patternLockFill = false;
-    // K_soft's beats share their evidence round the bar (plan 5.3n; PatternLockSignal::shareBeats): serial `plshare`,
-    // runtime only, so the box can measure it on the chips. Applied at each cycle call.
-    bool patternLockShare = false;
-    // Each input's own strongest repeat above the beat range as a tempo candidate (plan 5.3n; acfLongCandidates): serial
-    // `longcycle`, runtime only, so the box can measure it against today's candidates on the chips. Read at each
-    // decision's snapshot.
-    bool longCycle = false;
     // H2, the hi-hat grid as period evidence (plan 5.3h; TatumPeriod::Mode): serial `tatumperiod`, runtime only, so
     // part C can run it on the chips. 0 off (the default: today's decision), 1 the candidates' beat in the tatum's
     // family, 2 the whole period in it. Read at each decision's snapshot.
     uint8_t tatumPeriod = TatumPeriod::OFF;
-    // The pattern lock's shadow record (plan Part C): every expert's mask and the lock's target events at each cycle
-    // report, in the stream's "pls" (SerialConsole). Serial `plshadow`, runtime only, off by default: on, each cycle
-    // report computes K_SNARE's, K_SOFT's and K_MEM's predictions and the memories alone (a few folds), and the stream
-    // line after it carries up to PatternLockSignal::SHADOW_CHARS more characters. Nothing else changes.
-    bool patternLockShadow = false;
     // Plan 4a: beat-synced effects gate on the trust Q (control.beatGate = Q rescaled) instead of rhythmStrength.
     // Off by default (the owner turns it on after the before/after); runtime setting beatgatetrust.
     bool beatGateTrust = false;
@@ -753,7 +720,7 @@ private:
         float acfStrength;
         int period;
         int source;
-        int multiplier;   // 1=beat, 2/3/4=bar-level (6 and 8 too for a long repeat, longCycle)
+        int multiplier;   // 1=beat, 2/3/4=bar-level (6 and 8 too for a long repeat)
         bool derived;     // syncopation-derived (#166): score scaled by syncopatedCandidateScale
     };
     static constexpr int ACF_TOP_N = 5;
@@ -761,7 +728,7 @@ private:
     static constexpr int ACF_SYNC_FRACS = 2;
     static constexpr int ACF_SYNC_MULTS = 2;
     static constexpr int ACF_SOURCES = 3;
-    // each beat peak's multiples and derived bars, and one long repeat per source (longCycle)
+    // each beat peak's multiples and derived bars, and one long repeat per source (acfLongCandidates)
     static constexpr int ACF_MAX_CANDIDATES = ACF_TOP_N * (ACF_NUM_MULTIPLIERS + ACF_SYNC_FRACS * ACF_SYNC_MULTS) + ACF_SOURCES;
     static constexpr int ACF_MAX_PASS2_GROUPS = 3;
     AcfCandidate acfCands_[ACF_MAX_CANDIDATES] = {};
@@ -779,16 +746,9 @@ private:
     // 4c (plan 5.3c; S1Cycle.h): the bests kept in S1's lock's family beside the running best above, which stays the
     // unfiltered decision S1 reads; the host switch S1Cycle::mode() is OFF on the chips (nothing kept, as before)
     S1Cycle s1c_;
-    // Design 1 (BarCycle.h): each candidate's pass-2 score this decision (-1: not scored) and fractional period, for
-    // the hypotheses' families at acfDecide
-    float acfCandScore_[ACF_MAX_CANDIDATES] = {0};
-    float acfCandPeriodF_[ACF_MAX_CANDIDATES] = {0};
     // H2 (plan 5.3h; TatumPeriod.h): the best kept among the candidates the tatum supports, beside the running best;
     // tatumPeriod 0 (the default) keeps nothing, as before
     TatumPeriod tp_;
-    // Design 1 (BarCycle.h): the tatum at this decision's snapshot, for H2's soft factor (none while barcycle is off)
-    Tatum::Measured barTau_ = {false, 0.0f};
-    bool barTauMeasured_ = false;   // measured at this snapshot (RhythmSignals' report reuses it, as H2's)
     // Snapshot
     int acfSnapCount_[3] = {0, 0, 0};
     float acfSnapLevelEnv_ = 0.0f;
@@ -849,7 +809,6 @@ private:
     // === Frame clock ===
     uint32_t frameClock_ = 0;         // Spectral frames processed since boot
     RhythmSignals rhythmSignals_;     // coupled-rhythm signals, reported only
-    PatternLockSignal::Shadow* plShadow_ = nullptr;   // the shadow record's store (plShadowStore), on the heap
     uint32_t signalFrame_ = 0;        // their clock: frames of audio (processed + lost to overruns), as the phase
     int srcBestLag_[3] = {0, 0, 0};   // each rhythm source's best beat lag at the last snapshot (S2's votes, plan 4.6)
     float srcBestStr_[3] = {0.0f, 0.0f, 0.0f};
@@ -940,12 +899,10 @@ private:
     void acfSnapshot(int periodFrames);          // frame 0: linearize, pass 1, candidates
     void sourceVote(int src, int count, int step, float zeroLag);   // S2's per-source vote (srcBestLag_)
     void sourceVoteAt(int src, int lag, float r);
-    int acfLongCandidates(int n, const float* zeroLags);   // longCycle: each source's strongest repeat; the new count
+    int acfLongCandidates(int n, const float* zeroLags);   // each source's strongest repeat; the new count
     void acfScoreCandidates(int upTo);           // pass 2 for candidates [acfNextCand_, upTo)
     float acfRefinePeriod(int src, int period);  // a candidate's fractional period
     void acfDecide();                            // refinement, accent fold, apply period + phase
-    void barCycleDecision(float cycleF);         // Design 1: the decision's families, their bars, to RhythmSignals
-    void acfMetre(float beat, float& d, float& var);   // Design 1: Davies & Plumbley's duple/triple sums at a beat
     void runAcfJob(bool finishAll);              // the steps due at this frame offset
     bool acfPlpDue() const;                      // PLP runs in this frame's job step
     float pickOnset(const OnsetEvidence& ev, const OnsetDetectorParams& params);  // One frame; returns onset strength (0 = none)

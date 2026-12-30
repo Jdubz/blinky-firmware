@@ -279,14 +279,11 @@ public:
     // and the next command's "OK" went with it (the ESP32-S3's 'stream fast'
     // timed out on blinky-firmware#313). STREAM_LINE_RESERVE bounds a line.
     static const size_t STREAM_LINE_RESERVE = 2 * LineBuffer::CAPACITY;
-    // The pattern lock's shadow record (plan Part C) on a stream line while `plshadow` is on: ,"pls": and the record.
-    static const size_t PLS_RESERVE = 7 + PatternLockSignal::SHADOW_CHARS;
-    static bool streamRoom(size_t reserve = STREAM_LINE_RESERVE) {
+    static bool streamRoom() {
 #if BLINKY_SERIAL_OUT
-        static_assert(STREAM_LINE_RESERVE + PLS_RESERVE <= SerialOut::RING_SIZE / 2, "a reserve the ring can always free");
-        return SerialOut::instance().roomForLine(reserve);
+        static_assert(STREAM_LINE_RESERVE <= SerialOut::RING_SIZE / 2, "a reserve the ring can always free");
+        return SerialOut::instance().roomForLine(STREAM_LINE_RESERVE);
 #else
-        (void)reserve;
         return true;
 #endif
     }
@@ -391,7 +388,6 @@ private:
     // again).
     uint32_t plRecordCycle_ = 0, plRecordFrame_ = 0;
     bool plRecordSent_ = false;
-    bool plShadowAllocFailed_ = false;   // the shadow record's store was refused (logged once)
     uint32_t batteryLastMs_ = 0;
     static const uint16_t STREAM_PERIOD_MS = 50;        // Normal: ~20Hz for audio
     static const uint8_t MIC_RAW_DECIMALS = 5;          // raw/peak/valley mic levels: 1e-5 resolution (this mic sits below 0.005)
