@@ -1,4 +1,4 @@
-// nudge_chip.h against known answers; its must-fail mutants (NC_MUTANT 1-6) must fail here.
+// nudge_chip.h against known answers; its must-fail mutants (NC_MUTANT 1-9) must fail here.
 #include <cstdio>
 
 #include "blinky_scoring/pattern_lock.h"   // SplitMix64
@@ -44,6 +44,22 @@ int main() {
         for (int j = 0; j < 6; j++) seen[j] += (s >> j) & 1u;
     }
     for (int j : {1, 3, 4}) CHECK(seen[j] > 160 && seen[j] < 240, "each place as often");
+    // The cycle above from frame 1026 on: bins 0, 8, 24 and 31 at 1024 + bin. Place 1 is dropped at 1027 and place 2 added at
+    // 1028, 2.5 frames early (bin 14, 13.5 rounded up). Without the reports, the lock's own.
+    std::vector<nchip::Line> at;
+    for (long long f = 1026; f < 1060; f++) at.push_back({f, 0, false});
+    CHECK((nchip::came(nchip::announced({rec}, all, at)) == std::vector<double>{1038, 1048, 1055, 1056}), "announced with the say");
+    CHECK((nchip::came(nchip::announced({rec}, {}, at)) == std::vector<double>{1032, 1048, 1055, 1056}), "the lock's own");
+    // A correction that comes after its hit: the say drops place 0, already past, so only its repeat a period later goes.
+    nchip::Report late = r;
+    late.own = 11, late.say = 2;
+    CHECK((nchip::came(nchip::announced({rec}, {{7, late}}, at)) == std::vector<double>{1032, 1048}), "place 0 gone from the next cycle");
+    // The third place of a slow answer: a line at 1027 doesn't know it yet.
+    const auto early = nchip::announced({rec}, all, {{1026, 0, false}, {1027, 0, false}, {1028, 0, false}});
+    CHECK(early[0].at == 1032 && early[1].at == 1048 && early[2].at == 1038, "each place from its own frame");
+    // Lines: 10 withdrawn for 12, which comes; said again at its own frame; then none.
+    CHECK((nchip::came({{5, 10, true}, {6, 12, true}, {12, 12, true}, {13, 0, false}, {14, 0, false}}) == std::vector<double>{12}), "withdrawn, and once");
+    CHECK(nchip::alike({1, 2, 3}, {1.1, 3, 9}) == 2.0 / 3 && nchip::alike({}, {}) == 1 && nchip::alike({1}, {}) == 0, "alike");
     if (failures) return std::printf("%d failed\n", failures), 1;
     std::printf("nudge_chip: all checks passed\n");
     return 0;

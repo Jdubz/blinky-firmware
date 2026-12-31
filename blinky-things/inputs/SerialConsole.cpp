@@ -2122,14 +2122,21 @@ void SerialConsole::streamTick() {
                     line.print(']');
                     // The pattern lock signal for the LEDs (plan 4.27; reported only): the lock ("plk", 0/1), the hits
                     // among its last outcomes and their count ("plc": [hits, n], n <= 16), the frames to the next
-                    // predicted hit ("pln", null when nothing is predicted) and the predicted bins of the cycle in
-                    // force ("plm"). Then the frame those refer to ("sf": pln counts from its end) and, on the first
+                    // predicted hit ("pln", null when nothing is predicted; on the ESP32-S3 with the hit nudge's
+                    // corrections) and the bins the lock itself predicts in the cycle in force ("plm"). Then the frame those refer to ("sf": pln counts from its end) and, on the first
                     // line after each cycle report, the cycle record ("plr", PatternLockSignal::formatRecord: the
                     // cycle's start and period, the signal's and the chip's fold's whole masks and locks), from which
                     // a scorer places both predictors on the chip's frame clock.
                     const PatternLockSignal& pl = rs.patternLock();
                     const uint32_t sf = audioCtrl_->getSignalFrame();   // once: pln and sf name the same frame
                     const PatternLockSignal::Live lv = pl.live(sf);   // one report's, whole
+#ifdef BLINKY_PLATFORM_ESP32S3
+                    float next = 0.0f;   // the next hit as the hit nudge corrects it (HitNudge.h)
+                    const bool haveNext = audioCtrl_->getHitNudge().nextHit(sf, next);
+#else
+                    const float next = lv.next;
+                    const bool haveNext = lv.haveNext;
+#endif
                     line.print(F(",\"plk\":"));
                     line.print(lv.locked ? 1 : 0);
                     line.print(F(",\"plc\":["));
@@ -2137,8 +2144,8 @@ void SerialConsole::streamTick() {
                     line.print(',');
                     line.print(lv.history);
                     line.print(F("],\"pln\":"));
-                    if (!lv.haveNext) line.print(F("null"));
-                    else line.printFloat(lv.next, 1);
+                    if (!haveNext) line.print(F("null"));
+                    else line.printFloat(next, 1);
                     line.print(F(",\"plm\":"));
                     line.print(lv.predicted);
                     line.print(F(",\"sf\":"));
@@ -2158,7 +2165,7 @@ void SerialConsole::streamTick() {
                         plRecordSent_ = true;
                     }
 #ifdef BLINKY_PLATFORM_ESP32S3
-                    // The hit nudge's report ("nud", HitNudge.h; reported only), once a cycle, when its places are done.
+                    // The hit nudge's report ("nud", HitNudge.h), once a cycle, when its places are done.
                     AudioTracker::HitNudge::Report nud;
                     if (audioCtrl_->getHitNudge().report(nud) &&
                         (!nudgeSent_ || nud.cycle != nudgeCycle_ || nud.frame != nudgeFrame_)) {

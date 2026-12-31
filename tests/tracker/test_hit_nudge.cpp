@@ -1,5 +1,5 @@
 // blinky-things/audio/HitNudge.h against known answers, with a small network whose output is known. Each must-fail mutant
-// (HN_MUTANT 1, 4, 5, 7, 20-24) has to fail here. nudge_parity.cpp holds the real network to the trainer's.
+// (HN_MUTANT 1, 4, 5, 7, 20-28) has to fail here. nudge_parity.cpp holds the real network to the trainer's.
 // Build and run: .github/workflows/pr-validation.yml, "Hit nudge on the chip".
 #include <cmath>
 #include <cstdio>
@@ -50,7 +50,11 @@ struct Nudge : HitNudgeT<Tiny> {
     template <class P>
     void begin(const Cycle& c, int len, P predicted) {
         load(room);
-        HitNudgeT<Tiny>::begin(c, len, predicted);
+        PatternLockSignal::Record r = {};
+        r.cycle = c.cycle, r.frame = c.frame, r.len = static_cast<int16_t>(len);
+        r.backQ = static_cast<int32_t>(std::lround((c.frame - c.start) * 65536)), r.pQ = static_cast<int32_t>(std::lround(c.period * 65536));
+        for (int b = 0; b < len; b++) if (predicted(b)) r.mask[b >> 3] = static_cast<uint8_t>(r.mask[b >> 3] | (1u << (b & 7)));
+        HitNudgeT<Tiny>::begin(c, r);
     }
 };
 
@@ -102,13 +106,20 @@ int main() {
     n.begin(c, 32, [](int b) { return b == 0 || b == 24 || b == 31; });
     n.onCandidate(920, 0.8f, 0.5f, 0.0f);
     std::vector<std::vector<float>> x;
+    // The next hit announced, frames from 1026: the lock's own bin 24 until place 1 is added, a frame late (bin 9).
+    std::vector<float> next;
+    const auto announced = [](const Nudge& of, uint32_t at) { float f = -1; return of.nextHit(at, f) ? f : -1.0f; };
+    next.push_back(announced(n, 1026));
     while (n.active()) {
         n.step();
+        next.push_back(announced(n, 1026));
         x.emplace_back(HitNudgeTest::x(n), HitNudgeTest::x(n) + INPUTS);
         n.took(static_cast<uint32_t>(100 + x.size()));
     }
     CHECK(x.size() == 4, "4 places, one a step (%zu)", x.size());
     if (x.size() != 4) return 1;
+    CHECK((next == std::vector<float>{22, 22, 7, 7, 7}), "announced: %g %g %g", next[0], next[1], next[2]);
+    CHECK(announced(n, 1034) == 6 && announced(n, 1041) == 7 && announced(n, 1056) == 0 && announced(n, 1057) == 8, "place 2 added, the lock's kept, and all of it a period later");
     const float head[9] = {1, 0, 0, 2.5f, 11, 16, 8, 32, 4};
     for (int i = 0; i < 9; i++) CHECK(x[2][i] == head[i], "cycle input %d is %g", i, x[2][i]);
     CHECK(x[0][9] == 0 && x[0][11] == 1 && x[0][12] == 0.25f && x[0][13] == 0 && x[0][14] == 0, "signals, known and not");
@@ -140,7 +151,19 @@ int main() {
     heard(low);
     play(low, c, 32, {});
     CHECK(low.report(r) && near(r.chance[0] / 65535.0, sig(-1.5), 2e-5), "a negative input (%g, %g)", r.chance[0] / 65535.0, sig(-1.5));
+    // Places 2 (two bins) and 3 dropped, place 1 (z = -0.1: 0.3) added.
+    Nudge drop;
+    heard(drop);
+    play(drop, c, 32, {16, 17, 24});
+    CHECK(drop.report(r) && r.own == 12 && r.say == 2 && announced(drop, 1026) == 7 && announced(drop, 1034) == 31, "dropped: say %u, next %g", static_cast<unsigned>(r.say), announced(drop, 1034));
+    drop.begin(cycle(8, 1058, 1056, 32), 32, [](int) { return false; });
+    CHECK(announced(drop, 1058) == -1, "a new cycle starts with the lock's own: none");
     Tiny::M[nearIn(0, 1) + 1] = 0;
+    // A cycle without a pattern (one bin, unset) can be added to.
+    Nudge fresh;
+    heard(fresh);
+    play(fresh, c, 1, {});
+    CHECK(announced(fresh, 1026) == 7, "added to a cycle without a pattern: %g", announced(fresh, 1026));
     // The surer lock: half 1 and evidence 2.5 give the network 0.286: place 1 is -1 + 0.286 x 2.4 = -0.31, not added.
     Tiny::rule.half = 1;
     Nudge sure;
@@ -186,7 +209,9 @@ int main() {
     CHECK(!full.active() && BlinkyAssert::failCount == before + 1, "refused");
     // Without its weights a cycle ends unreported, loudly.
     HitNudgeT<Tiny> bare;
-    bare.begin(cycle(1, 1024, 1024, 32), 1, [](int) { return false; });
+    PatternLockSignal::Record none = {};
+    none.cycle = 1, none.frame = 1024, none.pQ = 32 << 16, none.len = 1;
+    bare.begin(cycle(1, 1024, 1024, 32), none);
     bare.step(), bare.took(1);
     CHECK(!bare.active() && !bare.report(r) && BlinkyAssert::failCount == before + 2, "no weights");
     if (failures) return std::printf("%d failed\n", failures), 1;
