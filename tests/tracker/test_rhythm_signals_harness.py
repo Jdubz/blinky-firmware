@@ -39,10 +39,10 @@ def test_firmware_high_band_events_find_the_snares(name, tmp_path):
     trace = G.parse_trace(f["sig"])
     frames, prev = [], 0
     for kind, ins, out in trace:
-        if kind == "F" and out[11] > prev:
+        if kind == "F" and out[G.O_HIGHS] > prev:
             frames.append(ins[0])
         if kind == "F":
-            prev = out[11]
+            prev = out[G.O_HIGHS]
     snares = np.asarray([s for s in truth.snares if s >= 0.1])
     assert len(frames) > 0, "the high-band picker never fired"
     sc = G.event_score(np.asarray(frames) / G.FPS, snares)
