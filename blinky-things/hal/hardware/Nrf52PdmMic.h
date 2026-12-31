@@ -6,17 +6,15 @@
 #include "../interfaces/IPdmMic.h"
 #include <Arduino.h>  // FreeRTOS (TaskHandle_t): the listener task's wait
 
-// NOTE: PDM.h is NOT included here to avoid pinDefinitions.h redefinition
-// bug in Seeeduino mbed platform. Implementation is in Nrf52PdmMic.cpp.
-
 /**
- * Nrf52PdmMic - IPdmMic implementation for nRF52840 using PDM library
+ * Nrf52PdmMic - IPdmMic implementation for the nRF52840's PDM peripheral (Nrf52PdmMic.cpp, PdmBlocks.h)
  *
  * nRF52840 PDM hardware provides true pre-decimation gain via GAINL/GAINR
  * registers (range 0–80 in 0.5 dB steps), which improves SNR.
  */
 class Nrf52PdmMic : public IPdmMic {
 public:
+    // available() and read() serve the block of the interrupt whose callback is running, and nothing outside it.
     bool begin(int channels, long sampleRate) override;
     void end() override;
     void setGain(int gain) override;
@@ -31,13 +29,13 @@ public:
     float getGainStepDb()   const override { return 0.5f; }
 
     // The listener task's wait (core/audio/AudioListener, a task below the loop on this chip):
-    // the PDM library delivers 256-sample blocks (16 ms at 16 kHz), one analysis frame, from its
+    // 256-sample blocks (16 ms at 16 kHz), one analysis frame, are delivered from the PDM
     // interrupt; the callback onReceive() was given runs first, then the waiting task is woken.
     bool supportsWaitForData() const override { return true; }
     bool waitForData(uint32_t timeoutMs) override;
 
 private:
-    static void onPdmBlock();              // the PDM interrupt's callback (the library's)
+    static void onPdmBlock();              // called in the PDM interrupt, once a block
     static ReceiveCallback userCallback_;  // the one onReceive() was given (AdaptiveMic's)
     static volatile TaskHandle_t waiter_;  // the task blocked in waitForData() (the listener)
 };

@@ -18,8 +18,7 @@
 
 // v74: AudioTracker replaces AudioController (ACF+Comb+PLL, ~10 params, 60fps).
 
-// NOTE: Adafruit_NeoPixel must be first. PDM.h is included separately in
-// Nrf52PdmMic.cpp to avoid pinDefinitions.h redefinition (Seeeduino mbed platform bug)
+// NOTE: Adafruit_NeoPixel must be first.
 #include <Adafruit_NeoPixel.h>
 #include "types/BlinkyAssert.h"
 #include "hal/Platform.h"
