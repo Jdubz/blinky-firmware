@@ -617,7 +617,8 @@ private:
     int nnCount_ = 0;
 
     float plpPattern_[MAX_PATTERN_LEN] = {0};   // Epoch-folded pattern (one period), ACCENT-ALIGNED: bin 0 = accent
-    int plpPatternLen_ = 33;                     // Current pattern length (BPM-dependent)
+    uint8_t patternCycles_ = 1;                 // the cycles of the bar it covers
+    int plpPatternLen_ = 0;                     // Current pattern length (BPM-dependent)
     float plpPhase_ = 0.0f;                     // 0→1 phase since the accent. Advanced 1/plpPeriodF_ per frame,
                                                 // pulled toward the measured accent position at each analysis.
     float plpPeriodF_ = 33.0f;                  // Fractional period (frames) refined from full-resolution ACF
@@ -923,10 +924,9 @@ private:
     float acfRefinePeriod(int src, int period);  // a candidate's fractional period
     void acfDecide();                            // refinement, accent fold, apply period + phase
     void runAcfJob(bool finishAll);              // the steps due at this frame offset
-    bool acfPlpDue() const;                      // PLP runs in this frame's job step
     float pickOnset(const OnsetEvidence& ev, const OnsetDetectorParams& params);  // One frame; returns onset strength (0 = none)
     OnsetDetectorParams detectorParams() const;
-    void updatePlpAnalysis();       // Epoch-fold + bass ACF + cross-correlate (ACF cadence)
+    void takePattern();             // the pattern lock's pattern of the cycle that begins
     void advancePlpPhase(float frames);  // Advance phase by `frames` + read pattern value
     float patternValueAt(float phase) const;  // accent-aligned PLP pattern, interpolated
     void correctPlpPhase(float targetPhase, float gain);

@@ -288,7 +288,6 @@ const AudioControl& AudioTracker::update(float dt) {
     if ((beatCount_ & 3) == 0 && beatCount_ != lastSlotCheckBeat_) {
         lastSlotCheckBeat_ = beatCount_;
         if (plpConfidence_ > 0.1f) {
-            checkPatternSlots();
 #ifdef BLINKY_HOST_HARNESS
             if (phaseTraceHook_) phaseTraceHook_(phaseTraceCtx_, 'S', signalFrame_, nullptr, 0, plpPattern_, plpPatternLen_);
 #endif
@@ -472,13 +471,13 @@ void AudioTracker::processFrame(bool mayRunExpensive, float elapsedFrames) {
     // Incremental ACF: the tables take this frame's samples, except while a
     // decision still has to read them at its snapshot (until acfDecide). Then
     // they catch up.
-    if (!acfJobActive_ || acfJobDecided_) {
+    if (!acfJobActive_) {
         const int pending = acfTable_[0].pending();
         if (pending > 0) {
             const uint32_t tu = costNow();
             // Up to 3 per frame, 1 in the frame that runs PLP (the heaviest
             // step), all before a snapshot.
-            const int n = startDecision ? -1 : (acfPlpDue() ? 1 : 3);
+            const int n = startDecision ? -1 : 3;
             for (int src = 0; src < 3; src++) acfTable_[src].applyPending(n);
             acfTablesChanged();
             acfStageCost_[ACF_STAGE_UPDATE].add(costUs(costNow() - tu), time_.millis());
@@ -610,13 +609,6 @@ static float linearizeRing(const float* ring, int size, int writeIdx, int count,
     return sum;
 }
 
-bool AudioTracker::acfPlpDue() const {
-    if (!acfJobActive_ || !acfJobDecided_) return false;
-    const int plpSlot = acfJobGroups_ + 2;
-    const int last = acfJobPeriodFrames_ - 1;
-    return (plpSlot < last ? plpSlot : last) <= acfJobOffset_;
-}
-
 void AudioTracker::runAcfJob(bool finishAll) {
     // Steps by frame offset k from the snapshot frame (P = acfPeriodFrames at
     // the snapshot, G = pass-2 groups = clamp(P - 3, 1, 3)):
@@ -650,19 +642,11 @@ void AudioTracker::runAcfJob(bool finishAll) {
             const uint32_t nowMs = time_.millis();
             acfStageCost_[ACF_STAGE_PASS2].add(costUs(acfJobPass2Ticks_), nowMs);
             acfDecide();
-            acfJobDecided_ = true;
+            acfJobActive_ = false;
             const uint32_t acfUs = costUs(acfJobTicks_);
             acfCost_.add(acfUs, time_.millis());
             lastAcfDurationMs_ = acfUs / 1000;  // Profile: ACF only ([FPS] log)
         }
-    }
-    if (acfJobDecided_ && slot(acfJobGroups_ + 2) <= k) {
-        const uint32_t t0 = costNow();
-        updatePlpAnalysis();
-        const uint32_t dt = costUs(costNow() - t0);
-        lastPlpMs_ = dt / 1000;                 // Profile: PLP analysis only
-        plpCost_.add(dt, time_.millis());
-        acfJobActive_ = false;
     }
     acfJobOffset_++;
 }
@@ -710,12 +694,11 @@ void AudioTracker::acfSnapshot(int periodFrames) {
     acfSnapCount_[0] = ossCount_;
     acfSnapCount_[1] = bassCount_;
     acfSnapCount_[2] = nnCount_;
-    acfSnapLevelEnv_ = levelEnv_;  // PLP's confidence gate reads the level at the snapshot
 
     // Linearize all source circular buffers into class members. The raw
     // OSS copy (epochFoldLinear_) is the PLP epoch-fold source.
     float sums[3];
-    sums[0] = linearizeRing(ossBuffer_, OSS_BUFFER_SIZE, ossWriteIdx_, ossCount_, ossLinear_, epochFoldLinear_);
+    sums[0] = linearizeRing(ossBuffer_, OSS_BUFFER_SIZE, ossWriteIdx_, ossCount_, ossLinear_, nullptr);
     sums[1] = linearizeRing(bassBuffer_, BASS_BUFFER_SIZE, bassWriteIdx_, bassCount_, bassLinear_, nullptr);
     sums[2] = linearizeRing(nnOnsetBuffer_, NN_BUFFER_SIZE, nnWriteIdx_, nnCount_, nnLinear_, nullptr);
 
@@ -1639,14 +1622,6 @@ void AudioTracker::signalsCycle(float period, uint32_t laterAccents) {
     if (!rhythmSignalsEnabled) return;
     const uint32_t xRs = time_.costExceptions();
     const uint32_t tRs = time_.costTicks();
-    // Fold peakiness of the pattern the coming cycle is predicted with (at the cycle start: plan 4a found it a
-    // better trust input there than at each analysis).
-    if (plpPatternLen_ > 0) {
-        rhythmSignals_.onPattern(plpPattern_, plpPatternLen_);
-#ifdef BLINKY_HOST_HARNESS
-        if (signalsTraceHook_) signalsTraceHook_(signalsTraceCtx_, 'P', plpPattern_, plpPatternLen_, rhythmSignals_);
-#endif
-    }
     // The pattern lock's fold borrows updatePlpAnalysis' buffers: never in use across calls (all on this task).
     // cppcheck-suppress knownConditionTrueFalse  // equal today; the assert guards a later change
     static_assert(PatternLockSignal::MAX_BINS <= MAX_PATTERN_LEN, "the pattern lock's fold fits the scratch buffers");
@@ -1656,7 +1631,16 @@ void AudioTracker::signalsCycle(float period, uint32_t laterAccents) {
     rhythmSignals_.setPatternLockFill(patternLockFill);
     const uint32_t pl0 = RsProfile::acc()[RsProfile::PATTERN_LOCK];
     rhythmSignals_.onCycle(signalFrame_, back, period, scratchRaw_, scratchVar_,
-                           plpPatternLen_ > 0 ? plpPattern_ : nullptr, plpPatternLen_);
+                           nullptr, 0);
+    takePattern();
+    // Fold peakiness of the pattern the coming cycle is predicted with (at the cycle start: plan 4a found it a
+    // better trust input there than at each analysis).
+    if (plpPatternLen_ > 0) {
+        rhythmSignals_.onPattern(plpPattern_, plpPatternLen_);
+#ifdef BLINKY_HOST_HARNESS
+        if (signalsTraceHook_) signalsTraceHook_(signalsTraceCtx_, 'P', plpPattern_, plpPatternLen_, rhythmSignals_);
+#endif
+    }
 #ifdef BLINKY_PLATFORM_ESP32S3
     nudgeCycle();
 #endif
@@ -1755,223 +1739,18 @@ float AudioTracker::acfEpochWeight(int k) {
     return w;
 }
 
-void AudioTracker::updatePlpAnalysis() {
-    // --- 1. Use raw period from ACF (not BPM-smoothed) ---
-    int patLen = plpBestPeriod_;
-    if (patLen < 2) patLen = 2;
-    if (patLen > MAX_PATTERN_LEN) patLen = MAX_PATTERN_LEN;
-    // plpPatternLen_ is committed only once plpPattern_ holds a pattern of
-    // that length (below) — an early return here used to leave the new
-    // length paired with the old pattern's contents.
-    // Reads the analysis snapshot (acfSnapshot): the same window the period
-    // came from, whichever frame of the cycle this runs in.
-    const int ossCount = acfSnapCount_[0];
-    const int nnCount = acfSnapCount_[2];
-    if (ossCount < patLen * 2) return;
-
-    // --- 2. Epoch fold for pattern extraction ---
-    // Epoch-fold the bass-flux OSS (epochFoldLinear_, a copy of rhythm source 0: bass flux
-    // ^ odfContrast) at the ACF period, fractional since plan 4g. (Mid/high flux bands
-    // were tried as the fold source and regressed on 8-10/18 tracks.) Ungated by onsets,
-    // NN-independent (Grosche 2011).
-    //
-    // Improvements over basic mean fold:
-    //   1. NN-confidence-weighted epochs (high NN activation = more trustworthy)
-    //   2. Per-bin reliability from coefficient of variation (consistent events
-    //      like kick-on-1 preserved, random events smoothed toward mean)
-    //   3. Winsorized mean: drop most extreme epoch per bin before averaging
-    //   4. Cross-correlation with NN fold for pattern validation
-    {
-        int count = ossCount;  // epochFoldLinear_: raw OSS, linearized at the snapshot
-
-        // Count epochs for Winsorized mean
-        // Epoch k starts k periods before the newest one: at the fractional period (4g) when the period
-        // is the decision's (patLen not clamped), else at the integer patLen.
-        const float step = (plpFoldFractional && patLen == plpBestPeriod_ && plpPeriodF_ > 1.0f)
-                               ? plpPeriodF_ : static_cast<float>(patLen);
-        int numEpochs = 0;
-        for (float start = static_cast<float>(count - patLen); start >= 0.0f; start -= step) numEpochs++;
-        if (numEpochs < 2) return;
-
-        // Epoch fold with NN-confidence weighting + collect per-epoch values for Winsorizing
-        float* perBinVariance = scratchVar_;
-        memset(perBinVariance, 0, patLen * sizeof(float));
-        const float decayFactor = expf(-plpDecayRate);
-
-        // Stack buffer for Winsorized mean: store per-epoch values per bin
-        // Process one bin at a time to limit stack usage (6 floats + 6 floats weights)
-        static constexpr int MAX_EPOCHS = 12;
-        float epochVals[MAX_EPOCHS];
-        float epochWeights[MAX_EPOCHS];
-        FoldLinear::Epoch epochs[MAX_EPOCHS];   // the fold source, one reader per epoch
-        int actualEpochs = (numEpochs < MAX_EPOCHS) ? numEpochs : MAX_EPOCHS;
-
-        // First pass: compute weights (recency × level "confidence"). Source 2
-        // holds mic level since #155; mean-subtracted above, so this term is
-        // ~0 and the weight is ~0.5 x recency in both modes.
-        {
-            float w = 1.0f;
-            int ep = 0;
-            for (float start = static_cast<float>(count - patLen); start >= 0.0f && ep < actualEpochs; start -= step) {
-                // Mean source-2 (mic level) value for this epoch
-                float nnMean = 0.0f;
-                if (nnCount >= count) {
-                    FoldLinear::Epoch level(nnLinear_, start);
-                    for (int j = 0; j < patLen; j++) nnMean += level.at(j);
-                    nnMean /= patLen;
-                }
-                epochWeights[ep] = w * (0.5f + clampf(nnMean, 0.0f, 0.5f));
-                epochs[ep] = FoldLinear::Epoch(epochFoldLinear_, start);
-                w *= decayFactor;
-                ep++;
-            }
-        }
-
-        // Second pass: Winsorized weighted fold per bin
-        float* patternRaw = scratchRaw_;  // every bin < patLen written below before read
-        float foldMean = 0.0f;
-
-        for (int j = 0; j < patLen; j++) {
-            // Collect this bin's value across all epochs
-            for (int e = 0; e < actualEpochs; e++) epochVals[e] = epochs[e].at(j);
-
-            // Winsorize: find min/max indices and exclude them from weighted sum
-            // (only when we have enough epochs to afford dropping 2)
-            float wSum = 0.0f, wTotal = 0.0f;
-            float wSumSq = 0.0f;
-            if (actualEpochs >= 4) {
-                // Note: when all values are equal, minIdx==maxIdx==0 and only
-                // one epoch is skipped instead of two. Harmless: flat signal
-                // means zero variance regardless of epoch count.
-                int minIdx = 0, maxIdx = 0;
-                for (int e = 1; e < actualEpochs; e++) {
-                    if (epochVals[e] < epochVals[minIdx]) minIdx = e;
-                    if (epochVals[e] > epochVals[maxIdx]) maxIdx = e;
-                }
-                for (int e = 0; e < actualEpochs; e++) {
-                    if (e == minIdx || e == maxIdx) continue;
-                    wSum += epochVals[e] * epochWeights[e];
-                    wSumSq += epochVals[e] * epochVals[e] * epochWeights[e];
-                    wTotal += epochWeights[e];
-                }
-            } else {
-                for (int e = 0; e < actualEpochs; e++) {
-                    wSum += epochVals[e] * epochWeights[e];
-                    wSumSq += epochVals[e] * epochVals[e] * epochWeights[e];
-                    wTotal += epochWeights[e];
-                }
-            }
-
-            float mean = (wTotal > 0) ? wSum / wTotal : 0.0f;
-            float meanSq = (wTotal > 0) ? wSumSq / wTotal : 0.0f;
-            float variance = meanSq - mean * mean;
-            if (variance < 0.0f) variance = 0.0f;
-
-            patternRaw[j] = mean;
-            perBinVariance[j] = variance;
-            foldMean += mean;
-        }
-        foldMean /= patLen;
-
-        // Per-bin reliability: coefficient of variation.
-        // Low CV = consistent event (kick on 1) → keep raw value.
-        // High CV = random event (ghost note) → blend toward fold mean.
-        float minVal = 1e30f, maxVal = -1e30f;
-        float reliabilitySum = 0.0f;
-        float reliabilityWeightSum = 0.0f;
-        for (int j = 0; j < patLen; j++) {
-            float mean = patternRaw[j];
-            float variance = perBinVariance[j];
-
-            float cv = (mean > 0.01f) ? sqrtf(variance) / mean : 1.0f;
-            float reliability = 1.0f / (1.0f + cv * cv);
-            patternRaw[j] = mean * reliability + foldMean * (1.0f - reliability);
-
-            reliabilitySum += reliability * mean;
-            reliabilityWeightSum += mean;
-
-            if (patternRaw[j] < minVal) minVal = patternRaw[j];
-            if (patternRaw[j] > maxVal) maxVal = patternRaw[j];
-        }
-        plpMeanReliability_ = (reliabilityWeightSum > 0.01f)
-            ? reliabilitySum / reliabilityWeightSum : 0.0f;
-
-        // Normalize to [0, 1] using min-max
-        float range = maxVal - minVal;
-        if (range > 1e-10f) {
-            for (int j = 0; j < patLen; j++) {
-                float normalized = (patternRaw[j] - minVal) / range;
-                plpPattern_[j] = (plpNovGain != 1.0f) ? powf(normalized, plpNovGain) : normalized;
-            }
-        } else {
-            for (int j = 0; j < patLen; j++) plpPattern_[j] = 0.0f;
-        }
-        plpPatternLen_ = patLen;
-
-        // Cross-correlation with the source-2 fold (mic level since #155, not
-        // the NN) for pattern validation. High agreement = the flux pattern
-        // matches the energy envelope. Low = noise-driven.
-        if (nnCount >= patLen * 2) {
-            float* nnFold = scratchNN_;
-            memset(nnFold, 0, patLen * sizeof(float));
-            float nnWeight = 0.0f;
-            float w = 1.0f;
-            for (float start = static_cast<float>(nnCount - patLen); start >= 0.0f; start -= step) {
-                FoldLinear::addRuns(nnFold, nnLinear_, start, patLen, w);
-                nnWeight += w;
-                w *= decayFactor;
-                if (w < 0.01f) break;
-            }
-            if (nnWeight > 0) {
-                for (int j = 0; j < patLen; j++) nnFold[j] /= nnWeight;
-            }
-            float agreement = cosineSimilarity(plpPattern_, nnFold, patLen);
-            // Modulate confidence: low agreement reduces trust in the pattern
-            plpNNAgreement_ = plpNNAgreement_ * 0.7f + clampf(agreement, 0.0f, 1.0f) * 0.3f;
-        }
-
-        // Rotate to ACCENT-ALIGNED storage: bin 0 = accent. The fold above is
-        // end-aligned (bin P-1 = newest frame), so its rotation changes every
-        // analysis as frames arrive. Reading it by phase, comparing it with
-        // cached slots, or matching it to the seed templates (accent at bin
-        // 0) all require a stable origin. acfDecide() measured the accent on
-        // the same end-aligned fold at the same period, so its bin applies.
-        if (patLen == plpBestPeriod_) {
-            int shift = static_cast<int>(plpAccentBin_ + 0.5f) % patLen;
-            if (shift < 0) shift += patLen;
-            if (shift != 0) {
-                // In-place left rotation by `shift` (three reversals): no
-                // temporary buffer on the 4 KB loop stack.
-                auto reverse = [this](int lo, int hi) {  // [lo, hi)
-                    for (--hi; lo < hi; ++lo, --hi) {
-                        float t = plpPattern_[lo]; plpPattern_[lo] = plpPattern_[hi]; plpPattern_[hi] = t;
-                    }
-                };
-                reverse(0, shift);
-                reverse(shift, patLen);
-                reverse(0, patLen);
-            }
-        }
-#ifdef BLINKY_HOST_HARNESS
-        // Where this pattern's bin 0 sits, on RhythmSignals' clock: the fold is end-aligned at the snapshot
-        // (acfJobPhaseFrames_ frames ago), bin patLen - 1 its newest frame; rotated, bin 0 is the accent, placed as the
-        // phase target places it (fractional accent bin). Unrotated, bin 0 is the oldest frame of the newest epoch.
-        if (phaseTraceHook_) {
-            const bool rotated = patLen == plpBestPeriod_;
-            const double v[2] = {static_cast<double>(signalFrame_) - acfJobPhaseFrames_ - (patLen - 1) +
-                                     (rotated ? plpAccentBin_ : 0.0f),
-                                 rotated ? 1.0 : 0.0};
-            phaseTraceHook_(phaseTraceCtx_, 'A', signalFrame_, v, 2, plpPattern_, patLen);
-        }
-#endif
-    }
-
-    // --- 3. PLP confidence from ACF strength + steep signal gate ---
-    float acfConf = clampf(acfPeakStrength_, 0.0f, 1.0f);
-    // Smoothed (~1 s) level, not one instantaneous sample — see update().
-    float signalPresence = clampf((acfSnapLevelEnv_ - plpSignalFloor * 0.5f) / (plpSignalFloor * 0.5f), 0.0f, 1.0f);
-    float targetConf = acfConf * signalPresence * (0.5f + 0.5f * plpNNAgreement_);
-    plpConfidence_ += (targetConf - plpConfidence_) * plpConfAlpha;
+// The pattern of the cycle that begins: the pattern lock's (PatternLockSignal::predict), read before the next analysis
+// overwrites the scratch it was folded in. The only pattern there is: the LEDs' pulse, the picker's bias, the slots, the
+// trust and the predictions all come from it.
+void AudioTracker::takePattern() {
+    const PatternLockSignal& pl = rhythmSignals_.patternLock();
+    patternCycles_ = static_cast<uint8_t>(pl.lastMultiple());
+    plpPatternLen_ = 0;
+    plpConfidence_ = 0.0f;
+    if (pl.lastEpochs() < 2) return;   // no bars to fold yet: no pattern
+    plpPatternLen_ = static_cast<int>(PatternLockSignal::barF(pl.cyclePeriod()));
+    memcpy(plpPattern_, scratchRaw_, plpPatternLen_ * sizeof(float));
+    plpConfidence_ = pl.lockEvidence() / PatternLockSignal::LOCK_A;
 }
 
 void AudioTracker::countBeat() {
@@ -2071,15 +1850,13 @@ void AudioTracker::advancePlpPhase(float frames) {
 }
 
 float AudioTracker::patternValueAt(float phase) const {
-    // plpPattern_ is accent-aligned (bin 0 = accent), so phase indexes it
-    // directly.
-    int patLen = plpPatternLen_;
-    if (patLen <= 1) return 0.5f;
-    float idx = phase * static_cast<float>(patLen);
-    int i0 = static_cast<int>(idx) % patLen;
-    float frac = idx - floorf(idx);
-    int i1 = (i0 + 1) % patLen;
-    return clampf(plpPattern_[i0] * (1.0f - frac) + plpPattern_[i1] * frac, 0.0f, 1.0f);
+    // The pattern is a bar from the cycle's start (bin 0 = accent); this cycle is its first of patternCycles_.
+    const int patLen = plpPatternLen_;
+    if (patLen <= 1) return 0.0f;
+    const float idx = phase * static_cast<float>(patLen) / static_cast<float>(patternCycles_);
+    const int i0 = static_cast<int>(idx) % patLen;
+    const float frac = idx - floorf(idx);
+    return clampf(plpPattern_[i0] * (1.0f - frac) + plpPattern_[(i0 + 1) % patLen] * frac, 0.0f, 1.0f);
 }
 
 // ============================================================================
