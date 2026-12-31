@@ -5,7 +5,6 @@
 #include "CostWindow.h"
 #include "S1Cycle.h"
 #include "TatumPeriod.h"
-#include "PhaseS5.h"
 #include "VerifierVote.h"
 #include "AudioControl.h"
 #include "../hal/Platform.h"
@@ -588,9 +587,6 @@ private:
     float plpAccentBin_ = 0.0f;                 // Accent position in the end-aligned fold (bin P-1 = newest frame)
     bool phaseLocked_ = false;                  // First analysis snaps phase; later ones correct gradually
     bool skipNextWrap_ = false;                 // Phase stepped back across 0 — that beat was already counted
-    // 4f (PhaseS5.h, plan 5.3f): the live synchrony, S5's update on each kick event's offset from the predictions as the
-    // phase stands now; read only with PhaseS5::mode() on (a host switch: the chips run OFF) or the harness's hook.
-    Synchrony phaseSync_;
     float plpConfidence_ = 0.0f;                // The lock's evidence, 0-1 (1: locked at its bound)
     float plpPulseValue_ = 0.5f;               // Current pulse value (pattern at phase position)
     float cachedBassEnergy_ = 0.0f;            // Cached bass mel energy (the ACF's bass source and energy synthesis)
@@ -847,7 +843,6 @@ private:
     void pushRhythmSample(int src, float x);    // incremental ACF table (deferred apply)
     float acfCentered(int src, int lag);         // mean-subtracted lag sum of the snapshot window
     float acfEpochWeight(int k);                 // epoch k's recency weight in this decision's folds
-    void phaseS5Event();                          // 4f: one kick event's coupling (PhaseS5.h)
     void emitOnset(float pulse, uint32_t us, uint32_t frame);     // one frame's onset into the outputs (after 4e's vote, if on)
     void voteFrame(float pulse);                  // 4e: the vote's step (VerifierVote.h)
     void signalsDecision(float periodF);          // feed a tempo decision to rhythmSignals_ (0 = no candidate)

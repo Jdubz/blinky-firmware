@@ -2,7 +2,7 @@
 // The statistics of a paired study over tracks (docs/COUPLED_RHYTHM_PLAN_2026_12.md section 6, "How a verdict is
 // read", and 5.3's decision rule): the mean of per-track deltas, its paired bootstrap 95% interval, a paired
 // sign-flip permutation p, and Benjamini-Hochberg's q over a family of secondary rows. Used by tests/tracker/
-// bias_study.cpp, phase_study.cpp and chip_pl.cpp; tested by tests/tracker/test_pl_cycles.cpp (known answers by hand, must-fail mutants).
+// bias_study.cpp and chip_pl.cpp; tested by tests/tracker/test_pl_cycles.cpp (known answers by hand, must-fail mutants).
 //
 //   - pairedBootstrapCI: the percentile interval of the mean of (a_i - b_i), each resample drawing n track indices
 //     with replacement and taking both arms of each drawn track (the pairing), from a seeded SplitMix64 (the scorer's,

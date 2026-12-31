@@ -3273,6 +3273,8 @@ What has changed since: the lock signal (§4.27) is what's measured, and S3 reac
 
 ### 5.3f 4f: the phase correction weighted by S5 (part B; designed 2026-12-26, before any number)
 
+**Removed 2026-12-31 (owner).** It gained nothing on the reviews (the host screen below), and read against the pattern lock, the one pattern tracker left, it failed its stability test: 3.2-4.1 frames of error after a 40 ms step against 2.3 without it. `PhaseS5.h`, `phase_study.cpp`, `phase_metrics.h` and `l7_step.cpp` are in the history before that date.
+
 **What was found before.**
 - **Today's phase** (`AudioTracker::acfDecide`, `correctPlpPhase`): every tempo decision (about every 100 ms) pulls the phase toward the accent fold's target with gain `plpPhaseGain` 0.3, or snaps it on a period jump. The kick events never move it. The fold integrates the bass flux over 792 frames (recency e^−0.2k, the continuity prior of #537), so after the kicks move it lags.
 - **A7** (§9; §4.17): after a 40 ms kick displacement today's phase holds the old position for 4 kicks and then jumps (measured against the known kicks, below). Phase 1 found phase the largest single loss: T3 0.74 with the phase stable, 0.41 without (§9). D4 found the timing dominant on 4 tracks.

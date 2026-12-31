@@ -1,6 +1,6 @@
 #pragma once
 // The pattern lock signal's cycles from the host harness, on the labels' clock (docs/COUPLED_RHYTHM_PLAN_2026_12.md
-// 4.27; read by tests/tracker/phase_study.cpp and chip_pl.h, tested by tests/tracker/test_pl_cycles.cpp).
+// 4.27; read by chip_pl.h, tested by tests/tracker/test_pl_cycles.cpp).
 //
 // The harness's --pl-record writes, after each cycle call, the cycle record the chips stream as "plr"
 // (blinky-things/audio/PatternLockSignal.h, writeRecord): [cycle, variant, frame, backQ, pQ, lock, len, "mask"].

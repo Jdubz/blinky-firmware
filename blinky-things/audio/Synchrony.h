@@ -5,7 +5,7 @@
 // +-100 ms, moves
 //   s   <- s - ETA (s - cos(pi u)),  capped at CAP   (u = offset / 100 ms in [-1, 1]: 1 on the position, -1 at or
 //                                                     beyond the clamp)
-//   dMs <- dMs + ETA (u x 100 ms - dMs)              (the running signed offset: the phase bias, D3's and 4f's input)
+//   dMs <- dMs + ETA (u x 100 ms - dMs)              (the running signed offset: the phase bias, D3's input)
 // ETA 0.2 is Large & Palmer 2002's focus rate. It changes only on events: a missed prediction is S3's to count, so
 // the two don't count it twice, and it keeps no clock, so after any gap the next update depends only on the state
 // before it. The offset beyond the clamp counts as the clamp in both averages (a consistently late event moves dMs by

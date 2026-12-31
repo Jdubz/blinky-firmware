@@ -139,26 +139,12 @@
 //   warm-up, scored iff early-kept or held; a held pick decided at the verifier's own decision of it, 2 frames later,
 //   kept iff its pHit >= the cut; an early keep iff the rule recomputed here from a replica of the vote's quantile (its
 //   update written out again, fed the vote's learnt values), never under wait; no anomaly.
-// --phase-s5=off|on|events: 4f, the phase correction weighted by S5 (plan 5.3f; blinky-things/audio/PhaseS5.h,
-//   AudioTracker's own phase path, a host switch: the chips run off). on: each un-biased kick event moves the phase
-//   toward itself by w (100 ms / pi) sin(pi d / 100 ms), d its live offset from the fold's nearest predicted kick
-//   and w = max(0, s) the live synchrony before it, and each decision's fold pull is 0.3 (1 - w); events: the event
-//   coupling with today's fold pull. --phase-s5-dump=PATH: one line per kick event the coupling read,
-//   "E,frame,phase_before,period,offset_frames,w,corr_ms,s_after,phase_after", and per decision
-//   "D,frame,gain,w,g0,jump". With --phase-s5 given (any mode) the run prints "[PHASE-S5] mode=... events=N
-//   corrected=N mean_w=... mean_abs_off_ms=... mean_abs_corr_ms=... decisions=N mean_gain=...". Invariants, checked
-//   on every run (exit 1): the offset recomputed here from the fold's predicted bins and the phase before; w from a
-//   replica of the live synchrony, before the event's own update; the correction the rule in double (0 under off;
-//   |c| <= 30.2 ms); the phase after it; the fold gain today's under off and events, 0.3 (1 - w) under on (never
-//   below its 5% floor), 1 on a period jump.
-//
 // Default build: no TFLite, and the onset NN is off (BLINKY_ONSET_NN_ENABLED=0,
 // as on devices), so onset pulses come from spectral flux, exactly as the
 // device runs. Build with BLINKY_HOST_NN (build_host_nn.sh) to run the real NN.
 
 #include "audio/AudioTracker.h"
 #include "audio/PatternBias.h"
-#include "audio/PhaseS5.h"
 #include "audio/VerifierVote.h"
 #include "types/BlinkyAssert.h"
 #include "audio/HostCostHook.h"
@@ -262,7 +248,6 @@ int usage() {
         "  --bias-q=off|q|qpb  4d: the pattern bias scaled by Q, shaped by S3's p_b with qpb (plan 5.3e)\n"
         "  --verifier-vote=off|wait|early  4e: the onset verifier as a vote (plan 5.3g)\n"
         "  --vote-memory=off|locked|always|placebo  the vote's memory of the bars before (placebo: at 0.382 bars)\n"
-        "  --phase-s5=off|on|events [--phase-s5-dump=PATH]  4f: the phase correction weighted by S5 (plan 5.3f)\n"
         "  --tatum-period=off|beat|period [--tatum-period-dump=PATH]  H2: the hi-hat grid as period evidence (plan 5.3h)\n");
     return 2;
 }
@@ -646,116 +631,6 @@ static int g_slotCache = -1;                     // --slot-cache=NAME (SlotCache
 static double g_slotClear = -1.0;                // --slot-clear-on-switch=1
 static const char* g_slotDump = nullptr;         // --slot-dump=PATH
 static int g_biasQ = -1;                         // --bias-q=NAME (PatternBias::Mode; plan 5.3e); -1: not given
-
-static int g_phaseS5 = -1;                       // --phase-s5=NAME (PhaseS5::Mode; plan 5.3f); -1: not given
-static const char* g_phaseS5Dump = nullptr;      // --phase-s5-dump=PATH
-
-// 4f's invariants and summary (--phase-s5; plan 5.3f): every kick event's coupling and every decision's fold gain
-// against the rule recomputed here, in double, from what the tracker read (PhaseS5::hook), and the run's means.
-namespace PhaseCheck {
-const AudioTracker* tracker = nullptr;
-FILE* dump = nullptr;
-unsigned violations = 0;
-long long events = 0, corrected = 0, decisions = 0;
-double sumW = 0.0, sumOff = 0.0, sumCorr = 0.0, sumGain = 0.0;
-double s = 0.0;   // the replica of the live synchrony (Synchrony's update, in double)
-long long n = 0;
-bool pending = false;      // an 'E' waits for its 'A'
-double expectAfter = 0.0;  // the phase after it, by the rule
-void fail(const char* what, uint32_t frame, double got, double want) {
-    if (violations++ < 10)
-        std::fprintf(stderr, "phase-s5 invariant at frame %u: %s (%.9g, expected %.9g)\n", frame, what, got, want);
-}
-double wNow() { return n > 0 && s > 0.0 ? s : 0.0; }
-void hook(char kind, uint32_t frame, const float* v, int nv) {
-    const int m = static_cast<int>(PhaseS5::mode());
-    if (kind == 'A' && nv == 1) {
-        const double after = v[0];
-        if (dump) std::fprintf(dump, ",%.9g\n", after);
-        if (!pending) fail("a phase after with no event before it", frame, after, 0.0);
-        double dph = after - expectAfter;
-        dph -= std::floor(dph + 0.5);
-        if (std::fabs(dph) > 1e-4) fail("the phase after isn't the phase before less the correction", frame, after,
-                                        expectAfter);
-        pending = false;
-        return;
-    }
-    if (pending) fail("an event's phase after never came", frame, 0.0, 1.0);
-    if (kind == 'E' && nv == 6) {
-        const double before = v[0], P = v[1], off = v[2], w = v[3], corr = v[4], sAfter = v[5];
-        if (dump) std::fprintf(dump, "E,%u,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g", frame, before, P, off, w, corr, sAfter);
-        // the live offset: the nearest predicted hit to the phase before, the pattern's bins at j P / n and one cycle
-        // either side
-        const PatternLockSignal& pl = tracker->getRhythmSignals().patternLock();
-        const int nb = pl.len();
-        bool found = false, isOne = false;   // isOne: off is the distance to a predicted kick
-        double best = 0.0;
-        for (int j = 0; j < nb; j++) {
-            if (!pl.predicted(j)) continue;
-            for (int k = -1; k <= 1; k++) {
-                const double d = before * P - ((double)j * P / nb + k * P);
-                isOne = isOne || std::fabs(off - d) <= 1e-3;
-                if (!found || std::fabs(d) < std::fabs(best) - 1e-9 ||
-                    (std::fabs(std::fabs(d) - std::fabs(best)) <= 1e-9 && d > best))
-                    best = d, found = true;
-            }
-        }
-        if (!found) fail("an event placed with no predicted kick", frame, off, 0.0);
-        // midway between two kicks, the chip's rounding may take either: as near as the nearest, and really a kick's
-        else if (!isOne || std::fabs(std::fabs(off) - std::fabs(best)) > 1e-3) fail("the offset isn't the live phase's", frame, off, best);
-        if (std::fabs(w - wNow()) > 1e-4) fail("w isn't the live synchrony before the event", frame, w, wNow());
-        // the replica's update (Synchrony: s - 0.2 (s - cos(pi u)), capped at 0.95)
-        double u = off * 16.0 / 100.0;
-        u = std::min(std::max(u, -1.0), 1.0);
-        s -= 0.2 * (s - std::cos(M_PI * u));
-        if (s > 0.95) s = 0.95;
-        n++;
-        if (std::fabs(sAfter - s) > 1e-4) fail("s after the event isn't the update", frame, sAfter, s);
-        const double ms = off * 16.0, uc = ms / 100.0;
-        double want = 0.0;
-        // The rule's form at the header's GAIN (its value is the unit test's known answer; L7 judges it on the loop:
-        // mutant 3 passes here and fails there).
-        const double gain = static_cast<double>(PhaseS5::GAIN);
-        if (m != PhaseS5::OFF && uc > -1.0 && uc < 1.0) want = gain * w * (100.0 / M_PI) * std::sin(M_PI * uc);
-        if (std::fabs(corr - want) > 1e-3) fail("the correction isn't the rule", frame, corr, want);
-        if (std::fabs(corr) > gain * 0.95 * 100.0 / M_PI + 1e-4)
-            fail("the correction beyond its bound", frame, corr, 0.0);
-        expectAfter = before - corr / (16.0 * P);
-        expectAfter -= std::floor(expectAfter);
-        pending = true;
-        events++;
-        corrected += corr != 0.0 ? 1 : 0;
-        sumW += w;
-        sumOff += std::fabs(ms);
-        sumCorr += std::fabs(corr);
-        return;
-    }
-    if (kind == 'D' && nv == 4) {
-        const double gain = v[0], w = v[1], g0 = v[2], jump = v[3];
-        if (dump) std::fprintf(dump, "D,%u,%.9g,%.9g,%.9g,%d\n", frame, gain, w, g0, jump > 0.5 ? 1 : 0);
-        if (std::fabs(w - wNow()) > 1e-4) fail("the decision's w isn't the live synchrony", frame, w, wNow());
-        const double want = jump > 0.5 ? 1.0 : (m == PhaseS5::ON ? g0 * (1.0 - w) : g0);
-        if (std::fabs(gain - want) > 1e-6) fail("the fold gain isn't the rule", frame, gain, want);
-        if (jump < 0.5 && gain < g0 * (1.0 - 0.95) - 1e-6)
-            fail("the fold gain below its floor", frame, gain, g0 * 0.05);
-        if (jump < 0.5) {
-            decisions++;
-            sumGain += gain;
-        }
-        return;
-    }
-    fail("a hook call of an unknown kind or size", frame, nv, kind);
-}
-void summary() {
-    static const char* const NAMES[3] = {"off", "on", "events"};
-    std::fprintf(stderr,
-                 "[PHASE-S5] mode=%s events=%lld corrected=%lld mean_w=%.6f mean_abs_off_ms=%.6f "
-                 "mean_abs_corr_ms=%.6f decisions=%lld mean_gain=%.6f\n",
-                 NAMES[static_cast<int>(PhaseS5::mode())], events, corrected, events ? sumW / events : 0.0,
-                 events ? sumOff / events : 0.0, events ? sumCorr / events : 0.0, decisions,
-                 decisions ? sumGain / decisions : 0.0);
-}
-}  // namespace PhaseCheck
 
 // H2's invariants and summary (--tatum-period; plan 5.3h): the tatum measured here at each snapshot (a candidate filter
 // hook that keeps every candidate), and each decision's action and choice against the rule recomputed in double.
@@ -1765,15 +1640,6 @@ int main(int rawArgc, char** rawArgv) {
                 if (g_biasQ < 0) return usage();
                 continue;
             }
-            if (std::strncmp(a, "--phase-s5=", 11) == 0) {
-                const char* v = eq + 1;
-                g_phaseS5 = std::strcmp(v, "off") == 0      ? PhaseS5::OFF
-                            : std::strcmp(v, "on") == 0     ? PhaseS5::ON
-                            : std::strcmp(v, "events") == 0 ? PhaseS5::EVENTS
-                                                            : -1;
-                if (g_phaseS5 < 0) return usage();
-                continue;
-            }
             if (std::strncmp(a, "--tatum-period=", 15) == 0) {
                 const char* v = eq + 1;
                 g_tatumPeriod = std::strcmp(v, "off") == 0      ? TatumPeriod::OFF
@@ -1785,10 +1651,6 @@ int main(int rawArgc, char** rawArgv) {
             }
             if (std::strncmp(a, "--tatum-period-dump=", 20) == 0) {
                 g_tatumPeriodDump = eq + 1;
-                continue;
-            }
-            if (std::strncmp(a, "--phase-s5-dump=", 16) == 0) {
-                g_phaseS5Dump = eq + 1;
                 continue;
             }
             if (std::strncmp(a, "--slot-dump=", 12) == 0) {
@@ -2211,16 +2073,6 @@ int main(int rawArgc, char** rawArgv) {
     }
     if (g_biasQ > 0) PatternBias::mode() = static_cast<PatternBias::Mode>(g_biasQ);
     PatternBias::hook = BiasCheck::hook;
-    if (g_phaseS5 > 0) PhaseS5::mode() = static_cast<PhaseS5::Mode>(g_phaseS5);
-    if (g_phaseS5Dump) {
-        PhaseCheck::dump = std::fopen(g_phaseS5Dump, "w");
-        if (!PhaseCheck::dump) {
-            std::fprintf(stderr, "cannot open %s\n", g_phaseS5Dump);
-            return 2;
-        }
-    }
-    PhaseCheck::tracker = &tracker;
-    PhaseS5::hook() = PhaseCheck::hook;
     if (g_slotClear > 0 && g_slotCache <= SlotCache::OFF) {
         std::fprintf(stderr, "--slot-clear-on-switch needs --slot-cache=add|replace (plan 5.3d)\n");
         return 2;
@@ -2452,13 +2304,6 @@ int main(int rawArgc, char** rawArgv) {
     }
     if (g_plViolations) {
         std::fprintf(stderr, "[HARNESS] %u pattern lock signal invariant violation(s)\n", g_plViolations);
-        return 1;
-    }
-    if (PhaseCheck::pending) PhaseCheck::fail("the run ended with an event's phase after missing", 0, 0.0, 1.0);
-    if (PhaseCheck::dump) closeOut(PhaseCheck::dump);
-    if (g_phaseS5 >= 0) PhaseCheck::summary();
-    if (PhaseCheck::violations) {
-        std::fprintf(stderr, "[HARNESS] %u phase-s5 invariant violation(s)\n", PhaseCheck::violations);
         return 1;
     }
     VoteCheck::finish();
