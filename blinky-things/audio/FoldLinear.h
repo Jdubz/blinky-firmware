@@ -59,4 +59,34 @@ inline void addRuns(float* fold, const float* x, float start, int n, float weigh
     }
 }
 
+// One epoch read bin by bin: at(j) is sample(x, start + j) bit for bit, for j rising from 0. Like addRuns, the integer
+// part and the fraction are worked out once per run of j (one binade of the index) and kept; see there for why that is
+// exact. For a caller that needs every epoch's value at one bin before the next bin (PLP's Winsorized fold).
+class Epoch {
+public:
+    Epoch() = default;
+    Epoch(const float* x, float start) : x_(x), start_(start) {}
+    float at(int j) {
+        if (j >= end_) seek(j);
+        return f_ > 0.0f ? run_[j] + f_ * (run_[j + 1] - run_[j]) : run_[j];
+    }
+
+private:
+    void seek(int j) {
+        const float idx = start_ + static_cast<float>(j);
+        const int i0 = static_cast<int>(idx);
+        f_ = idx - static_cast<float>(i0);
+        uint32_t top = 1;
+        while (top <= static_cast<uint32_t>(i0)) top <<= 1;
+        end_ = j + static_cast<int>(top) - i0;
+        if (FOLD_MUTANT == 3) end_ = 1 << 30;   // mutant 3: one run for the whole epoch
+        if (FOLD_MUTANT == 4) end_++;           // mutant 4: each run one sample into the next binade
+        run_ = x_ + (i0 - j);
+    }
+    const float* x_ = nullptr;
+    const float* run_ = nullptr;   // x_ moved so that run_[j] is bin j's sample
+    float start_ = 0.0f, f_ = 0.0f;
+    int end_ = 0;                  // the first bin past this run
+};
+
 }  // namespace FoldLinear

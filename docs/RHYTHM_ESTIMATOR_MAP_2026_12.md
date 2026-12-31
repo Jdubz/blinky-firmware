@@ -158,7 +158,7 @@ Still as described: the period decision is applied blindly (G1), `plpConfidence_
 
 ### B6. ACF tempo estimator (incremental tables + decision)
 1. **Computes:**
-   - **Tables:** exact sliding lag products (Q24/int64) of 3 sources over 792 frames (12.67 s), lags 0–404 (`audio/SlidingAcf.h`; `AT.h:488-507`; `AT.cpp:404-453`).
+   - **Tables:** exact sliding lag products (16-bit samples, 48-bit sums) of 3 sources over 792 frames (12.67 s), lags 0–404 (`audio/SlidingAcf.h`; `AT.h:488-507`; `AT.cpp:404-453`).
    - **Decision every 100 ms**, spread over about 6 frames (`AT.cpp:487-534`):
      - pass 1: lags 20–80 step 2 per source, local max > 0.05, parabolic refine, top 5 with 10% separation (`AT.cpp:593-656`);
      - candidates: each peak ×1/2/3/4 up to 264 frames with 2+ epochs (`AT.cpp:662-684`), plus syncopation-derived 2L/3 and 2L/5 → ×2/×4 bar lags scored by their own ACF (`AT.cpp:696-747`).

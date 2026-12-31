@@ -627,7 +627,7 @@ void SharedSpectralAnalysis::computeOnsetFrame(int endOffset, int slot) {
     static_assert(BANDS <= SpectralConstants::SUPERFLUX_BANDS, "the +-1 band max filter reads band SUPERFLUX_ONSET_BANDS");
     float bands[BANDS];
     int w = 0;
-    float total = 0.0f;  // a NaN or Inf in any band reaches it; the flux below would drop it (r > 1 is false)
+    float total = 0.0f;  // a NaN or Inf in any band reaches it, for the assert below
     for (int m = 0; m < BANDS; m++) {
         const int lo = SUPERFLUX_EDGES[m], hi = SUPERFLUX_EDGES[m + 2];
         // Edge bins have weight 0: only lo < k < hi contribute.

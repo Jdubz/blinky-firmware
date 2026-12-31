@@ -491,7 +491,7 @@ static constexpr int BAR_PEAK_RADIUS = 2;  // frames: a bar-level candidate's ow
 void AudioTracker::pushRhythmSample(int src, float x) {
     // The rhythm sources are in [0, 1]: bass flux contrast and mic level are
     // clamped there, whitened mel energy is a ratio to its running max. The
-    // table's int64 bound relies on it (SlidingAcf.h).
+    // table's 16-bit samples rely on it (SlidingAcf.h).
     BLINKY_ASSERT_ONCE(finiteBits(x) && x >= 0.0f && x <= 1.0f, "AudioTracker: rhythm source outside [0, 1]");
     // Refused once held past ACF_TABLE_SLACK frames: a scheduling bug (runAcfJob reads the table at most 4 frames
     // after a snapshot).
@@ -534,7 +534,7 @@ float AudioTracker::acfCentered(int src, int lag) {
         const int start = maxLag < ACF_PREFIX_REGION ? ACF_PREFIX_REGION * src
                         : (src == 2 ? ACF_PREFIX_POOL - (ACF_TABLE_MAX_LAG + 1) : ACF_PREFIX_REGION * src);
         const int from = (acfPrefixMaxLag_[src] >= 0 && acfPrefixStart_[src] == start) ? acfPrefixMaxLag_[src] : 0;
-        acfSumOverN2_[src] = t.prefixSums(acfPrefix_ + start, from, maxLag);
+        t.prefixSums(acfPrefix_ + start, from, maxLag);
         acfPrefixStart_[src] = start;
         acfPrefixMaxLag_[src] = maxLag;
         for (int other = 0; other < 3; other++) {
@@ -544,7 +544,7 @@ float AudioTracker::acfCentered(int src, int lag) {
                 acfPrefixMaxLag_[other] = -1;   // overwritten: rebuilt when read again
         }
     }
-    const float v = t.centered(lag, acfPrefix_ + acfPrefixStart_[src], acfSumOverN2_[src]);
+    const float v = t.centered(lag, acfPrefix_ + acfPrefixStart_[src]);
     acfMemoKey_[slot] = static_cast<int16_t>(key);
     acfMemoVal_[slot] = v;
     return v;
@@ -699,6 +699,9 @@ void AudioTracker::acfSnapshot(int periodFrames) {
         float mean = sums[src];
         mean /= count;
         for (int i = 0; i < count; i++) sources[src][i] -= mean;
+#ifdef BLINKY_HOST_HARNESS
+        acfSnapMean_[src] = mean;
+#endif
     }
     // The tables hold the same window (all pending samples applied by the caller).
     acfTablesChanged();
@@ -1386,7 +1389,7 @@ void AudioTracker::acfDecide() {
 #ifdef BLINKY_HOST_HARNESS
         if (acfTraceHook_) {
             AcfTrace tr = {};
-            for (int s = 0; s < 3; s++) { tr.sources[s] = acfSource(s); tr.counts[s] = acfSnapCount_[s]; }
+            for (int s = 0; s < 3; s++) { tr.sources[s] = acfSource(s); tr.means[s] = acfSnapMean_[s]; tr.counts[s] = acfSnapCount_[s]; }
             tr.snapFrame = acfSnapFrame_;
             tr.applyFrame = frameClock_;
             tr.valid = false;
@@ -1534,7 +1537,7 @@ void AudioTracker::acfDecide() {
 #ifdef BLINKY_HOST_HARNESS
     if (acfTraceHook_) {
         AcfTrace tr = {};
-        for (int s = 0; s < 3; s++) { tr.sources[s] = acfSource(s); tr.counts[s] = acfSnapCount_[s]; }
+        for (int s = 0; s < 3; s++) { tr.sources[s] = acfSource(s); tr.means[s] = acfSnapMean_[s]; tr.counts[s] = acfSnapCount_[s]; }
         tr.snapFrame = acfSnapFrame_;
         tr.applyFrame = frameClock_;
         tr.valid = true;
@@ -1737,6 +1740,7 @@ void AudioTracker::updatePlpAnalysis() {
         static constexpr int MAX_EPOCHS = 12;
         float epochVals[MAX_EPOCHS];
         float epochWeights[MAX_EPOCHS];
+        FoldLinear::Epoch epochs[MAX_EPOCHS];   // the fold source, one reader per epoch
         int actualEpochs = (numEpochs < MAX_EPOCHS) ? numEpochs : MAX_EPOCHS;
 
         // First pass: compute weights (recency × level "confidence"). Source 2
@@ -1749,12 +1753,12 @@ void AudioTracker::updatePlpAnalysis() {
                 // Mean source-2 (mic level) value for this epoch
                 float nnMean = 0.0f;
                 if (nnCount >= count) {
-                    for (int j = 0; j < patLen; j++) {
-                        nnMean += FoldLinear::sample(nnLinear_, start + j);
-                    }
+                    FoldLinear::Epoch level(nnLinear_, start);
+                    for (int j = 0; j < patLen; j++) nnMean += level.at(j);
                     nnMean /= patLen;
                 }
                 epochWeights[ep] = w * (0.5f + clampf(nnMean, 0.0f, 0.5f));
+                epochs[ep] = FoldLinear::Epoch(epochFoldLinear_, start);
                 w *= decayFactor;
                 ep++;
             }
@@ -1766,11 +1770,7 @@ void AudioTracker::updatePlpAnalysis() {
 
         for (int j = 0; j < patLen; j++) {
             // Collect this bin's value across all epochs
-            int ep = 0;
-            for (float start = static_cast<float>(count - patLen); start >= 0.0f && ep < actualEpochs; start -= step) {
-                epochVals[ep] = FoldLinear::sample(epochFoldLinear_, start + j);
-                ep++;
-            }
+            for (int e = 0; e < actualEpochs; e++) epochVals[e] = epochs[e].at(j);
 
             // Winsorize: find min/max indices and exclude them from weighted sum
             // (only when we have enough epochs to afford dropping 2)

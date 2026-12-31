@@ -466,6 +466,7 @@ void harnessFrameHook(void*) {
 // cycle) and the old batch runAcf's (tests/tracker/acf_reference.h) on the
 // same snapshot. tests/tracker/acf_gate.cpp gates them.
 namespace AcfTraceDump {
+using TracedAcf = SlidingAcf<1, 0, 1>;   // for its sample format: every size has the same
 FILE* out = nullptr;
 const AudioTracker* tracker = nullptr;
 void hook(void*, const AudioTracker::AcfTrace& t) {
@@ -473,6 +474,19 @@ void hook(void*, const AudioTracker::AcfTrace& t) {
     AcfRefParams prm{tracker->plpDecayRate, tracker->syncopatedCandidateScale, tracker->tempoPriorWidth,
                      tracker->plpFoldFractional};
     prm.priorBin = t.valid ? t.priorBin : -1.0f;   // the running phase's prediction (the reference has none)
+    // the tables' samples: each value quantized as the firmware pushes it, less their own mean
+    static std::vector<float> lagIn[3];
+    for (int s = 0; s < 3; s++) {
+        lagIn[s].resize(static_cast<size_t>(t.counts[s]) + 1);
+        double sum = 0.0;
+        for (int i = 0; i < t.counts[s]; i++) {
+            lagIn[s][i] = static_cast<float>(TracedAcf::quantize(t.sources[s][i] + t.means[s])) / TracedAcf::Q_SCALE;
+            sum += lagIn[s][i];
+        }
+        const float mean = t.counts[s] ? static_cast<float>(sum / t.counts[s]) : 0.0f;
+        for (int i = 0; i < t.counts[s]; i++) lagIn[s][i] -= mean;
+        prm.lagSources[s] = lagIn[s].data();
+    }
     const AcfRefDecision r = acfReferenceDecision(t.sources, t.counts, prm);
     std::fprintf(out, "%u,%u,%d,%d,%d,%d,%d,%d,%d,%d,%.6f,%.6f,%.6f,%.6f,%.7f,%.7f,%.7f,%.7f",
                  t.snapFrame, t.applyFrame, t.valid ? 1 : 0, r.valid ? 1 : 0,
@@ -495,9 +509,9 @@ void hook(void*, const AudioTracker::AcfTrace& t) {
     // definition's family): pass 1's strongest local maximum on its 2-lag grid (lags 20..min(82, n/2 - 1), counts of
     // at least 160, a peak above 0.05), parabolically refined.
     // src*_rtol: how far the firmware's value may sit from this one. The firmware's ACF tables hold the samples in
-    // Q24 (SlidingAcf.h: |error| <= 2^-24 each), so its C[l] is within 2^-24 (sum|x_i| + sum|x_i+l|) <= 2^-23 sum|x| of
-    // the exact one, and r = C[l] / C[0] within 2^-23 (1 + |r|) sum|x| / C[0], plus float rounding (1e-6). On a quiet
-    // source (synthetic A8's hats at the device level) that is 1e-4 and more.
+    // 16 bits (SlidingAcf.h: |error| <= 2^-17 each), so its C[l] is within 2^-17 (sum|x_i| + sum|x_i+l|) <= 2^-16 sum|x| of
+    // the exact one, and r = C[l] / C[0] within 2^-16 (1 + |r|) sum|x| / C[0], plus float rounding (1e-6). On a quiet
+    // source (synthetic A8's hats at the device level) that is 1e-2 and more.
     int lag2[3] = {0, 0, 0}, lagGrid[3] = {0, 0, 0};
     double r2[3] = {0.0, 0.0, 0.0}, rtol[3] = {0.0, 0.0, 0.0};
     for (int src = 0; src < 3; src++) {
@@ -528,7 +542,7 @@ void hook(void*, const AudioTracker::AcfTrace& t) {
             }
         }
         std::fprintf(out, ",%d,%.9g", bestLag, best);
-        rtol[src] = e0 >= 1e-10 ? std::ldexp(1.0, -23) * (1.0 + std::fabs(best)) * sabs / e0 + 1e-6 : 0.0;
+        rtol[src] = e0 >= 1e-10 ? std::ldexp(1.0, -16) * (1.0 + std::fabs(best)) * sabs / e0 + 1e-6 : 0.0;
         const int scanEnd = n / 2 - 1 < 82 ? n / 2 - 1 : 82;
         double gridBest = 0.0, prev = 0.0, prevPrev = 0.0;
         for (int lag = 20; n >= 160 && e0 >= 1e-10 && lag <= scanEnd; lag += 2) {
