@@ -1094,26 +1094,25 @@ static void testSynchronyKnownAnswers() {
     b.update(-20.0f);
     CHECK(a.s == b.s && a.dMs == b.dMs && a.n == 2, "the same state and offset give the same update");
 }
-// Through RhythmSignals: a kick every 30 frames (its bass flux and onset together), a cycle reported on each kick with
-// a fold peaking on bin 0. Every event sits on a predicted position, so synchrony reaches the cap with no offset;
-// without the fold no event is placed.
+// Through RhythmSignals: a kick every 30 frames (its bass flux and onset together), a cycle reported on each kick. The
+// pattern lock hears each kick as a candidate (hits) and predicts bin 0: every event from then on sits on a predicted hit, so
+// synchrony reaches the cap with no offset. With no scratch for its fold it predicts nothing and no event is placed.
 static void testSynchronyInRhythmSignals() {
-    for (bool withFold : {true, false}) {
+    for (bool predicts : {true, false}) {
         RhythmSignals r;
-        float fold[30];
-        for (int j = 0; j < 30; j++) fold[j] = j == 0 ? 1.0f : 0.1f;
         float a[PatternLockSignal::MAX_BINS], b[PatternLockSignal::MAX_BINS];
         for (uint32_t f = 0; f < 2000; f++) {
             const bool k = f % 30 == 0;
             r.onFrame(f, k ? 1.0f : 0.0f, 0.0f, k ? 20.0f : 0.0f);
-            if (k && f > 0) r.onCycle(f, 0.0f, 30.0f, a, b, withFold ? fold : nullptr, withFold ? 30 : 0);
+            if (k) const_cast<PatternLockSignal&>(r.patternLock()).onCandidate(f, 1.0f);
+            if (k && f > 0) r.onCycle(f, 0.0f, 30.0f, predicts ? a : nullptr, predicts ? b : nullptr);
         }
-        if (withFold)
+        if (predicts)
             CHECK(r.hasSync() && r.syncEvents() > 50 && r.sync() >= 0.9f && std::fabs(r.syncPhaseMs()) < 1.0f,
                   "on the predictions: has %d events %u sync %g dph %g", r.hasSync(), (unsigned)r.syncEvents(),
                   r.sync(), r.syncPhaseMs());
         else
-            CHECK(!r.hasSync() && r.syncEvents() == 0, "no fold: %u events placed", (unsigned)r.syncEvents());
+            CHECK(!r.hasSync() && r.syncEvents() == 0, "nothing predicted: %u events placed", (unsigned)r.syncEvents());
     }
 }
 

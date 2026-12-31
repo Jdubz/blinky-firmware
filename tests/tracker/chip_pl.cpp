@@ -5,7 +5,7 @@
 //
 // Per unit and chip: its row (the job's config), run, lag (measured, or * searched), the records,
 // those lost and the anchors their span skipped, the frame clock's fit, and PL at h = 1 on the exact rot-16ths chance
-// level for the signal (both readings) and the chip's fold (reading f), with F and the chance level's method.
+// level for the signal (both readings), with F and the chance level's method.
 //
 // --compare A B (repeatable; a row is config:NAME, blinky_time's `configs`: named runtime settings): per chip, A minus B over the tracks both scored, each
 // track the mean over its runs of the signal's PL_f; the mean, the paired bootstrap 95% CI (10 000 resamples, seeded),
@@ -541,8 +541,8 @@ int main(int argc, char** argv) {
     std::printf("\nPL at h = 1 on the exact rot-16ths chance level, from %.0f s after each run's start to the end of what "
                 "the chip heard; lag ms (* the box scorer's searched lag, no measured audio start)\n\n",
                 cpl::WARMUP_S);
-    std::printf("%-28s %-9s %-10s %3s %8s %5s %4s %4s %6s %7s %7s %7s %7s %7s %s\n", "track", "chip", "row", "run", "lag",
-                "recs", "lost", "skip", "clk ms", "ppm", "PL_f", "PL_u", "fold f", "F_f", "null");
+    std::printf("%-28s %-9s %-10s %3s %8s %5s %4s %4s %6s %7s %7s %7s %7s %s\n", "track", "chip", "row", "run", "lag",
+                "recs", "lost", "skip", "clk ms", "ppm", "PL_f", "PL_u", "F_f", "null");
     std::vector<cpl::Scored> scored;
     for (const auto& r : results) {
         const auto& u = r.unit;
@@ -559,10 +559,10 @@ int main(int argc, char** argv) {
                             u.row.name().c_str(), u.run, c.error->c_str(), u.file.c_str());
                 continue;
             }
-            std::printf("%-28s %-9s %-10s %3d %8s %5lld %4lld %4lld %6.2f %7.1f %7s %7s %7s %7s %s\n", u.track.c_str(),
+            std::printf("%-28s %-9s %-10s %3d %8s %5lld %4lld %4lld %6.2f %7.1f %7s %7s %7s %s\n", u.track.c_str(),
                         c.chip.c_str(), u.row.name().c_str(), u.run, lagCell(c).c_str(), c.records, c.lost,
                         c.anchorsSkipped, 1000 * c.clock.res, 1e6 * c.clock.c1, pls::f3(c.sig.PL[0]).c_str(),
-                        pls::f3(c.sig.PL[1]).c_str(), pls::f3(c.fold.PL[0]).c_str(), pls::u3(c.sig.F[0]).c_str(),
+                        pls::f3(c.sig.PL[1]).c_str(), pls::u3(c.sig.F[0]).c_str(),
                         c.sig.null.c_str());
             scored.push_back({c.chip, u.track, u.row, u.run, c.sig.PL[0], c.sig.PL[1], c.bar, c.drums});
         }
@@ -656,7 +656,6 @@ int main(int argc, char** argv) {
                 x.set("clock_ppm", pls::num(1e6 * c.clock.c1, 1));
                 if (!c.error) {
                     x.set("sig_h1", scoreJson(c.sig));
-                    x.set("fold_h1", scoreJson(c.fold));
                     x.set("pl_f_bar", pls::num(c.bar));
                     x.set("drum_f", pls::num(c.drums.f));
                     x.set("latency_ms", pls::num(c.drums.checkMs));

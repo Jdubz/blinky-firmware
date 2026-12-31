@@ -19,7 +19,6 @@ import numpy as np
 import pytest
 
 import synth as S
-from test_synchrony_harness import ghost_hats
 
 EXE = os.environ.get("TRACKER_HARNESS")
 pytestmark = pytest.mark.skipif(not EXE, reason="TRACKER_HARNESS not set")
@@ -30,7 +29,7 @@ def run(name, tmp_path_factory, extra=()):
     key = (name, tuple(extra))
     if key not in _cache:
         d = tmp_path_factory.mktemp(name)
-        pcm, _ = ghost_hats() if name == "ghosts" else S.scenario(name)
+        pcm, _ = (S.ghost_hats().render(), None) if name == "ghosts" else S.scenario(name)
         pcm.tofile(d / "in.pcm")
         subprocess.run([EXE, str(d / "in.pcm"), str(d / "r.csv"), "60", "0.25", "1", f"--verifier-dump={d}/v.csv",
                         f"--snare-dump={d}/sn.csv", f"--frame-features={d}/ff.csv", *extra],

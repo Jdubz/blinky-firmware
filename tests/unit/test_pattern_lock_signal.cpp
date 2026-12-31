@@ -6,27 +6,22 @@
  *   1. Size: the state within its share of R6.
  *   2. The fold on the bar: a steady hit folds to its bin; one between two bins goes to the later (the peak rule); fewer
  *      than 2 bars predict nothing; candidates at or after the cycle start are never read; silence predicts nothing.
- *   5. The fold's lock: on at the third hit, off at the eighth miss (the third with --pl-lock-off=3); a steady kick
- *      anywhere in the cycle, also just after its start or in its last 50 ms, is a hit every cycle (the stream's open
- *      run waits for the next report).
+ *   5. A run open at a report waits for the next one: a late kick is still its prediction's hit.
  *   6. The check's matching: closest pairs first, then augmenting paths; the outcomes' order.
  *   7. The next predicted hit; the uint32 clock's wrap; a frame jump longer than the ring.
- *   8. The chip's fold beside it (the reference): its bins by the peak rule from the pattern given at the report
- *      (none without one; a pattern past MAX_BINS refused and counted); its lock by the same rule (on with a fold on
- *      the kick, never with one half a cycle off); the signal's outputs the same with and without it.
  *  10. One prediction per match window (plan §7 item 7b): of two bins closer than 50 ms the higher stays (the later
  *      of two equal), across the cycle's end too; exactly 50 ms apart both stay; greedy from the highest (a chain keeps
  *      its ends when the middle is lower, and only the middle when it is highest); end to end, two kick trains 3
- *      frames (48 ms) apart predict one bin and 4 frames (64 ms) apart two; the fold keeps both (its own rule).
- *  8b. S5's input (plan 4.8, foldOffset): an event's offset from the nearest bin the fold predicts, the cycle in
- *      force and its neighbours, on integer and fractional cycles; nothing without a cycle or a fold (mutants 32: this
- *      cycle only; 33: the signal's bins).
+ *      frames (48 ms) apart predict one bin and 4 frames (64 ms) apart two.
+ *  8b. S5's input (plan 4.8, hitOffset): an event's offset from the nearest predicted bin, the cycle in
+ *      force and its neighbours, on integer and fractional cycles; nothing without a cycle or a prediction
+ *      (mutant 32: this cycle only).
  *   9. The cycle record: false before the first report; every field the signal's own; refused while onCycle runs
  *      (the sequence count); the stream's text exactly, its longest within RECORD_CHARS, its masks read back bit for
  *      bit.
  *
  *  11. The signal's check: a kick within 3 frames of a stage D event counted once, with stage D's 2 and the kick
- *      evidence's 4 frames of delay and a report on any frame of the hit; the fold's lock stays on the gated kicks; the
+ *      evidence's 4 frames of delay and a report on any frame of the hit; the
  *      predictions alone are judged (the owner's case).
  *
  *  12. The bar's multiple (powers of two into 1.5-3 s); the candidates folded by their p over the bar and read over the
@@ -101,8 +96,8 @@ struct Drive {
             if (next == to) { next++; return; }
         }
     }
-    void cycle(uint32_t frame, float back, float period, const float* fold = nullptr, int foldLen = 0) {
-        pl.onCycle(frame, back, period, a, b, fold, foldLen);
+    void cycle(uint32_t frame, float back, float period) {
+        pl.onCycle(frame, back, period, a, b);
     }
     std::vector<int> bins() const {
         std::vector<int> v;
@@ -213,8 +208,8 @@ struct PatternLockSignalTest {
         uint8_t m[PatternLockSignal::MASK_BYTES] = {0};
         for (int j : own) PatternLockSignal::set(m, (uint32_t)j);
         if (prev >= 0) {
-            PatternLockSignal::set(pl.sig_.prevMask, (uint32_t)prev);
-            pl.sig_.prevLen = (int16_t)period;
+            PatternLockSignal::set(pl.check_.prevMask, (uint32_t)prev);
+            pl.check_.prevLen = (int16_t)period;
             pl.prevFrame_ = at - (uint32_t)period;
             pl.prevPQ_ = period * PatternLockSignal::Q;
             pl.havePrev_ = true;
@@ -242,9 +237,9 @@ struct PatternLockSignalTest {
         PatternLockSignal::Item e[PatternLockSignal::RUN], p[PatternLockSignal::RUN];
         for (size_t i = 0; i < ev.size(); i++) e[i].t = (int32_t)std::lround(ev[i] * PatternLockSignal::Q);
         for (size_t j = 0; j < pr.size(); j++) p[j].t = (int32_t)std::lround(pr[j] * PatternLockSignal::Q);
-        pl.settle(pl.sig_, e, (int)ev.size(), p, (int)pr.size());
+        pl.settle(e, (int)ev.size(), p, (int)pr.size());
         std::string s;
-        for (int k = pl.sig_.histN - 1; k >= 0; k--) s += ((pl.sig_.hist >> k) & 1u) ? '1' : '0';
+        for (int k = pl.check_.histN - 1; k >= 0; k--) s += ((pl.check_.hist >> k) & 1u) ? '1' : '0';
         return s;
     }
 };
@@ -253,8 +248,8 @@ struct PatternLockSignalTest {
 static void testSize() {
     std::printf("sizeof(PatternLockSignal) = %zu, sizeof(RhythmSignals) = %zu\n", sizeof(PatternLockSignal),
                 sizeof(RhythmSignals));
-    // the rings 2 x 136 B, two masks, two checks with their open runs (the signal's and the fold's), 160 candidates of 3 B
-    CHECK(sizeof(PatternLockSignal) <= 1144, "PatternLockSignal %zu B over its 1144 B share", sizeof(PatternLockSignal));
+    // the rings 2 x 136 B, the mask, the check with its open run, 160 candidates of 3 B
+    CHECK(sizeof(PatternLockSignal) <= 976, "PatternLockSignal %zu B over its 976 B share", sizeof(PatternLockSignal));
     CHECK(sizeof(RhythmSignals) <= 5120, "RhythmSignals %zu B over R6 (5 KB, owner 2026-12-24)",
           sizeof(RhythmSignals));
 }
@@ -325,57 +320,20 @@ static void testSilence() {
 }
 
 // --- 5 ---
-static std::vector<float> peakAt(int n, int j);
-static void testLockOnOff(int off) {
-    // kicks at 13 + 32 n to 973; cycles every 32 frames from 64, the fold peaking on bin 13. Its check at 96 is the first
-    // hit: on at the third (the report at 160). The last kick, 973, is checked at 992; each later cycle predicts bin 13
-    // and misses: off at the off-th miss (the report at 992 + 32 off)
-    Drive d;
-    d.pl.setLockOff(off);
-    const std::vector<float> fold = peakAt(32, 13);
-    const Events k = [](uint32_t f) { return f >= 13 && f <= 973 && (f - 13) % 32 == 0; };
-    for (uint32_t s = 64; s <= 1400; s += 32) {
-        d.run(s, k);
-        d.cycle(s, 0.0f, 32.0f, fold.data(), 32);
-        const bool want = s >= 160 && s < 992 + 32u * (uint32_t)off;
-        CHECK(d.pl.foldLocked() == want, "off %d: at %u locked %d, want %d (hits %d of %d)", off, (unsigned)s,
-              d.pl.foldLocked() ? 1 : 0, want ? 1 : 0, d.pl.foldHits(), d.pl.foldHistoryLength());
-    }
-}
-
-static void testKicksNearTheCycleBoundaryCount() {
-    // a steady kick at offset `off` of 32-frame cycles reported at their starts, the fold peaking on it: 1 frame after the
-    // start (its event arrives after the report that adds its prediction: the run waits for the next report), at the
-    // start, and 1 and 2 frames before the next start (a prediction in a cycle's last 50 ms: plan 4.27's first rule,
-    // checking each cycle against [start - 50 ms, next start - 50 ms), put its event in the next window: two misses).
-    // Every outcome is a hit.
-    for (uint32_t off : {1u, 0u, 31u, 30u}) {
-        Drive d;
-        const std::vector<float> fold = peakAt(32, (int)off);
-        const Events k = [=](uint32_t f) { return f % 32 == off; };
-        for (uint32_t s = 64; s <= 1600; s += 32) {
-            d.run(s, k);
-            d.cycle(s, 0.0f, 32.0f, fold.data(), 32);
-        }
-        CHECK(d.pl.foldLocked() && d.pl.foldHits() == 16 && d.pl.foldHistoryLength() == 16,
-              "kicks at offset %u: locked %d hits %d of %d", (unsigned)off, d.pl.foldLocked() ? 1 : 0, d.pl.foldHits(),
-              d.pl.foldHistoryLength());
-    }
-}
-
 static void testARunOpenAtAReportWaits() {
-    // a steady kick 1 frame before each 32-frame report; once, it comes 2 frames late, 1 frame after the report. The
-    // fold's prediction (1 frame before the report) and the late event (1 after) are 2 frames apart: one run, open at the
-    // report, carried to the next one and matched there. Settled at the report instead, it would be two misses.
+    // a steady hit on bin 26 of 32-frame cycles reported at their starts, 1 frame before the check's end (LATE before the
+    // report); once, it comes 2 frames late, 1 frame after that end. The prediction and the late hit are 2 frames apart:
+    // one run, open at the report, carried to the next one and matched there. Settled at the report instead, it would be
+    // two misses.
     Drive d;
-    const std::vector<float> fold = peakAt(32, 31);
-    const Events k = [](uint32_t f) { return f == 1281 || (f != 1279 && f % 32 == 31); };
+    const Events k = [](uint32_t f) { return f == 1276 || (f != 1274 && f % 32 == 26); };
     for (uint32_t s = 64; s <= 1376; s += 32) {
         d.run(s, k);
-        d.cycle(s, 0.0f, 32.0f, fold.data(), 32);
+        d.cycle(s, 0.0f, 32.0f);
+        if (s >= 1248) CHECK(d.bins() == one(26), "the report at %u predicts %s", (unsigned)s, str(d.bins()).c_str());
     }
-    CHECK(d.pl.foldHits() == 16 && d.pl.foldHistoryLength() == 16, "the late kick across a report: hits %d of %d",
-          d.pl.foldHits(), d.pl.foldHistoryLength());
+    CHECK(d.pl.hits() == 16 && d.pl.historyLength() == 16, "the late kick across a report: hits %d of %d", d.pl.hits(),
+          d.pl.historyLength());
 }
 
 // --- 6 ---
@@ -426,100 +384,21 @@ static void testFrameJump() {
     CHECK(d.bins().empty(), "after a jump: %s", str(d.bins()).c_str());
 }
 
-// --- 8 ---
-static std::vector<int> foldBins(const PatternLockSignal& pl) {
-    std::vector<int> v;
-    for (int j = 0; j < pl.foldLen(); j++)
-        if (pl.foldPredicted(j)) v.push_back(j);
-    return v;
-}
-
-static void testFoldBins() {
-    // the peak rule on the pattern given at the report: local maxima >= 0.5, the later of two equal neighbours,
-    // circular (bin 0 against bin n - 1)
-    Drive d;
-    const Events none = [](uint32_t) { return false; };
-    d.run(100, none);
-    const float p[8] = {0.9f, 0.2f, 0.6f, 0.6f, 0.1f, 0.49f, 0.3f, 1.0f};   // 7 is a peak; 0 isn't (7 is above it)
-    d.cycle(100, 0.0f, 32.0f, p, 8);
-    std::vector<int> want = {3, 7};
-    CHECK(d.pl.foldLen() == 8 && foldBins(d.pl) == want, "fold peaks: len %d bins %s", d.pl.foldLen(),
-          str(foldBins(d.pl)).c_str());
-    // the next report without a pattern: none (the fold is the pattern at each report, never an older one)
-    d.run(132, none);
-    d.cycle(132, 0.0f, 32.0f);
-    CHECK(d.pl.foldLen() == 0 && foldBins(d.pl).empty(), "no pattern at the report: len %d", d.pl.foldLen());
-    // under 3 bins: no peaks, its length kept
-    const float two[2] = {1.0f, 0.0f};
-    d.run(164, none);
-    d.cycle(164, 0.0f, 32.0f, two, 2);
-    CHECK(d.pl.foldLen() == 2 && foldBins(d.pl).empty(), "2 bins: len %d bins %s", d.pl.foldLen(),
-          str(foldBins(d.pl)).c_str());
-    // a pattern longer than the mask: refused and counted, never truncated
-    static float big[PatternLockSignal::MAX_BINS + 1];
-    for (int j = 0; j <= PatternLockSignal::MAX_BINS; j++) big[j] = (j % 7 == 0) ? 1.0f : 0.0f;
-    d.run(196, none);
-    d.cycle(196, 0.0f, 32.0f, big, PatternLockSignal::MAX_BINS + 1);
-    CHECK(d.pl.foldLen() == 0 && d.pl.foldRefused() == 1, "too long: len %d refused %u", d.pl.foldLen(),
-          (unsigned)d.pl.foldRefused());
-    // at MAX_BINS it fits: every 7th bin
-    d.run(228, none);
-    d.cycle(228, 0.0f, 32.0f, big, PatternLockSignal::MAX_BINS);
-    const std::vector<int> fb = foldBins(d.pl);
-    bool every7 = d.pl.foldLen() == PatternLockSignal::MAX_BINS && !fb.empty();
-    for (size_t i = 0; i < fb.size(); i++) every7 = every7 && fb[i] == (int)(7 * i);
-    CHECK(every7 && fb.size() == (PatternLockSignal::MAX_BINS + 6) / 7, "MAX_BINS: %zu bins", fb.size());
-}
-
-// a fold of n bins with one peak at bin j
-static std::vector<float> peakAt(int n, int j) {
-    std::vector<float> v((size_t)n, 0.1f);
-    v[(size_t)j] = 1.0f;
-    return v;
-}
-
-static void testFoldLock() {
-    // the steady kick of testLockOnOff (13 + 32 n, cycles every 32 frames from 64): a fold peaking on the kick (bin 13)
-    // locks at the third hit (the report at 160); one peaking half a cycle off (bin 29, 16 frames from every kick) never
-    // does. The signal's outputs are the same with either fold, or none.
-    const Events k = [](uint32_t f) { return f >= 13 && (f - 13) % 32 == 0; };
-    const std::vector<float> on = peakAt(32, 13), off = peakAt(32, 29);
-    Drive bare, good, bad;
-    bool same = true, onTime = true, badNever = true;
-    for (uint32_t s = 64; s <= 1400; s += 32) {
-        bare.run(s, k);
-        good.run(s, k);
-        bad.run(s, k);
-        bare.cycle(s, 0.0f, 32.0f);
-        good.cycle(s, 0.0f, 32.0f, on.data(), 32);
-        bad.cycle(s, 0.0f, 32.0f, off.data(), 32);
-        for (const Drive* d : {&good, &bad})
-            same = same && d->bins() == bare.bins() && d->pl.locked() == bare.pl.locked() &&
-                   d->pl.hits() == bare.pl.hits() && d->pl.historyLength() == bare.pl.historyLength();
-        onTime = onTime && good.pl.foldLocked() == (s >= 160);
-        badNever = badNever && !bad.pl.foldLocked();
-    }
-    CHECK(same, "the signal's outputs changed with the fold given");
-    CHECK(onTime, "a fold on the kick locks at its third hit (fold %d/%d)",
-          good.pl.foldHits(), good.pl.foldHistoryLength());
-    CHECK(badNever && bad.pl.foldHistoryLength() == 16 && bad.pl.foldHits() == 0,
-          "a fold half a cycle off never locks (fold %d/%d)", bad.pl.foldHits(), bad.pl.foldHistoryLength());
-}
-
-// S5's input (plan 4.8): an event's signed offset from the nearest bin the fold predicts, over the cycle in force and
-// the one either side. A 40-frame cycle from 990 (reported at 1000, back 10) with the fold's peaks at bins 0 and 20
-// (positions 990 and 1010, then 1030, 1050; 950, 970 before): known answers by construction.
-static void testFoldOffset() {
+// --- 8b ---
+// S5's input (plan 4.8): an event's signed offset from the nearest predicted hit, over the cycle in force and the one
+// either side. Hits every 20 frames on 970, 990: a 40-frame cycle from 990 (reported at 1000, back 10) predicts bins 0 and
+// 20 (positions 990 and 1010, then 1030, 1050; 950, 970 before): known answers by construction.
+static void testHitOffset() {
     Drive d;
     float off = 99.0f;
-    CHECK(!d.pl.foldOffset(1000, off) && off == 99.0f, "no cycle: nothing to place");
-    d.run(1000, [](uint32_t) { return false; });
+    CHECK(!d.pl.hitOffset(1000, off) && off == 99.0f, "no cycle: nothing to place");
+    Drive silent;
+    silent.run(1000, [](uint32_t) { return false; });
+    silent.cycle(1000, 10.0f, 40.0f);
+    CHECK(!silent.pl.hitOffset(1000, off), "a cycle that predicts nothing: nothing to place");
+    d.run(1000, [](uint32_t f) { return f % 20 == 10; });
     d.cycle(1000, 10.0f, 40.0f);
-    CHECK(!d.pl.foldOffset(1000, off), "a cycle without a fold: nothing to place");
-    std::vector<float> fold(40, 0.1f);
-    fold[0] = 1.0f;
-    fold[20] = 0.9f;
-    d.cycle(1000, 10.0f, 40.0f, fold.data(), 40);
+    CHECK(d.bins() == std::vector<int>({0, 20}), "the cycle predicts %s", str(d.bins()).c_str());
     const struct { uint32_t frame; float want; } cases[] = {
         {990, 0.0f},    // on bin 0
         {1011, 1.0f},   // a frame after bin 20
@@ -530,14 +409,20 @@ static void testFoldOffset() {
                         // cycle boundary, where the bins' scan order isn't time order (review, 2026-12-24)
     };
     for (const auto& c : cases) {
-        const bool got = d.pl.foldOffset(c.frame, off);
+        const bool got = d.pl.hitOffset(c.frame, off);
         CHECK(got && off == c.want, "frame %u: offset %g, want %g", (unsigned)c.frame, got ? off : -999.0f, c.want);
     }
-    // A fractional cycle: 40.5 frames from 999.75 (reported at 1000, back 0.25): bin 20 sits at 999.75 + 20.25 = 1020,
-    // exactly in Q16.
-    d.cycle(1000, 0.25f, 40.5f, fold.data(), 40);
-    CHECK(d.pl.foldOffset(1020, off) && off == 0.0f, "fractional cycle: offset %g, want 0", off);
-    CHECK(d.pl.foldOffset(1021, off) && off == 1.0f, "fractional cycle: offset %g, want 1", off);
+    // A fractional cycle: 40.5 frames from 999.75 (reported at 1000, back 0.25), a hit on the frame nearest each half
+    // cycle: bin 20 sits at 999.75 + 20.25 = 1020, exactly in Q16.
+    Drive q;
+    q.run(1000, [](uint32_t f) {
+        const double n = std::floor((999.75 - f) / 20.25 + 0.5);
+        return std::floor(999.75 - 20.25 * n + 0.5) == (double)f;
+    });
+    q.cycle(1000, 0.25f, 40.5f);
+    CHECK(q.bins() == std::vector<int>({0, 20}), "the fractional cycle predicts %s", str(q.bins()).c_str());
+    CHECK(q.pl.hitOffset(1020, off) && off == 0.0f, "fractional cycle: offset %g, want 0", off);
+    CHECK(q.pl.hitOffset(1021, off) && off == 1.0f, "fractional cycle: offset %g, want 1", off);
 }
 
 // --- 9 ---
@@ -548,31 +433,27 @@ static void testRecordFields() {
     PatternLockSignal::Record r;
     CHECK(!d.pl.record(r), "a record before the first report");
     const Events k = [](uint32_t f) { return f >= 13 && (f - 13) % 32 == 0; };
-    const std::vector<float> on = peakAt(33, 13);
     uint32_t seq0 = PatternLockSignalTest::seq(d.pl);
     for (uint32_t s = 64; s <= 1000; s += 32) {
-        d.run(s, k, k);   // each hit a kick and a stage D event 
-        d.cycle(s, 0.25f, 32.0f, on.data(), 33);
+        d.run(s, k, k);   // each hit a kick and a stage D event
+        d.cycle(s, 0.25f, 32.0f);
     }
     CHECK(PatternLockSignalTest::seq(d.pl) == seq0 + 2u * d.pl.cycles(), "the sequence count: %u after %u reports",
           (unsigned)PatternLockSignalTest::seq(d.pl), (unsigned)d.pl.cycles());
     CHECK(d.pl.record(r), "no record after the reports");
     bool bits = true;
     for (int j = 0; j < PatternLockSignal::MAX_BINS; j++)
-        bits = bits && ((r.mask[j >> 3] >> (j & 7)) & 1) == (d.pl.predicted(j) ? 1 : 0) &&
-               ((r.fold[j >> 3] >> (j & 7)) & 1) == (d.pl.foldPredicted(j) ? 1 : 0);
+        bits = bits && ((r.mask[j >> 3] >> (j & 7)) & 1) == (d.pl.predicted(j) ? 1 : 0);
     CHECK(r.cycle == d.pl.cycles() && r.frame == 992 && r.backQ == 16384 && r.pQ == 32 * 65536 && r.len == 32 &&
-              r.foldLen == 33 && r.locked && r.foldLocked && bits,
-          "record: cycle %u frame %u back %d p %d len %d fold %d locks %d %d", (unsigned)r.cycle,
-          (unsigned)r.frame, (int)r.backQ, (int)r.pQ, (int)r.len, (int)r.foldLen, (int)r.locked,
-          (int)r.foldLocked);
+              r.locked && bits,
+          "record: cycle %u frame %u back %d p %d len %d lock %d", (unsigned)r.cycle, (unsigned)r.frame, (int)r.backQ,
+          (int)r.pQ, (int)r.len, (int)r.locked);
     // the text reads back to the same record
     char buf[PatternLockSignal::RECORD_CHARS];
     PatternLockSignal::formatRecord(r, buf);
     const PatternLockSignal::Record back = decode(buf);
     CHECK(back.cycle == r.cycle && back.frame == r.frame && back.backQ == r.backQ && back.pQ == r.pQ &&
-              back.len == r.len && back.foldLen == r.foldLen && !std::memcmp(back.mask, r.mask, sizeof r.mask) &&
-              !std::memcmp(back.fold, r.fold, sizeof r.fold),
+              back.len == r.len && back.locked == r.locked && !std::memcmp(back.mask, r.mask, sizeof r.mask),
           "read back: %s", buf);
     // while onCycle runs (the sequence count odd) no copy is taken
     const uint32_t even = PatternLockSignalTest::seq(d.pl);
@@ -602,20 +483,19 @@ static void testRecordText() {
     r.len = 12;       // bins 0, 4 and 11: bytes 0x11, 0x08
     r.mask[0] = 0x11;
     r.mask[1] = 0x08;
-    r.foldLen = 0;
     char buf[PatternLockSignal::RECORD_CHARS];
     const int n = PatternLockSignal::formatRecord(r, buf);
-    const std::string want = "[7,4,1234,-5,2162688,1,12,\"1108\",0,\"\",0]";
+    const std::string want = "[7,4,1234,-5,2162688,1,12,\"1108\"]";
     CHECK(buf == want && n == (int)want.size(), "text: %s (want %s)", buf, want.c_str());
-    // the longest: every counter at its widest, both masks MAX_BINS long
+    // the longest: every counter at its widest, the mask MAX_BINS long
     PatternLockSignal::Record w;
     std::memset(&w, 0xff, sizeof w);
     w.cycle = 4294967295u;
     w.frame = 4294967295u;
     w.backQ = INT32_MIN;
     w.pQ = INT32_MIN;
-    w.locked = w.foldLocked = true;
-    w.len = w.foldLen = PatternLockSignal::MAX_BINS;
+    w.locked = true;
+    w.len = PatternLockSignal::MAX_BINS;
     static char big[PatternLockSignal::RECORD_CHARS + 64];
     const int nw = PatternLockSignal::formatRecord(w, big);
     CHECK(nw == PatternLockSignal::RECORD_CHARS - 1, "the longest record %d characters, RECORD_CHARS %d", nw,
@@ -637,8 +517,8 @@ static PatternLockSignal::Record decode(const std::string& s) {
         }
     }
     f.push_back(cur);
-    CHECK(f.size() == 11 && f[1] == "4", "%zu fields, the predictor's number %s", f.size(), f.size() > 1 ? f[1].c_str() : "none");
-    if (f.size() != 11) return r;
+    CHECK(f.size() == 8 && f[1] == "4", "%zu fields, the predictor's number %s", f.size(), f.size() > 1 ? f[1].c_str() : "none");
+    if (f.size() != 8) return r;
     r.cycle = (uint32_t)std::stoul(f[0]);
     r.frame = (uint32_t)std::stoul(f[2]);
     r.backQ = (int32_t)std::stol(f[3]);
@@ -646,9 +526,6 @@ static PatternLockSignal::Record decode(const std::string& s) {
     r.locked = f[5] == "1";
     r.len = (int16_t)std::stoi(f[6]);
     for (size_t i = 0; i + 1 < f[7].size(); i += 2) r.mask[i / 2] = (uint8_t)std::stoi(f[7].substr(i, 2), nullptr, 16);
-    r.foldLen = (int16_t)std::stoi(f[8]);
-    for (size_t i = 0; i + 1 < f[9].size(); i += 2) r.fold[i / 2] = (uint8_t)std::stoi(f[9].substr(i, 2), nullptr, 16);
-    r.foldLocked = f[10] == "1";
     return r;
 }
 
@@ -681,7 +558,7 @@ static void testOneMatchWindow() {
     CHECK((got = w({{7, 1.0f}}, P)) == one(7) && w({}, P).empty(), "one peak: %s", str(got).c_str());
 
     // end to end: hits every cycle at 13 + 32 n (bin 5), and at 16 + 32 n (bin 8, 48 ms later) in the newer bars only
-    // (the newest 4 of 6), so bin 5 is the higher; the fold given the same two peaks keeps both (the chip's own rule)
+    // (the newest 4 of 6), so bin 5 is the higher
     for (int gap = 3; gap <= 4; gap++) {
         Drive d;
         const Events k = [gap](uint32_t f) {
@@ -689,11 +566,9 @@ static void testOneMatchWindow() {
             return f >= 13 + (uint32_t)gap + 480 && (f - 13 - (uint32_t)gap) % 32 == 0;
         };
         d.run(1000, k);
-        const std::vector<float> fold = peaks(32, {{5, 1.0f}, {8, 0.7f}});
-        d.cycle(1000, 0.0f, 32.0f, fold.data(), 32);
+        d.cycle(1000, 0.0f, 32.0f);
         const B want = gap == 3 ? one(5) : B({5, 5 + gap});
         CHECK(d.bins() == want, "two trains %d frames apart: %s", gap, str(d.bins()).c_str());
-        CHECK(foldBins(d.pl) == B({5, 8}), "the fold keeps both: %s", str(foldBins(d.pl)).c_str());
     }
 }
 
@@ -705,32 +580,28 @@ static Events every32(uint32_t at) {
 static void testSnareTrain() {
     // cycles of 32 frames from 64; stage D's events on bin 13, kicks on bin 21 (8 frames later) or within one hit of 13
     const Events none = [](uint32_t) { return false; };
-    const std::vector<float> onKick = peakAt(32, 21);
-    const auto drive = [](Drive& d, const Events& k, const Events& s, const float* fold) {
+    const auto drive = [](Drive& d, const Events& k, const Events& s) {
         for (uint32_t c = 64; c <= 1400; c += 32) {
             d.run(c, k, s);
-            d.cycle(c, 0.0f, 32.0f, fold, fold ? 32 : 0);
+            d.cycle(c, 0.0f, 32.0f);
         }
     };
     // the pattern is the candidates' (here the stage D events'), never the kick events'
     Drive sn(0, false);
-    drive(sn, every32(21), every32(13), onKick.data());
+    drive(sn, every32(21), every32(13));
     CHECK(sn.bins() == one(13), "the kick events aren't the pattern: %s", str(sn.bins()).c_str());
     // the kick it doesn't predict is a miss in the history every cycle, and never costs the lock
     CHECK(sn.pl.locked() && sn.pl.hits() == 8 && sn.pl.historyLength() == 16, "an unpredicted kick is a miss: %d/%d",
           sn.pl.hits(), sn.pl.historyLength());
-    // the fold on the kicks locks: its check reads the gated kicks only, so stage D's events aren't its misses
-    CHECK(sn.pl.foldLocked() && sn.pl.foldHits() == 16, "the fold's lock stays on the kicks: %d/%d", sn.pl.foldHits(),
-          sn.pl.foldHistoryLength());
     // no kicks at all: stage D's own events are the hits
     Drive alone;
-    drive(alone, none, every32(13), nullptr);
+    drive(alone, none, every32(13));
     CHECK(alone.bins() == one(13) && alone.pl.locked() && alone.pl.hits() == 16, "stage D's events confirm: %d/%d",
           alone.pl.hits(), alone.pl.historyLength());
     // a kick 1 to 3 frames either side of the stage D event is the same hit; 4 frames away it is its own
     for (int off = -4; off <= 4; off++) {
         Drive d(0, false);
-        drive(d, every32((uint32_t)(13 + off)), every32(13), nullptr);
+        drive(d, every32((uint32_t)(13 + off)), every32(13));
         const bool same = off >= -3 && off <= 3;
         CHECK(d.bins() == one(13) && d.pl.locked() && d.pl.hits() == (same ? 16 : 8),
               "a kick %d frames from the event: %d/%d", off, d.pl.hits(), d.pl.historyLength());
@@ -1190,17 +1061,12 @@ int main() {
     testTooFewEpochs();
     testNeverReadsTheStart();
     testSilence();
-    testLockOnOff(PatternLockSignal::LOCK_OFF);
-    testLockOnOff(3);
-    testKicksNearTheCycleBoundaryCount();
     testARunOpenAtAReportWaits();
     testMatching();
     testNextHit();
     testClockWrap();
     testFrameJump();
-    testFoldBins();
-    testFoldLock();
-    testFoldOffset();
+    testHitOffset();
     testRecordFields();
     testRecordText();
     testOneMatchWindow();

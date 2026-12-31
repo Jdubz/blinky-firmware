@@ -4,6 +4,7 @@
 // kind, not sample for sample), placed on a 16-step grid and mixed at -10 dBFS RMS, then the device's -50 dB.
 // Used by l7_step.cpp (4f's A7) and tatum_period_scene.cpp (H2's scenes).
 
+#include <algorithm>
 #include <cmath>
 #include <vector>
 
@@ -38,6 +39,34 @@ inline std::vector<double> hat(gate::Noise& rng) {
         x[i] = 0.25 * (d1[i] - (i ? d1[i - 1] : 0.0)) * std::exp(-t / 0.015);
     }
     return x;
+}
+
+// synth.py's room: a kick the hit score knows, with a noise layer (once differenced, so without lows; decaying at 0.05 s),
+// and pink noise (white through Kellet's three-pole filter) of RMS 0.05 to lay it over. In digital silence the score
+// puts every bare kick near 0, and the pattern lock has no kick to predict.
+inline std::vector<double> roomKick(gate::Noise& rng) {
+    std::vector<double> x = kick(rng);
+    double last = 0.0;
+    for (size_t i = 0; i < x.size(); i++) {
+        const double w = rng.uniform() * std::sqrt(1.5);   // its difference has unit RMS
+        x[i] += 0.35 * (w - last) * std::exp(-static_cast<double>(i) / SR / 0.05);
+        last = w;
+    }
+    return x;
+}
+inline void addRoom(std::vector<double>& x, gate::Noise& rng) {
+    std::vector<double> p(x.size());
+    double b0 = 0.0, b1 = 0.0, b2 = 0.0, ss = 0.0;
+    for (double& v : p) {
+        const double w = rng.uniform();
+        b0 = 0.99765 * b0 + w * 0.0990460;
+        b1 = 0.96300 * b1 + w * 0.2965164;
+        b2 = 0.57000 * b2 + w * 1.0526913;
+        v = b0 + b1 + b2 + w * 0.1848;
+        ss += v * v;
+    }
+    const double g = 0.05 / std::sqrt(ss / static_cast<double>(std::max<size_t>(p.size(), 1)));
+    for (size_t i = 0; i < x.size(); i++) x[i] += g * p[i];
 }
 
 // A mix buffer of `seconds`: hits added at their sample (rounded), cut at the end.

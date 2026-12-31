@@ -685,7 +685,7 @@ index 950c414..689c57d 100644
 +//   onCycle     every phase wrap: S3 section memory over the previous cycle, following S1's lock (4.7), the
 +//               pattern-sequence table over S3's cycles (4.18 form (b), PatternSequence.h) and the cycle choice
 +//               (4.24, CycleChoice.h: bar-length predictions beside S3's, scored by their realised F)
- //   onPattern   every PLP analysis: fold peakiness (4.10)
+ //   onPattern   every cycle with a pattern, after onCycle: its peakiness (4.10)
  //   onSnareFrame every spectral frame: the snare score on the un-biased shadow picker's candidates (SnareScore.h;
  //               SNARE_DETECTION_RESEARCH_2026_12.md section 9, stage D), reported only
 @@ -42,8 +42,10 @@

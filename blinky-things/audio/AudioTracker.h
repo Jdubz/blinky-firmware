@@ -189,7 +189,6 @@ public:
     void setKickEvidenceForTest(bool on) { rhythmSignals_.setKickEvidence(on); }
     void setKickGateForTest(bool on) { rhythmSignals_.setKickGate(on); }
     void setSnareForTest(bool on) { rhythmSignals_.setSnare(on); }
-    void setPatternLockOffForTest(int n) { rhythmSignals_.setPatternLockOff(n); }
     using RhythmOverrideHook = float (*)(void* ctx, int src, float value);
     void setRhythmOverrideHook(RhythmOverrideHook hook, void* ctx) { rhythmOverrideHook_ = hook; rhythmOverrideCtx_ = ctx; }
     // Test hook (plan 4.16, the hi-hat grid's what-if): once per decision, after pass 1 has listed its candidates and

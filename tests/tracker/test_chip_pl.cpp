@@ -11,9 +11,9 @@
 //      lines refused.
 //   4. The records: a record sent again read once, a repeat that differs refused; the lost spans and in-span test by
 //      hand; each cycle placed as the host places it (start within 4 ms of its host time, period within 20 us, bin j
-//      at j / n of it, the fold on the same start).
+//      at j / n of it).
 //   5. A run on a synthetic review (a 2 s bar, kicks at 0, 0.75, 1.0 s, snares at 0.5, 1.5 s; 16ths of 125 ms): the
-//      signal on the anchors scores PL above 0.5 on both readings, the fold half a 16th off them about 0; the span
+//      signal on the anchors scores PL above 0.5 on both readings, half a 16th off them about 0; the span
 //      from seek + 10 s to seek + duration - lag; 3 of 44 records lost (past 5%) fails, one lost is scored; a record of
 //      another predictor fails the run; 2 records lost after the warm-up skip their
 //      span (its anchors don't-care): PL within 0.01 of the full run's.
@@ -95,9 +95,7 @@ struct CycleSpec {
     double hs, hp;   // host start and period (s)
     std::vector<long long> bins;
     int n;
-    std::vector<long long> fold;
-    int fn;
-    int lock, foldLock;
+    int lock;
     int variant;
 };
 
@@ -124,8 +122,7 @@ static Stream recStream(const Chip& chip, const std::vector<CycleSpec>& cycles, 
         reps.push_back({frame, Value::array({Value::integer(static_cast<long long>(k) + 1), Value::integer(c.variant),
                                              Value::integer(frame), Value::integer(std::llround(back * Q16)),
                                              Value::integer(std::llround(c.hp / chip.k * Q16)), Value::integer(c.lock),
-                                             Value::integer(c.n), Value(hexmask(c.bins, c.n)), Value::integer(c.fn),
-                                             Value(hexmask(c.fold, c.fn)), Value::integer(c.foldLock)})});
+                                             Value::integer(c.n), Value(hexmask(c.bins, c.n))})});
     }
     Stream s;
     double h = chip.c + 0.02;
@@ -221,10 +218,9 @@ static bs::Truth synthTruth() {
 
 constexpr double SEEK = 5.0, DUR = 90.0, LAG_MS = 250.0;   // seek - lag on the 1/64 bar grid (31.25 ms)
 
-// A run whose chip's records predict the anchors (signal) and the anchors half a 16th later (fold) through cycles of
-// one bar (64 bins of 31.25 ms) from host 0.25 s (track 5 s, a bar line); `drop` records lost from the drop_at-th on; `odd` a record
+// A run whose chip's records predict the anchors, `late` bins later, through cycles of one bar (64 bins of 31.25 ms) from host 0.25 s (track 5 s, a bar line); `drop` records lost from the drop_at-th on; `odd` a record
 // of another predictor (-1: none).
-static Value runRecord(int run, int drop = 0, int dropAt = 10, int odd = -1) {
+static Value runRecord(int run, int drop = 0, int dropAt = 10, int odd = -1, int late = 0) {
     const bs::Truth t = synthTruth();
     const std::vector<double>& at = t.anchors.t;
     const double lag = LAG_MS / 1000.0;
@@ -232,15 +228,13 @@ static Value runRecord(int run, int drop = 0, int dropAt = 10, int odd = -1) {
     std::vector<CycleSpec> cyc;
     for (int k = 0; k < static_cast<int>(DUR / BAR) - 1; k++) {
         const double hs = 0.25 + k * BAR, ts = hs - lag + SEEK;
-        std::vector<long long> sb, fb;
+        std::vector<long long> sb;
         for (double x : at)
             if (x >= ts && x < ts + BAR) {
-                sb.push_back(std::llround((x - ts) / BAR * nb) % nb);
-                fb.push_back((std::llround((x - ts) / BAR * nb) + 2) % nb);   // half a 16th (2 bins, 62.5 ms) late
+                sb.push_back((std::llround((x - ts) / BAR * nb) + late) % nb);
             }
         std::sort(sb.begin(), sb.end());
-        std::sort(fb.begin(), fb.end());
-        cyc.push_back({hs, BAR, sb, nb, fb, nb, 1, 0, k == odd ? 5 : P});
+        cyc.push_back({hs, BAR, sb, nb, 1, k == odd ? 5 : P});
     }
     Stream s = recStream(Chip(), cyc, DUR, static_cast<std::uint64_t>(run));
     if (drop) {
@@ -341,7 +335,7 @@ static void testFrameClock() {
 // ---- 4: the records ----
 static std::vector<CycleSpec> steady(int n, double start = 2.0, double period = 0.5) {
     std::vector<CycleSpec> out;
-    for (int k = 0; k < n; k++) out.push_back({start + k * period, period, {0, 16, 40}, 64, {8}, 32, k >= 3, 0, P});
+    for (int k = 0; k < n; k++) out.push_back({start + k * period, period, {0, 16, 40}, 64, k >= 3, P});
     return out;
 }
 
@@ -382,7 +376,7 @@ static void testRecords() {
           "in the span: [lo, hi)");
     CHECK(cpl::lostSpans({rs[0], rs[1]}, fc).empty(), "no gap, no span");
 
-    // each cycle placed as the host places it: 30 cycles of 0.5 s from 2 s, 64 bins, a fold of 32
+    // each cycle placed as the host places it: 30 cycles of 0.5 s from 2 s, 64 bins
     const Chip chip(0.0);
     const auto cyc = steady(30);
     const Stream st = recStream(chip, cyc, 20.0);
@@ -391,27 +385,25 @@ static void testRecords() {
     for (long long f : st.sf) sf.push_back(Value::integer(f));
     const auto clk = cpl::frameClock(st.t, &sf, "x");
     const auto out = cpl::recordCycles(rr, clk);
-    bool ok = rr.size() == 30 && out.sig.size() == 30;
+    bool ok = rr.size() == 30 && out.size() == 30;
     for (size_t k = 0; ok && k < cyc.size(); k++) {
-        const auto& g = out.sig[k];
-        const auto& f = out.fold[k];
+        const auto& g = out[k];
         ok = std::fabs(g.start - cyc[k].hs) <= 0.004 && std::fabs(g.period - cyc[k].hp) < 2e-5 && g.nb == 64 &&
-             g.times.size() == 3 && f.start == g.start && f.nb == 32 && f.times.size() == 1;
+             g.times.size() == 3;
         for (size_t j = 0; ok && j < 3; j++)
             ok = std::fabs(g.times[j] - g.start - static_cast<double>(cyc[k].bins[j]) / 64.0 * g.period) < 1e-9;
-        ok = ok && std::fabs(f.times[0] - f.start - 8.0 / 32.0 * f.period) < 1e-9;
     }
-    CHECK(ok, "the cycles as the host places them (first start %.4f against %.4f)", out.sig[0].start, cyc[0].hs);
+    CHECK(ok, "the cycles as the host places them (first start %.4f against %.4f)", out[0].start, cyc[0].hs);
 }
 
 // ---- 5: a run on the synthetic review ----
 static void testRun() {
     const bs::Truth t = synthTruth();
     const cpl::ChipScore full = scoreRun(runRecord(1), fileFor(1), t);
-    CHECK(!full.error && full.sig.PL[0] > 0.5 && full.sig.PL[1] > 0.5 && std::fabs(full.fold.PL[0]) < 0.1 &&
-              full.lag.source == "measured",
-          "the signal on the anchors: PL %.3f %.3f, the fold off them %.3f (%s)", full.sig.PL[0], full.sig.PL[1],
-          full.fold.PL[0], full.error ? full.error->c_str() : "");
+    CHECK(!full.error && full.sig.PL[0] > 0.5 && full.sig.PL[1] > 0.5 && full.lag.source == "measured",
+          "on the anchors: PL %.3f %.3f (%s)", full.sig.PL[0], full.sig.PL[1], full.error ? full.error->c_str() : "");
+    const cpl::ChipScore off = scoreRun(runRecord(1, 0, 10, -1, 2), fileFor(1), t);   // half a 16th (62.5 ms) late
+    CHECK(!off.error && std::fabs(off.sig.PL[0]) < 0.1, "half a 16th off the anchors: PL %.3f", off.sig.PL[0]);
     CHECK(full.tFrom == SEEK + 10.0 && full.end == SEEK + DUR - LAG_MS / 1000.0 && full.records == 44 && full.lost == 0,
           "the span %.3f-%.3f, %lld records", full.tFrom, full.end, full.records);
     // 3 of 44 lost: past 5%

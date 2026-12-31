@@ -41,7 +41,6 @@
 // The pattern lock signal (plan 4.27, RhythmSignals' PatternLockSignal; reported only): the rows end with
 //   pl_lock,pl_hits,pl_n,pl_next,pl_nmask (the lock, the hits among its last n <= 16 outcomes, the frames to the next
 //   predicted hit, nan when none, and the predicted bins of the cycle in force).
-//   --pl-lock-off=N  the misses in a row that turn the fold's lock off (default 8)
 //   --pl-fill=off|on  the pattern lock's gaps filled from hits repeated a bar apart (plan 5.3m; the chips' setting
 //                    plfill, default off).
 //   --pl-dump=PATH  after each cycle call: frame,back,period,len,lock,hits,n,run_splits|the predicted bins (indices < len)
@@ -251,7 +250,7 @@ int usage() {
         "  --vote-dump=PATH  S2's kick+snare vote at each decision (item 8's vote series; needs --signals-trace)\n"
         "  --s3-events=kicks|high|snare  the events S3 learns (plan 4.28; high and snare need --no-kick-gate=1)\n"
         "  --s3-couple-dump=PATH | --s3-couple-from=PATH  record / replay S3's couplings (S1's re-open, restarts)\n"
-        "  --pl-dump=PATH --pl-lock-off=N\n"
+        "  --pl-dump=PATH\n"
         "  --pl-record=PATH  the pattern lock signal (plan 4.27)\n"
         "  --level-dump=PATH  each frame's rhythm source 2 (its level) beside the mic's (plan 11)\n"
         "  --tatum-dump=PATH --tatum-decisions=PATH --tatum-filter=N [--tatum-filter-dump=PATH]  the hi-hat grid\n"
@@ -685,14 +684,14 @@ void hook(char kind, uint32_t frame, const float* v, int nv) {
     if (kind == 'E' && nv == 6) {
         const double before = v[0], P = v[1], off = v[2], w = v[3], corr = v[4], sAfter = v[5];
         if (dump) std::fprintf(dump, "E,%u,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g", frame, before, P, off, w, corr, sAfter);
-        // the live offset: the nearest predicted kick to the phase before, the fold's bins at j P / n and one cycle
+        // the live offset: the nearest predicted hit to the phase before, the pattern's bins at j P / n and one cycle
         // either side
         const PatternLockSignal& pl = tracker->getRhythmSignals().patternLock();
-        const int nb = pl.foldLen();
+        const int nb = pl.len();
         bool found = false, isOne = false;   // isOne: off is the distance to a predicted kick
         double best = 0.0;
         for (int j = 0; j < nb; j++) {
-            if (!pl.foldPredicted(j)) continue;
+            if (!pl.predicted(j)) continue;
             for (int k = -1; k <= 1; k++) {
                 const double d = before * P - ((double)j * P / nb + k * P);
                 isOne = isOne || std::fabs(off - d) <= 1e-3;
@@ -1231,7 +1230,6 @@ static const char* g_plDump = nullptr;        // --pl-dump=PATH: the pattern loc
 static const char* g_nudgeOut = nullptr;      // --nudge-out=PATH: the hit nudge's own reports (ESP32-S3 builds)
 static const char* g_nudgeDump = nullptr;     // --nudge-dump=PATH: each cycle's estimate and trust signals (the hit nudge model)
 static const char* g_plRecord = nullptr;      // --pl-record=PATH: its cycle record after each cycle call (the stream's)
-static double g_plLockOff = -1.0;             // --pl-lock-off=N
 static int g_plFill = -1;                     // --pl-fill=off|on (plan 5.3m; the setting plfill); -1: not given
 static unsigned g_plViolations = 0;           // the pattern lock signal's invariants, checked as the harness runs
 static const char* g_voteDump = nullptr;      // --vote-dump=PATH: S2's kick+snare vote at each decision (item 8)
@@ -1380,20 +1378,12 @@ void slotDump(const float* in, const RhythmSignals& r) {
     }
 }
 // The cycle record against the signal it reports (plan 4.27): read consistently after the call, every field the
-// signal's own, the masks bit for bit, the fold within its bins.
+// signal's own, the mask bit for bit.
 bool recordOk(const PatternLockSignal& pl, uint32_t frame, PatternLockSignal::Record& rec) {
     if (!pl.record(rec)) return false;
-    bool ok = rec.cycle == pl.cycles() && rec.frame == frame && rec.len == pl.len() && rec.locked == pl.locked() &&
-              rec.foldLocked == pl.foldLocked() && rec.foldLen == pl.foldLen() &&
-              rec.foldLen >= 0 && rec.foldLen <= PatternLockSignal::MAX_BINS && pl.foldRefused() == 0 &&
-              (rec.foldLen >= 3 || [&] {
-                  for (int j = 0; j < rec.foldLen; j++)
-                      if (pl.foldPredicted(j)) return false;
-                  return true;
-              }());
+    bool ok = rec.cycle == pl.cycles() && rec.frame == frame && rec.len == pl.len() && rec.locked == pl.locked();
     for (int j = 0; ok && j < PatternLockSignal::MASK_BYTES * 8; j++) {
-        const bool m = (rec.mask[j >> 3] >> (j & 7)) & 1u, f = (rec.fold[j >> 3] >> (j & 7)) & 1u;
-        ok = m == pl.predicted(j) && f == pl.foldPredicted(j);
+        ok = (((rec.mask[j >> 3] >> (j & 7)) & 1u) != 0) == pl.predicted(j);
     }
     return ok;
 }
@@ -1427,12 +1417,10 @@ void plDump(const float* in, const RhythmSignals& r) {
     PatternLockSignal::Record rec;
     if (len < 1 || len > PatternLockSignal::MAX_BINS || pl.cycleFrame() != frame || pl.hits() > pl.historyLength() ||
         pl.historyLength() > PatternLockSignal::HIST || (len < 3 && pl.predictedCount() > 0) ||
-        pl.foldHits() > pl.foldHistoryLength() || pl.foldHistoryLength() > PatternLockSignal::HIST ||
         !recordOk(pl, frame, rec)) {
-        std::fprintf(stderr, "pattern lock invariant: frame %u len %d cycle %u hits %d n %d predicted %d fold %d/%d "
-                     "refused %u\n", static_cast<unsigned>(frame), len, static_cast<unsigned>(pl.cycleFrame()),
-                     pl.hits(), pl.historyLength(), pl.predictedCount(), pl.foldHits(), pl.foldHistoryLength(),
-                     static_cast<unsigned>(pl.foldRefused()));
+        std::fprintf(stderr, "pattern lock invariant: frame %u len %d cycle %u hits %d n %d predicted %d\n",
+                     static_cast<unsigned>(frame), len, static_cast<unsigned>(pl.cycleFrame()),
+                     pl.hits(), pl.historyLength(), pl.predictedCount());
         g_plViolations++;
     } else if (plRecOut) {
         char buf[PatternLockSignal::RECORD_CHARS];
@@ -1826,7 +1814,6 @@ int main(int rawArgc, char** rawArgv) {
             else if (std::strncmp(a, "--no-kick-evidence=", 19) == 0) g_noKickEvidence = v;
             else if (std::strncmp(a, "--no-kick-gate=", 15) == 0) g_noKickGate = v;
             else if (std::strncmp(a, "--no-snare=", 11) == 0) g_noSnare = v;
-            else if (std::strncmp(a, "--pl-lock-off=", 14) == 0) g_plLockOff = v;
             else if (std::strncmp(a, "--slot-clear-on-switch=", 23) == 0) g_slotClear = v;
             else if (std::strncmp(a, "--beat-gate-trust=", 18) == 0) g_beatGateTrust = v;
             else if (std::strncmp(a, "--onset-max-frames=", 19) == 0) g_onsetMaxFrames = v;
@@ -1903,7 +1890,6 @@ int main(int rawArgc, char** rawArgv) {
     if (g_noKickEvidence > 0) tracker.setKickEvidenceForTest(false);
     if (g_noKickGate > 0) tracker.setKickGateForTest(false);
     if (g_noSnare > 0) tracker.setSnareForTest(false);
-    if (g_plLockOff > 0) tracker.setPatternLockOffForTest(static_cast<int>(g_plLockOff));
     if (g_plFill >= 0) tracker.patternLockFill = g_plFill == 1;
     if (g_snareDump) {
         SnareDump::out = std::fopen(g_snareDump, "w");

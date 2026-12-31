@@ -1,7 +1,7 @@
 #pragma once
 // S5, phase synchrony (docs/COUPLED_RHYTHM_PLAN_2026_12.md 4.8; reported only). Large & Jones 1999's synchrony
 // (their attentional oscillator's phase-coupling term) in time units, as B-Keeper's accuracy measure uses it: each
-// un-biased kick event's signed offset from the nearest kick position the tracker's fold predicts, clamped to
+// un-biased kick event's signed offset from the nearest hit the pattern lock predicts, clamped to
 // +-100 ms, moves
 //   s   <- s - ETA (s - cos(pi u)),  capped at CAP   (u = offset / 100 ms in [-1, 1]: 1 on the position, -1 at or
 //                                                     beyond the clamp)
@@ -10,7 +10,7 @@
 // the two don't count it twice, and it keeps no clock, so after any gap the next update depends only on the state
 // before it. The offset beyond the clamp counts as the clamp in both averages (a consistently late event moves dMs by
 // the clamp, not by nothing; the reference skipped them until 2026-12-08). RhythmSignals feeds it
-// (PatternLockSignal::foldOffset gives the offset). No NaN (-Ofast): "not measured" is has(). 12 B.
+// (PatternLockSignal::hitOffset gives the offset). No NaN (-Ofast): "not measured" is has(). 12 B.
 
 #include <math.h>
 #include <stdint.h>

@@ -1571,13 +1571,9 @@ void AudioTracker::signalsCycle(float period, uint32_t laterAccents) {
     // The pattern lock's fold uses the tracker's scratch: never in use across calls (all on this task).
     // cppcheck-suppress knownConditionTrueFalse  // equal today; the assert guards a later change
     static_assert(PatternLockSignal::MAX_BINS <= MAX_PATTERN_LEN, "the pattern lock's fold fits the scratch buffers");
-    // and the tracker's pattern fits the pattern lock's reference mask (its predicted bins at this report)
-    // cppcheck-suppress knownConditionTrueFalse  // equal today; the assert guards a later change
-    static_assert(MAX_PATTERN_LEN <= PatternLockSignal::MAX_BINS, "the tracker's pattern fits the pattern lock's mask");
     rhythmSignals_.setPatternLockFill(patternLockFill);
     const uint32_t pl0 = RsProfile::acc()[RsProfile::PATTERN_LOCK];
-    rhythmSignals_.onCycle(signalFrame_, back, period, scratchRaw_, scratchVar_,
-                           nullptr, 0);
+    rhythmSignals_.onCycle(signalFrame_, back, period, scratchRaw_, scratchVar_);
     takePattern();
     // Fold peakiness of the pattern the coming cycle is predicted with (at the cycle start: plan 4a found it a
     // better trust input there than at each analysis).

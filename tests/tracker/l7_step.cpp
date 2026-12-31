@@ -5,7 +5,9 @@
 // A7 (plan 3.2), synthesized here in C++ as tests/tracker/synth.py's scenario builds it (no Python: CLAUDE.md, "C++
 // Only"): four-on-the-floor at 128 BPM (kicks on steps 0, 4, 8, 12, closed hats on 2, 6, 10, 14), 12 bars, then 16 bars
 // with every kick 40 ms late (2.5 frames), then 4 bars as before: 60 s, the mix at -10 dBFS RMS, then the device's
-// -50 dB. The sounds are synth.py's (a 120 -> 50 Hz kick with a noise click, a twice-differenced noise hat); the noise
+// -50 dB. The scene is synth.py's A7+room (a 120 -> 50 Hz kick with a noise click and a noise layer, a twice-
+// differenced noise hat, quiet pink noise under it all: S5 weighs by the lock's own pattern, so the lock must know the
+// kicks); the noise
 // is SplitMix64's (gate_io.h), not numpy's, so the audio matches synth.py's in kind, not sample for sample. Seeds 0-3.
 //
 // The residual is the phase's error at each kick, known by construction: the kicks' times are the synthesis's, so the
@@ -60,7 +62,7 @@ struct A7 {
 
 A7 synthA7(uint64_t seed) {
     gate::Noise rng(0x4F37A7ull * 1000003ull + seed);
-    const std::vector<double> K = scene::kick(rng), H = scene::hat(rng);
+    const std::vector<double> K = scene::roomKick(rng), H = scene::hat(rng);
     const double beat = 60.0 / BPM, bar = 4.0 * beat, step16 = beat / 4.0;
     A7 a;
     a.step = 12 * bar;
@@ -68,6 +70,7 @@ A7 synthA7(uint64_t seed) {
     a.duration = a.end + 4 * bar;   // 60 s
     a.beat = beat;
     scene::Mix m(a.duration);
+    scene::addRoom(m.x, rng);
     for (int b = 0; b < 32; b++) {
         const double t0 = b * bar;
         const double shift = (b >= 12 && b < 28) ? SHIFT_S : 0.0;

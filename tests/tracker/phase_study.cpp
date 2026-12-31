@@ -8,17 +8,16 @@
 //   today         today's phase (--phase-s5=off)
 //   4f            4f on (--phase-s5=on)
 //   4f events     the event coupling with today's fold pull (--phase-s5=events): secondary
-// T2 and T3 read only the phase and the fold.
+// T2 reads only the phase.
 //
 // Per track and row: each record a cycle on the labels' clock (tests/tracker/pl_cycles.h, at the kick events' known lag
 // 0.0217 s), from the warm-up (10 s) to the run's end:
 //   T2     phase stability (phase_metrics.h): the human kicks' phase lock at the rows' phase, less a random-row null,
 //          per 4 s window, the mean over windows;
-//   T3     next-cycle kick prediction: the fold's predicted bins at each cycle (placeFoldCycles: the tracker's pattern
-//          then) against the human kicks, +-50 ms one to one, the micro F over the scorer's 4 s windows (plan 6:
+//   T3     next-cycle kick prediction: the predicted bins of each cycle against the human kicks, +-50 ms one to one, the micro F over the scorer's 4 s windows (plan 6:
 //          pattern_lock at h = 1 on the kicks, no null);
 //   PL_f   the signal's pattern lock (score_cycles' composition: the anchors, the label breaks, the don't-care set,
-//          the exact rot-16ths chance level), reading f; and the fold's (placeFoldCycles);
+//          the exact rot-16ths chance level), reading f;
 //   the harness's [PHASE-S5] line: the events read, those corrected, the mean w, |offset|, |correction| and fold gain.
 //
 // The decision rule (plan 5.3f; study_stats.h: per track a - b, the mean, the paired bootstrap 95% CI with 10 000
@@ -32,8 +31,8 @@
 //     4f goes to the chips (its setting built, a box job on both chips decides) when a PL row passes and neither T2
 //     nor T3 is lost. Otherwise each miss is judged on its mechanism per track (plan 6, "judge near-misses on
 //     evidence") before any call; nothing is retired.
-//   SECONDARY (Benjamini-Hochberg over the six, none decides): events - today on T2, T3 and PL_f; 4f - events
-//     on PL_f (the fold's weighting); the fold's PL_f, 4f - today and events - today.
+//   SECONDARY (Benjamini-Hochberg over the four, none decides): events - today on T2, T3 and PL_f; 4f - events
+//     on PL_f (the fold's weighting).
 // A track whose number is NaN in either arm is left out of that pair only.
 //
 //   g++ -std=c++17 -O2 -pthread -I<corpus>/cpp -Iblinky-things -Itests/tracker tests/tracker/phase_study.cpp
@@ -102,7 +101,7 @@ struct Cell {
     std::vector<plc::Record> recs;
     double t2 = NAN, t3 = NAN;
     int t2Windows = 0;
-    bs::PatternLock pl, foldPl;
+    bs::PatternLock pl;
     Mech mech;
 };
 
@@ -173,14 +172,11 @@ void runCell(const Track& t, size_t ri, Cell& c, const Args& a, const std::strin
     std::sort(bt.begin(), bt.end());
     const std::vector<double>* dc = tr.minor.empty() ? nullptr : &tr.minor;
     const auto cyc = plc::placeCycles(c.recs, plc::KICK_EVENT_S);
-    const auto fold = plc::placeFoldCycles(c.recs, plc::KICK_EVENT_S);
-    // T3: the fold's predictions against the human kicks (no null, no boundaries, no don't-care)
-    const bs::PatternLock t3 = bs::pattern_lock(fold, tr.kicks, {}, starts, end, 1, {});
+    // T3: the predictions against the human kicks (no null, no boundaries, no don't-care)
+    const bs::PatternLock t3 = bs::pattern_lock(cyc, tr.kicks, {}, starts, end, 1, {});
     c.t3 = bs::micro_f(t3.real, nullptr, 'f');
     c.pl = bs::pattern_lock(cyc, tr.anchors.t, bt, starts, end, 1, {}, nullptr, std::nullopt, bs::TAU_CAP_S, dc,
                             nullptr, tr.q);
-    c.foldPl = bs::pattern_lock(fold, tr.anchors.t, bt, starts, end, 1, {}, nullptr, std::nullopt, bs::TAU_CAP_S, dc,
-                                nullptr, tr.q);
 }
 
 void runTrack(Track& t, const Args& a, const std::string& tmp) {
@@ -208,11 +204,10 @@ Summary pairScalar(const std::vector<Track>& ts, size_t a, size_t b, double Cell
     return summarize(x, y);
 }
 
-Summary pairPl(const std::vector<Track>& ts, size_t a, size_t b, bool fold) {
+Summary pairPl(const std::vector<Track>& ts, size_t a, size_t b) {
     std::vector<double> x, y;
     for (const Track& t : ts) {
-        const bs::PairMicro m = fold ? bs::pair_micro(t.rows[a].foldPl, t.rows[b].foldPl)
-                                     : bs::pair_micro(t.rows[a].pl, t.rows[b].pl);
+        const bs::PairMicro m = bs::pair_micro(t.rows[a].pl, t.rows[b].pl);
         if (std::isfinite(m.a_f) && std::isfinite(m.b_f)) {
             x.push_back(m.a_f);
             y.push_back(m.b_f);
@@ -276,16 +271,16 @@ int main(int argc, char** argv) {
 
         std::printf("4f host screen (plan 5.3f): %zu complete reviews, 60 fps, -50 dB, at the kick events' lag\n\n",
                     ts.size());
-        std::printf("%-28s %-18s %7s %7s %7s %7s | %6s %6s %6s %7s %7s %6s\n", "track", "row", "T2", "T3", "PL_f",
-                    "foldPL", "events", "corr", "w", "|off|ms", "|c|ms", "gain");
+        std::printf("%-28s %-18s %7s %7s %7s | %6s %6s %6s %7s %7s %6s\n", "track", "row", "T2", "T3", "PL_f",
+                    "events", "corr", "w", "|off|ms", "|c|ms", "gain");
         Value tracksJ = Value::object();
         for (const Track& t : ts) {
             Value tj = Value::object();
             for (size_t ri = 0; ri < ROWS.size(); ri++) {
                 const Cell& c = t.rows[ri];
-                const double pl = c.pl.micro[0].PL, fpl = c.foldPl.micro[0].PL;
-                std::printf("%-28s %-18s %7.4f %7.4f %7.4f %7.4f | %6.0f %6.0f %6.3f %7.2f %7.2f %6.4f\n",
-                            ri == 0 ? t.stem.c_str() : "", ROWS[ri].name, c.t2, c.t3, pl, fpl, c.mech.events,
+                const double pl = c.pl.micro[0].PL;
+                std::printf("%-28s %-18s %7.4f %7.4f %7.4f | %6.0f %6.0f %6.3f %7.2f %7.2f %6.4f\n",
+                            ri == 0 ? t.stem.c_str() : "", ROWS[ri].name, c.t2, c.t3, pl, c.mech.events,
                             c.mech.corrected, c.mech.meanW, c.mech.meanOff, c.mech.meanCorr, c.mech.meanGain);
                 Value cj = Value::object();
                 cj.set("T2", num(c.t2));
@@ -295,7 +290,6 @@ int main(int argc, char** argv) {
                 cj.set("PL_u", num(c.pl.micro[1].PL));
                 cj.set("F_f", num(c.pl.micro[0].F));
                 cj.set("F0_f", num(c.pl.micro[0].F0));
-                cj.set("fold_PL_f", num(fpl));
                 cj.set("events", num(c.mech.events));
                 cj.set("corrected", num(c.mech.corrected));
                 cj.set("mean_w", num(c.mech.meanW));
@@ -315,7 +309,7 @@ int main(int argc, char** argv) {
         std::vector<Test> prim = {
             {"T2: 4f - today", pairScalar(ts, FOUR_F, TODAY, &Cell::t2), false},
             {"T3: 4f - today", pairScalar(ts, FOUR_F, TODAY, &Cell::t3), false},
-            {"PL_f: 4f - today", pairPl(ts, FOUR_F, TODAY, false), true},
+            {"PL_f: 4f - today", pairPl(ts, FOUR_F, TODAY), true},
         };
         std::vector<double> ps;
         for (const Test& x : prim) ps.push_back(x.s.p);
@@ -342,15 +336,13 @@ int main(int argc, char** argv) {
         std::vector<Test> sec = {
             {"T2: events - today", pairScalar(ts, EVENTS, TODAY, &Cell::t2), false},
             {"T3: events - today", pairScalar(ts, EVENTS, TODAY, &Cell::t3), false},
-            {"PL_f: events - today", pairPl(ts, EVENTS, TODAY, false), true},
-            {"PL_f: 4f - events", pairPl(ts, FOUR_F, EVENTS, false), true},
-            {"fold PL_f: 4f - today", pairPl(ts, FOUR_F, TODAY, true), true},
-            {"fold PL_f: events - today", pairPl(ts, EVENTS, TODAY, true), true},
+            {"PL_f: events - today", pairPl(ts, EVENTS, TODAY), true},
+            {"PL_f: 4f - events", pairPl(ts, FOUR_F, EVENTS), true},
         };
         std::vector<double> sp;
         for (const Test& x : sec) sp.push_back(x.s.p);
         const std::vector<double> sq = pls::bh(sp);
-        std::printf("\nSECONDARY (Benjamini-Hochberg over the six, none decides)\n");
+        std::printf("\nSECONDARY (Benjamini-Hochberg over the four, none decides)\n");
         Value secJ = Value::object();
         for (size_t k = 0; k < sec.size(); k++) {
             sec[k].s.q = sq[k];

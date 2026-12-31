@@ -9,7 +9,7 @@
  *      predictions).
  *   3. The fold's gain: g0 under OFF and EVENTS; g0 (1 - w) under ON: 0.3 at w = 0, 0.015 at the cap (its 5% floor).
  *   4. The live offset: the nearest predicted bin (j P / n) and its copies one cycle either side, a tie to the earlier
- *      position; none without a fold or a period.
+ *      position; none without a pattern or a period.
  *   5. The closed loop with the fold's pull off: events every period at a constant d0 from the prediction; each event
  *      reads w before its own update, moves the phase by the coupling, and the next event's offset is d less the
  *      correction. The offsets equal the recurrence computed here in double (S5's update and the sine coupling,
@@ -90,11 +90,11 @@ static void testFoldGain() {
           PS::foldGain(PS::ON, 0.3f, PS::CAP));
 }
 
-struct Fold {
+struct Pattern {
     int n;
     std::vector<int> bins;
-    int foldLen() const { return n; }
-    bool foldPredicted(int j) const {
+    int len() const { return n; }
+    bool predicted(int j) const {
         for (int b : bins)
             if (b == j) return true;
         return false;
@@ -102,17 +102,17 @@ struct Fold {
 };
 
 static void testLiveOffset() {
-    const Fold beat{30, {0}}, bar{60, {0, 15, 30, 45}};
+    const Pattern beat{30, {0}}, bar{60, {0, 15, 30, 45}};
     float off = 99.0f;
     CHECK(PS::liveOffset(beat, 2.5f, 30.0f, off) && near(off, 2.5), "2.5 frames late: %g", off);
     CHECK(PS::liveOffset(beat, 28.0f, 30.0f, off) && near(off, -2.0), "2 frames before the next cycle's: %g", off);
     CHECK(PS::liveOffset(beat, 15.0f, 30.0f, off) && near(off, 15.0), "a tie: the earlier position (+15), got %g", off);
     CHECK(PS::liveOffset(bar, 31.0f, 60.0f, off) && near(off, 1.0), "the bar's third kick: %g", off);
     CHECK(PS::liveOffset(bar, 59.0f, 60.0f, off) && near(off, -1.0), "the next bar's first: %g", off);
-    CHECK(PS::liveOffset(Fold{32, {4}}, 0.5f, 64.0f, off) && near(off, -7.5), "bin 4 of 32 at 8 frames: %g", off);
-    const Fold none{0, {}};
-    CHECK(!PS::liveOffset(none, 3.0f, 30.0f, off), "no fold: none");
-    CHECK(!PS::liveOffset(Fold{30, {}}, 3.0f, 30.0f, off), "no predicted bin: none");
+    CHECK(PS::liveOffset(Pattern{32, {4}}, 0.5f, 64.0f, off) && near(off, -7.5), "bin 4 of 32 at 8 frames: %g", off);
+    const Pattern none{0, {}};
+    CHECK(!PS::liveOffset(none, 3.0f, 30.0f, off), "no pattern: none");
+    CHECK(!PS::liveOffset(Pattern{30, {}}, 3.0f, 30.0f, off), "no predicted bin: none");
     CHECK(!PS::liveOffset(beat, 3.0f, 0.0f, off), "no period: none");
 }
 

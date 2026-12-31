@@ -6,7 +6,7 @@
 //   onFrame     every spectral frame: un-biased kick (bass-flux) and high-band events, gated on un-biased
 //               SuperFlux onsets ("music present", plan 4.4), and the kick evidence (4.25, KickEvidence.h: is each kick
 //               event a percussive column above the kick band or a bass note?); S5 phase synchrony (4.8, Synchrony.h): each
-//               kick event against the nearest kick position the tracker's fold predicts (the pattern lock's reference);
+//               kick event against the nearest hit the pattern lock predicts;
 //               the pumping score (4.19, Pumping.h): each kick event's pad-band dip after it, and whether pumping is in
 //               force
 //   onDecision  every tempo decision: S1 period supervisor (plan 4.5), S2 agreement of the votes with the
@@ -16,7 +16,7 @@
 //   onCycle     every phase wrap: S3 section memory over the previous cycle, following S1's lock (4.7). The
 //               pattern-sequence table (4.18) and the cycle choice (4.24) that rode on S3's cycles were removed
 //               2026-12-08: neither beat the fold's own rule on the same kick input (plan section 9)
-//   onPattern   every PLP analysis: fold peakiness (4.10)
+//   onPattern   every cycle with a pattern, after onCycle: its peakiness (4.10)
 //   onSnareFrame every spectral frame: the snare score on the un-biased shadow picker's candidates (SnareScore.h;
 //               SNARE_DETECTION_RESEARCH_2026_12.md section 9, stage D), reported only
 //   onPick      each picked onset, before that frame's onSnareFrame: the onset verifier gives it the hit score (pHit) of
@@ -238,10 +238,8 @@ public:
         if (!on) { snare_.reset(); pickFill_ = 0; }
     }
 
-    // The pattern lock signal (plan 4.27): predicted hits, the lock and its history. A host and test switch: the misses
-    // that turn the fold's lock off.
+    // The pattern lock signal (plan 4.27): predicted hits, the lock and its history.
     const PatternLockSignal& patternLock() const { return pl_; }
-    void setPatternLockOff(int n) { pl_.setLockOff(n); }
     void setPatternLockFill(bool on) { pl_.setFill(on); }   // plan 5.3m, the setting plfill
     // S2's kick+snare vote at a decision (plan 4.6; onDecision's fifth vote): the mode of the merged kick and high-band
     // event intervals, 0 when it abstains. hasEvidence: a kick event at most 2 s back (S1's and S2's evidence gate).
@@ -324,9 +322,9 @@ public:
             kickRejSet(kicks_.head, false);   // the slot the event takes: not rejected (until its decision says so)
             kicks_.push(frame);
             pl_.onKick(frame);
-            // S5 (plan 4.8): the event against the fold's predicted kick positions, the cycle in force
+            // S5 (plan 4.8): the event against the predicted hits, the cycle in force
             float off;
-            if (pl_.foldOffset(frame, off)) {
+            if (pl_.hitOffset(frame, off)) {
                 lastSyncOffMs_ = off * (1000.0f / FPS);
                 sync_.update(lastSyncOffMs_);
             }
@@ -400,11 +398,9 @@ public:
 
     // A phase wrap began a cycle of `periodF` frames `back` frames before `frame` (back = phase x period): S1's
     // pending switch applies, and the cycle that just ended is scored and learned by S3. scratchA, scratchB: two
-    // arrays of PatternLockSignal::MAX_BINS floats the pattern lock's fold may overwrite (AudioTracker's
-    // updatePlpAnalysis buffers, idle here); without them it predicts nothing. fold, foldLen: the pattern the tracker
-    // holds at this report (the one onPattern just read; nullptr: none), the pattern lock's reference.
-    void onCycle(uint32_t frame, float back, float periodF, float* scratchA = nullptr, float* scratchB = nullptr,
-                 const float* fold = nullptr, int foldLen = 0) {
+    // arrays of PatternLockSignal::MAX_BINS floats the pattern lock's fold overwrites; without them
+    // it predicts nothing.
+    void onCycle(uint32_t frame, float back, float periodF, float* scratchA = nullptr, float* scratchB = nullptr) {
 #ifdef BLINKY_HOST_HARNESS
         // A coupled run (restartReplay): the snare score's normaliser restarts where the reference run's S3 signalled a
         // new track, at this call (there, inside scoreCycle below; nothing in between reads the snare score).
@@ -443,7 +439,7 @@ public:
         // without one. Until 2026-12-05 the chip took L after the call, locked or not.
         prevLock_ = (locked_ && (float)(int32_t)(frame - lockFrame_) >= back) ? L_ : 0.0f;
         prevSw_ = switches_;   // the lock's identity: S1's switches so far (S3's "same lock", s3Remap)
-        patternLockCycle(frame, back, periodF, scratchA, scratchB, fold, foldLen);
+        patternLockCycle(frame, back, periodF, scratchA, scratchB);
     }
 
     void onPattern(const float* p, int n) {
@@ -478,10 +474,9 @@ public:
 
 private:
     // The pattern lock's cycle report.
-    void patternLockCycle(uint32_t frame, float back, float periodF, float* scratchA, float* scratchB, const float* fold,
-                          int foldLen) {
+    void patternLockCycle(uint32_t frame, float back, float periodF, float* scratchA, float* scratchB) {
         RsProfScope prof(RsProfile::PATTERN_LOCK);
-        pl_.onCycle(frame, back, periodF, scratchA, scratchB, fold, foldLen);
+        pl_.onCycle(frame, back, periodF, scratchA, scratchB);
     }
 
     // --- online Böck picker (the Python pick_events, causal) ---

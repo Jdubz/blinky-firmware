@@ -9,7 +9,7 @@ ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 INC="${1:-$ROOT/corpus/cpp}"
 OUT="${2:-$ROOT/build}"
 CXX="${CXX:-g++}"
-MUTANTS="1 2 3 4 5 6 7 12 13"
+MUTANTS="1 2 3 4 5 6 7 13"
 [ -f "$INC/blinky_scoring/pattern_lock_score.h" ] || {
     echo "no pattern lock scorer at $INC (blinky_scoring/pattern_lock_score.h): the corpus pin needs blinky-corpus#70" >&2
     exit 2

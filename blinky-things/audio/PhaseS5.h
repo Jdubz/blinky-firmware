@@ -9,10 +9,10 @@
 //
 // 4f, at each un-biased kick event (RhythmSignals' kick events, the ones S5 reads: R3, nothing the pattern bias
 // shapes):
-//   the live offset  d = the event's signed time from the nearest kick the fold predicts (the pattern lock's reference
-//                    bins, PatternLockSignal::foldPredicted, at j P / n of the cycle in force and one cycle either
+//   the live offset  d = the event's signed time from the nearest hit the pattern lock predicts (its bins,
+//                    PatternLockSignal::predicted, at j P / n of the cycle in force and one cycle either
 //                    side), placed by the phase as it stands now (liveOffset): S5's offset, but from the live phase,
-//                    not the cycle's start (S5's foldOffset keeps the start reported at the last cycle call, so on a bar
+//                    not the cycle's start (S5's hitOffset keeps the start reported at the last cycle call, so on a bar
 //                    cycle a correction mid-cycle would be seen again by every later event of that cycle and counted
 //                    again: an integrator, the overshoot L7 forbids).
 //   the accuracy     w = max(0, s), s the live synchrony (Synchrony, S5's Large & Jones update on the live offsets),
@@ -97,16 +97,16 @@ public:
     }
 
     // The live offset (frames, + late) of an event at posFrames into the cycle in force (the phase x the period) from
-    // the nearest predicted kick: the fold's bins j at j P / n, and their copies one cycle either side. A tie goes to
-    // the earlier position (as PatternLockSignal::foldOffset). false: no fold or no period.
-    template <class Fold>
-    static bool liveOffset(const Fold& f, float posFrames, float periodF, float& offsetFrames) {
-        const int n = f.foldLen();
+    // the nearest predicted hit: the pattern's bins j at j P / n, and their copies one cycle either side. A tie goes to
+    // the earlier position (as PatternLockSignal::hitOffset). false: nothing predicted or no period.
+    template <class Pattern>
+    static bool liveOffset(const Pattern& f, float posFrames, float periodF, float& offsetFrames) {
+        const int n = f.len();
         if (n <= 0 || !(periodF > 0.0f)) return false;
         bool found = false;
         float best = 0.0f;
         for (int j = 0; j < n; j++) {
-            if (!f.foldPredicted(j)) continue;
+            if (!f.predicted(j)) continue;
             const float at = static_cast<float>(j) * periodF / static_cast<float>(n);
             for (int k = -1; k <= 1; k++) {
                 const float d = posFrames - (at + static_cast<float>(k) * periodF);
