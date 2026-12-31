@@ -214,6 +214,7 @@ jobs:
           --error-exitcode=1 \
           --suppressions-list=.cppcheck-suppressions \
           --inline-suppr \
+          -i blinky-things/audio/hit_nudge_model_data.cpp \
           -I blinky-things/ \
           --std=c++14 \
           --platform=native \
