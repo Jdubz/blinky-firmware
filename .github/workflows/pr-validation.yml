@@ -1304,11 +1304,13 @@ jobs:
           --min-excess 0.07 --min-tempo 0.66 --min-recall 0.57 \
           --min-kick-recall 0.93 --min-on-drum 0.48 --min-drum-f 0.61
         # What the chips emit (the defaults: the early vote, its memory while locked; plan 5.3g; each onset at the time it was heard):
-        # 0.395 recall, 0.779 kick recall, 0.709 on drum, 0.753 drum F at adoption. Recall counts hats, which the vote
-        # drops on purpose.
+        # 0.340 recall, 0.718 kick recall, 0.774 on drum, 0.769 drum F with the cut at 0.15 (0.393, 0.790, 0.725, 0.768 at
+        # 0.10). Recall counts hats, which the vote drops on purpose. The kicks lost are the clean files' alone: the hit score
+        # was fitted on the chips' microphones, and the same files through their measured sound (mic_path.h) lose 0.008, as
+        # the chips did (plan 5.3p). These floors catch a regression; they don't say how many kicks a chip hears.
         build/corpus_gate --harness build/tracker_harness --ffmpeg "$FFMPEG" \
-          --min-excess 0.07 --min-tempo 0.66 --min-recall 0.36 \
-          --min-kick-recall 0.75 --min-on-drum 0.68 --min-drum-f 0.72
+          --min-excess 0.07 --min-tempo 0.66 --min-recall 0.31 \
+          --min-kick-recall 0.69 --min-on-drum 0.74 --min-drum-f 0.74
 
   model-input-check:
     name: Onset Model Input Check

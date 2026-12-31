@@ -4806,6 +4806,15 @@ It must pass on both chips. The owner then decides the default. Dubstep and trap
 - **The host screen said the same** (+0.027 / +0.026): it can be trusted for this kind of change.
 - **Dubstep is still the loser:** drum F 0.592 to 0.581 / 0.592 to 0.574, snares 0.515 to 0.485 / 0.460 to 0.379. At 0.30 it falls to 0.467 / 0.539. **Trap gains:** 0.617 to 0.639 / 0.645 to 0.664.
 - **The owner's decision (2026-12-30): 0.15 is the cut.** One constant, `VerifierVote::CUT`; the setting and the harness's switch are deleted.
+- **On the clean files the cut costs far more kicks, and CI's floors moved for it** (18 tracks, 60 fps, the corpus gate):
+
+| 0.10 to 0.15 | Kick recall | Sent hits on a drum | Drum F |
+|---|---|---|---|
+| Clean files | 0.790 to 0.717 | 0.725 to 0.775 | 0.768 to 0.769 |
+| The same files through the nRF52840's measured microphone path | 0.925 to 0.917 | 0.664 to 0.707 | 0.753 to 0.778 |
+| Through the ESP32-S3's | 0.921 to 0.913 | 0.655 to 0.704 | 0.749 to 0.781 |
+
+  The playback level isn't the cause (the same at -20 dB as at -50 dB). `pHit` was fitted on the chips' microphones, so it scores clean kicks too low. The two microphone rows agree with the chip job. The clean floors: recall 0.36 to 0.31 and kicks 0.75 to 0.69; on drum 0.68 to 0.74 and drum F 0.72 to 0.74.
 
 ### 5.4 Loops: each one and why it is safe
 
