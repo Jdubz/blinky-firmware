@@ -69,7 +69,7 @@ constexpr int PREDICTOR = 4;        // PatternLockSignal::PREDICTOR
 constexpr double TOL_S = 0.05;
 constexpr double ALWAYS = std::numeric_limits<double>::infinity();   // no half: the model's word is final
 constexpr double HALVES[] = {ALWAYS, 16, 8, 4, 2, 1, 0.5};           // nats; the lock's evidence ends at 4.6
-constexpr double HALF = 0;                                           // `choose`'s answer; 0: not chosen yet
+constexpr double HALF = 16;                                          // `choose`'s answer (98967d46)
 constexpr double SONG_RIGHT_MIN = 0, SONG_AHEAD_MIN = 0.05;
 constexpr double GAIN_MIN = 0.03, HARM_MAX = 0.01;
 constexpr size_t WELL_LOCKED = 9;
