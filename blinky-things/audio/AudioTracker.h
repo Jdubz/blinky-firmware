@@ -377,6 +377,7 @@ public:
     void setFrameHook(FrameHook hook, void* ctx) { frameHook_ = hook; frameHookCtx_ = ctx; }
 
     const RhythmSignals& getRhythmSignals() const { return rhythmSignals_; }
+    const HitHistory& getHitHistory() const { return hits_; }
 #ifdef BLINKY_PLATFORM_ESP32S3
     using HitNudge = hitnudge::HitNudgeT<HitNudgeModel>;
     const HitNudge& getHitNudge() const { return hitNudge_; }
@@ -771,6 +772,7 @@ private:
 
     // === Frame clock ===
     uint32_t frameClock_ = 0;         // Spectral frames processed since boot
+    HitHistory hits_;                 // the recent scored hits, one list for every reader
     RhythmSignals rhythmSignals_;     // coupled-rhythm signals, reported only
 #ifdef BLINKY_PLATFORM_ESP32S3
     HitNudge hitNudge_;               // reported only

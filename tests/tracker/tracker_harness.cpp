@@ -829,7 +829,7 @@ static int g_verifierVote = -1;                  // --verifier-vote=NAME (Verifi
 static int g_voteMemory = -1;                    // --vote-memory=NAME (VoteMemory::Mode, or placebo); -1: not given
 namespace VoteCheck {
 using VV = VerifierVote;
-// The memory's rule written out again (VoteMemory.h): the scored candidates as learnt, the last N, oldest first.
+// The memory's rule written out again (VoteMemory.h): the scored candidates as learnt, the last CAP, oldest first.
 std::vector<std::pair<uint32_t, double>> heard;
 double judged(uint32_t frame, double x, double bar) {
     if (bar <= 2 * VoteMemory::TOL || heard.empty()) return x;
@@ -893,8 +893,8 @@ void hook(VV::Event e, uint32_t pickFrame, uint32_t frame, float pulse, float pH
         rn = std::min(rn + 1, 255u);
         if (q != rq) fail("the quantile isn't its rule", frame, q, rq);
         if (qn != rn) fail("the quantile's count", frame, qn, rn);
-        heard.emplace_back(pickFrame, VoteMemory::stored(VoteMemory::logitOf(pHit)) / (double)VoteMemory::STEP);
-        if (heard.size() > VoteMemory::N) heard.erase(heard.begin());
+        heard.emplace_back(pickFrame, VoteMemory::scoreOf(std::lround(pHit * 65535.0f) / 65535.0f));   // as HitHistory keeps it
+        if (heard.size() > HitHistory::CAP) heard.erase(heard.begin());
         return;
     }
     const bool emits = e == VV::NOW_UNMATCHED || e == VV::NOW_WARMUP || e == VV::NOW_EARLY || e == VV::KEPT_LATE ||
@@ -1395,6 +1395,7 @@ static const char* g_onsetDetector = nullptr;  // --onset-detector=NAME
 // each F call), as a harness run's --signals-trace, --s3-dump and --tatum-dump.
 static int rsDriver() {
     static RhythmSignals rs;
+    static HitHistory hits;   // none: the driver feeds no snare frames
     static float scratchA[PatternLockSignal::MAX_BINS], scratchB[PatternLockSignal::MAX_BINS];
     rs.reset();
     char line[2048];
@@ -1409,12 +1410,13 @@ static int rsDriver() {
         }
         const uint32_t frame = static_cast<uint32_t>(v[0]);
         if (kind == 'F' && n == 4 + KickEvidence::NB) {
+            hits.onFrame(frame);
             rs.onFrame(frame, v[1], v[2], v[3], v + 4);
         } else if (kind == 'D' && n == 8) {
             const int lags[3] = {static_cast<int>(v[2]), static_cast<int>(v[3]), static_cast<int>(v[4])};
             rs.onDecision(frame, v[1], lags, v + 5);
         } else if (kind == 'C' && n == 3) {
-            rs.onCycle(frame, v[1], v[2], scratchA, scratchB);
+            rs.onCycle(hits, frame, v[1], v[2], scratchA, scratchB);
         } else {
             std::fprintf(stderr, "rs-driver: bad command: %s", line);
             return 2;

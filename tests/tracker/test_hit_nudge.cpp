@@ -47,10 +47,13 @@ struct HitNudgeTest { static const float* x(const HitNudgeT<Tiny>& n) { return n
 // Loaded at each cycle: the tests change the network between them.
 struct Nudge : HitNudgeT<Tiny> {
     int16_t room[WEIGHTS];
+    HitHistory hits;
+    void onCandidate(uint32_t f, float p, float low, float strength) { hits.onFrame(f), hits.push(f, p, low, strength); }
+    void step() { HitNudgeT<Tiny>::step(hits); }
     template <class P>
     void begin(const Cycle& c, int len, P predicted) {
         load(room);
-        HitNudgeT<Tiny>::begin(c, len, predicted);
+        HitNudgeT<Tiny>::begin(c, hits, len, predicted);
     }
 };
 
@@ -114,11 +117,11 @@ int main() {
     CHECK(x[0][9] == 0 && x[0][11] == 1 && x[0][12] == 0.25f && x[0][13] == 0 && x[0][14] == 0, "signals, known and not");
     CHECK(x[0][PREDICTED] == 1 && x[1][PREDICTED] == 0 && x[2][PREDICTED] == 0 && x[3][PREDICTED] == 1, "the lock's own answers, bin 31 on the first place");
     CHECK(x[1][OFF1] == 1 && x[1][OFF1 + 1] == 0.7f && x[1][OFF1 + 2] == 1.5f, "the strongest one bar back");
-    CHECK(x[1][nearIn(0, 1)] == 1 && x[1][nearIn(0, 1) + 1] == 0.9f, "its hit score");
-    CHECK(x[2][nearIn(0, 1)] == 1 && x[2][nearIn(0, 1) + 1] == 0 && x[2][nearIn(0, 2) + 1] == 0.4f, "silence one bar back, a hit two back");
+    CHECK(x[1][nearIn(0, 1)] == 1 && near(x[1][nearIn(0, 1) + 1], 0.9f), "its hit score");
+    CHECK(x[2][nearIn(0, 1)] == 1 && x[2][nearIn(0, 1) + 1] == 0 && near(x[2][nearIn(0, 2) + 1], 0.4f), "silence one bar back, a hit two back");
     CHECK(x[3][nearIn(0, 1) + 1] == 0, "a hit decided after the report isn't read");
     CHECK(x[0][nearIn(0, 8)] == 0 && x[0][nearIn(0, 7)] == 1, "8 bars back began before the first frame: not known");
-    CHECK(x[0][nearIn(1, 1) + 1] == 0.9f && x[2][nearIn(-1, 1) + 1] == 0.9f && x[2][nearIn(1, 1) + 1] == 0, "the places either side");
+    CHECK(near(x[0][nearIn(1, 1) + 1], 0.9f) && near(x[2][nearIn(-1, 1) + 1], 0.9f) && x[2][nearIn(1, 1) + 1] == 0, "the places either side");
     CHECK(x[0][nearIn(-1, 1)] == 0 && x[0][nearIn(-1, 0)] == 0 && x[3][nearIn(1, 1)] == 0, "outside the cycle: not known");
     CHECK(x[0][nearIn(0, 0) + 1] == 0.9f && x[1][nearIn(0, 0) + 1] == 0.1f, "the estimate, across the wrap");
 
@@ -155,8 +158,8 @@ int main() {
     auto two = play(s, cycle(2, 1056, 1056, 32.5), 1, {});
     CHECK(two[0][1] == 0 && two[0][2] == 1, "steady");
     two = play(s, cycle(3, 1088, 1024, 64), 1, {});
-    CHECK(two.size() == 8 && two[0][1] == 1 && two[0][2] == 0 && two[1][nearIn(0, 1) + 1] == 0.9f, "a changed period, and the octave");
-    CHECK(two[7][nearIn(-4, 0)] == 0 && two[4][nearIn(-3, 1) + 1] == 0.9f, "no estimate; 4 places before");
+    CHECK(two.size() == 8 && two[0][1] == 1 && two[0][2] == 0 && near(two[1][nearIn(0, 1) + 1], 0.9f), "a changed period, and the octave");
+    CHECK(two[7][nearIn(-4, 0)] == 0 && near(two[4][nearIn(-3, 1) + 1], 0.9f), "no estimate; 4 places before");
 
     // A cycle of two bars reads places after its own report: a hit decided meanwhile isn't read, whenever its place is.
     Nudge lateHit;
@@ -186,8 +189,9 @@ int main() {
     CHECK(!full.active() && BlinkyAssert::failCount == before + 1, "refused");
     // Without its weights a cycle ends unreported, loudly.
     HitNudgeT<Tiny> bare;
-    bare.begin(cycle(1, 1024, 1024, 32), 1, [](int) { return false; });
-    bare.step(), bare.took(1);
+    const HitHistory nothing;
+    bare.begin(cycle(1, 1024, 1024, 32), nothing, 1, [](int) { return false; });
+    bare.step(nothing), bare.took(1);
     CHECK(!bare.active() && !bare.report(r) && BlinkyAssert::failCount == before + 2, "no weights");
     if (failures) return std::printf("%d failed\n", failures), 1;
     std::printf("hit_nudge: all checks passed\n");

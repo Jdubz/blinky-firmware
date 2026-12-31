@@ -52,7 +52,7 @@ static float learnedOffset(uint8_t events) {
     RhythmSignals::s3Events = events;
     RhythmSignals r;
     for (uint32_t f = 0; f < 1500; f++) {
-        if (f % 30 == 0) r.onCycle(f, 0.0f, 30.0f);
+        if (f % 30 == 0) r.onCycle(HitHistory(), f, 0.0f, 30.0f);
         const bool on = f % 30 == 0, hi = f % 30 == 15;
         r.onFrame(f, on ? 0.5f : 0.0f, hi ? 0.05f : 0.0f, (on || hi) ? 50.0f : 0.0f);
     }
@@ -89,7 +89,7 @@ static uint32_t switchAfterChange(bool (*hook)(uint32_t, bool)) {
         const float g = f <= T ? 30.0f : 45.0f;
         const int lag[3] = {static_cast<int>(g), static_cast<int>(g), static_cast<int>(g)};
         if (f % 6 == 0) r.onDecision(f, g, lag, str);
-        if (f % 30 == 0) r.onCycle(f, 0.0f, 30.0f);
+        if (f % 30 == 0) r.onCycle(HitHistory(), f, 0.0f, 30.0f);
         if (r.switches() > 0) out = f - T;
     }
     resetSwitches();
@@ -122,11 +122,11 @@ static bool restartAfterSilence(bool (*rr)(uint32_t), uint32_t at) {
         const bool kick = f % 30 == 0;
         r.onFrame(f, kick ? 1.0f : 0.0f, 0.0f, kick ? 20.0f : 0.0f);
         if (f % 6 == 0) r.onDecision(f, 30.0f, lag, str);
-        if (f % 30 == 0) r.onCycle(f, 0.0f, 30.0f);
+        if (f % 30 == 0) r.onCycle(HitHistory(), f, 0.0f, 30.0f);
     }
     for (uint32_t f = 3000; f < 3000 + 2190; f++) {
         r.onFrame(f, 0.0f, 0.0f, 0.0f);
-        if ((f - 3000) % 45 == 0) r.onCycle(f, 0.0f, 45.0f);
+        if ((f - 3000) % 45 == 0) r.onCycle(HitHistory(), f, 0.0f, 45.0f);
     }
     const bool pending = r.snare().restartPending();
     resetSwitches();

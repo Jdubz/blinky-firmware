@@ -495,7 +495,7 @@ static std::vector<Report> runAba(SC::Mode mode) {
         r.onFrame(f, kick ? 1.0f : 0.0f, 0.0f, kick ? 20.0f : 0.0f);
         if (f % 6 == 0 && !quiet) r.onDecision(f, 64.0f, lag, str);
         if (off == 0) {
-            r.onCycle(f, 0.0f, 64.0f, a, b);
+            r.onCycle(HitHistory(), f, 0.0f, 64.0f, a, b);
             const SC& c = r.slotCache();
             out.push_back(Report{r.hasRepPred(), r.repPred(), r.trust(), c.action(), c.recalled()});
         }
@@ -521,7 +521,7 @@ static void testSeedKeepsGateCounts() {
             r.onFrame(f, kick ? 1.0f : 0.0f, 0.0f, kick ? 20.0f : 0.0f);
             if (f % 6 == 0) r.onDecision(f, 64.0f, lag, str);
             if (off != 0) continue;
-            r.onCycle(f, 0.0f, 64.0f);
+            r.onCycle(HitHistory(), f, 0.0f, 64.0f);
             if (r.slotCache().action() & SC::A_SEED) seeds++;
             for (int i = 0; r.s3Active() && i < r.s3Bins(); i++)
                 if (r.s3GateN(i) > (r.s3Alpha(i) + r.s3Beta(i)) / 256 || r.s3GateC(i) > r.s3GateN(i)) over++;

@@ -77,8 +77,18 @@ typedef std::function<bool(uint32_t)> Events;
 // Drives one signal frame by frame: hits where `kick` and `snare` say, cycle reports where the test says (back, period).
 // Every hit is a candidate of p 1, decided 2 frames late, as the snare score's; a `snare` hit is a stage D event as well,
 // a `kick` a kick event at its own frame. kickCands false: the kicks are kick events only.
+// The lock with the recent hits it folds (HitHistory.h; AudioTracker's in the firmware), on the same frames.
+struct Lock : PatternLockSignal {
+    HitHistory heard;
+    void onFrame(uint32_t f);
+    void onCandidate(uint32_t f, float p) { heard.push(f, p); }
+    void onCycle(uint32_t frame, float back, float period, float* a, float* b) {
+        PatternLockSignal::onCycle(heard, frame, back, period, a, b);
+    }
+};
+
 struct Drive {
-    PatternLockSignal pl;
+    Lock pl;
     float a[PatternLockSignal::MAX_BINS], b[PatternLockSignal::MAX_BINS];
     uint32_t next = 0;
     bool kickCands;
@@ -151,7 +161,7 @@ struct PatternLockSignalTest {
             for (int r = 0; r < E; r++) {
                 const double pos = (double)(e0[r] + S::offsetQ(j, pQ, nb)) / S::Q;
                 double x = 0.0;
-                for (int k = 0; k < pl.candN_; k++) {
+                for (int k = 0; k < pl.hits_->size(); k++) {
                     const double d = std::fabs((double)(int32_t)(pl.candFrame(k) - pl.last_) - pos);
                     if (d < 1.0) x += (1.0 - d) * candP(pl, k) / S::P_UNIT;
                 }
@@ -195,12 +205,13 @@ struct PatternLockSignalTest {
         for (int j = 0; j < nb; j++) differ += S::bitAt(m, (uint32_t)j) != (std::find(want.begin(), want.end(), j) != want.end());
         return differ;
     }
+    static void read(PatternLockSignal& pl, const HitHistory& h) { pl.hits_ = &h; }
     static void setSeq(PatternLockSignal& pl, uint32_t s) { pl.seq_ = s; }
     static uint32_t seq(const PatternLockSignal& pl) { return pl.seq_; }
     // candidate k (0 the oldest): its frame and p in 1/P_UNIT
     static uint32_t candFrame(const PatternLockSignal& pl, int k) { return pl.candFrame(k); }
     static int candP(const PatternLockSignal& pl, int k) {
-        return pl.candP_[(pl.candHead_ + k) % PatternLockSignal::CANDS];
+        return pl.hits_->p8(k);
     }
     // fillGaps alone on a cycle of `period` frames starting at `at`, its own predictions `own`: the bins after it. prev: a
     // bin the cycle before it predicted (-1: no cycle before).
@@ -233,7 +244,7 @@ struct PatternLockSignalTest {
         return v;
     }
     static std::string outcomes(const std::vector<double>& ev, const std::vector<double>& pr) {
-        PatternLockSignal pl;
+        Lock pl;
         PatternLockSignal::Item e[PatternLockSignal::RUN], p[PatternLockSignal::RUN];
         for (size_t i = 0; i < ev.size(); i++) e[i].t = (int32_t)std::lround(ev[i] * PatternLockSignal::Q);
         for (size_t j = 0; j < pr.size(); j++) p[j].t = (int32_t)std::lround(pr[j] * PatternLockSignal::Q);
@@ -252,6 +263,12 @@ static void testSize() {
     CHECK(sizeof(PatternLockSignal) <= 976, "PatternLockSignal %zu B over its 976 B share", sizeof(PatternLockSignal));
     CHECK(sizeof(RhythmSignals) <= 5120, "RhythmSignals %zu B over R6 (5 KB, owner 2026-12-24)",
           sizeof(RhythmSignals));
+}
+
+void Lock::onFrame(uint32_t f) {
+    PatternLockSignal::onFrame(f);
+    heard.onFrame(f);
+    PatternLockSignalTest::read(*this, heard);
 }
 
 // --- 2 ---
@@ -717,49 +734,6 @@ static void testSoftWrap() {
           "at the wrap: %s (%d bins, x%d)", str(v).c_str(), nb, d.pl.lastMultiple());
 }
 
-static void testCandidates() {
-    // frame order: an older or equal frame is ignored; p in 1/255, rounded, clamped
-    PatternLockSignal pl;
-    pl.onFrame(0);
-    for (uint32_t f = 1; f <= 100; f++) pl.onFrame(f);
-    pl.onCandidate(98, 0.5f);
-    pl.onCandidate(97, 0.9f);
-    pl.onCandidate(98, 0.9f);
-    pl.onCandidate(99, 1.5f);
-    pl.onCandidate(100, -0.2f);
-    CHECK(pl.candidates() == 3 && PatternLockSignalTest::candFrame(pl, 0) == 98 &&
-              PatternLockSignalTest::candP(pl, 0) == 128 && PatternLockSignalTest::candP(pl, 1) == 255 &&
-              PatternLockSignalTest::candP(pl, 2) == 0,
-          "frame order and p: %d held, p %d %d %d", pl.candidates(), PatternLockSignalTest::candP(pl, 0),
-          PatternLockSignalTest::candP(pl, 1), PatternLockSignalTest::candP(pl, 2));
-    // full: the oldest leaves, counted
-    PatternLockSignal full;
-    for (uint32_t f = 0; f < 400; f++) {
-        full.onFrame(f);
-        full.onCandidate(f, 0.5f);
-    }
-    CHECK(full.candidates() == PatternLockSignal::CANDS && full.candDropped() == 400 - PatternLockSignal::CANDS &&
-              PatternLockSignalTest::candFrame(full, 0) == 400 - PatternLockSignal::CANDS &&
-              PatternLockSignalTest::candFrame(full, PatternLockSignal::CANDS - 1) == 399,
-          "full: %d held, %u dropped, oldest %u, newest %u", full.candidates(), (unsigned)full.candDropped(),
-          (unsigned)PatternLockSignalTest::candFrame(full, 0),
-          (unsigned)PatternLockSignalTest::candFrame(full, full.candidates() - 1));
-    // RING frames later they are gone (frame by frame), and after a jump past the ring
-    PatternLockSignal aged;
-    for (uint32_t f = 0; f < 10; f++) {
-        aged.onFrame(f);
-        aged.onCandidate(f, 0.5f);
-    }
-    for (uint32_t f = 10; f < 9 + (uint32_t)PatternLockSignal::RING; f++) aged.onFrame(f);
-    const int before = aged.candidates();
-    aged.onFrame(9 + (uint32_t)PatternLockSignal::RING);
-    CHECK(before == 1 && aged.candidates() == 0, "aged out: %d then %d", before, aged.candidates());
-    PatternLockSignal jump;
-    jump.onFrame(0);
-    jump.onCandidate(0, 0.5f);
-    jump.onFrame(70000);
-    CHECK(jump.candidates() == 0, "a jump past the ring: %d held", jump.candidates());
-}
 
 // --- 11: the lock judges its predictions only (plan 5.3k) ---
 struct Xorshift {
@@ -772,7 +746,7 @@ struct Xorshift {
 // bar (of the random part, if there is one).
 static double ownersCase(double rate, uint32_t seed, bool random) {
     const uint32_t BAR = 125, BARS = 60;
-    PatternLockSignal pl;
+    Lock pl;
     static float a[PatternLockSignal::MAX_BINS], b[PatternLockSignal::MAX_BINS];
     Xorshift r{seed * 2654435761u + 1u};
     long on = 0, n = 0;
@@ -809,7 +783,7 @@ static void testOwnersCase() {
 }
 // Known answers: one stage D event every 32 frames covers 7 of 32 frames, so q = (sum + 0.5) / 793.
 static void testChanceLevel() {
-    PatternLockSignal pl;
+    Lock pl;
     int covered = 0;
     const uint32_t last = 2000, end = last - 5;
     for (uint32_t f = 0; f <= last; f++) {
@@ -820,7 +794,7 @@ static void testChanceLevel() {
         for (int d = -3; d <= 3; d++) covered += (f + (uint32_t)d) % 32 == 13 && f + (uint32_t)d <= end;
     const double want = (covered * 0.6 + 0.5) / 793.0, got = PatternLockSignalTest::chance(pl);
     CHECK(std::fabs(got - want) < 1e-5, "chance level: %.6f, want %.6f", got, want);
-    PatternLockSignal empty;
+    Lock empty;
     empty.onFrame(0);
     CHECK(PatternLockSignalTest::chance(empty) == 0.5f, "nothing heard yet: %.3f", PatternLockSignalTest::chance(empty));
 }
@@ -831,7 +805,7 @@ static void testChanceLevelSkips() {
     int n = 0, differ = 0;
     for (double rate : {0.0, 0.002, 0.01, 0.05, 0.3})
         for (uint32_t start : {0u, 5000u, 0xFFFFF800u}) {
-            PatternLockSignal pl;
+            Lock pl;
             for (uint32_t i = 0; i < 4600; i++) {
                 const uint32_t f = start + i;
                 pl.onFrame(f);
@@ -869,7 +843,7 @@ static void testTrialsWait() {
     for (uint32_t at = 0; at < 32; at++) {
         int off[2] = {0, 0};
         for (int kicks = 0; kicks < 2; kicks++) {
-            PatternLockSignal pl;
+            Lock pl;
                     float a[PatternLockSignal::MAX_BINS], b[PatternLockSignal::MAX_BINS];
             const uint32_t stop = 32 * 40 + 20;
             for (uint32_t f = 0; f < 32 * 80; f++) {
@@ -893,7 +867,7 @@ static void testTrialsWait() {
 struct Cand { uint32_t f; float p; };
 static std::vector<int> filledBins(const std::vector<Cand>& cs, uint32_t to = 300, const std::vector<int>& own = {}, int prev = -1,
                                    int period = 100) {
-    PatternLockSignal pl;
+    Lock pl;
     for (uint32_t f = 0; f <= to; f++) {
         pl.onFrame(f);
         for (const Cand& c : cs)
@@ -1029,7 +1003,7 @@ static void testShortcuts() {
     std::mt19937 rng(7);
     for (float P : {93.8f, 124.37f, 250.71f, 100.0f}) {
         for (float density : {0.02f, 0.15f, 0.5f}) {
-            PatternLockSignal pl;
+            Lock pl;
             for (uint32_t f = 100; f < 1500; f++) {
                 pl.onFrame(f);
                 if ((float)(rng() % 10000) < density * 10000.0f) pl.onCandidate(f, (float)(rng() % 256) / 255.0f);
@@ -1074,7 +1048,6 @@ int main() {
     testBarMultiple();
     testSoftFold();
     testSoftWrap();
-    testCandidates();
     testChanceLevel();
     testChanceLevelSkips();
     testShortcuts();

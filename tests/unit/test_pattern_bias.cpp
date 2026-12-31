@@ -74,7 +74,7 @@ static void drive(RhythmSignals& r, int cycles) {
         const bool kick = f % 16 == 0;
         r.onFrame(f, kick ? 1.0f : 0.0f, 0.0f, kick ? 20.0f : 0.0f);
         if (f % 6 == 0) r.onDecision(f, 64.0f, lag, str);
-        if (f % 64 == 0) r.onCycle(f, 0.0f, 64.0f, a, b);
+        if (f % 64 == 0) r.onCycle(HitHistory(), f, 0.0f, 64.0f, a, b);
     }
 }
 

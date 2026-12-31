@@ -48,7 +48,7 @@ Heard heardAt(double at, double width, int n, Get get) {
         else hi = mid;
     }
     for (; lo < n; lo++) {
-        const Candidate& c = get(lo);
+        const Candidate c = get(lo);
         if (static_cast<double>(c.frame) >= to) break;
         if (c.p > h.p) {
             h.p = c.p;

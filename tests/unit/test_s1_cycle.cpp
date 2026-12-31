@@ -180,7 +180,7 @@ static LoopResult runLoop(S1Cycle::Mode mode) {
         kickFrame(r, f, 30);
         if (f == nextCycle) {
             const unsigned before = r.switches();
-            r.onCycle(f, 0.0f, inForce);
+            r.onCycle(HitHistory(), f, 0.0f, inForce);
             if (r.switches() > before && !out.switchFrame) out.switchFrame = f;
             nextCycle = f + static_cast<uint32_t>(inForce);
         }

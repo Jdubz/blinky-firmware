@@ -308,6 +308,7 @@ void AudioTracker::processFrame(bool mayRunExpensive, float elapsedFrames) {
         KickEvidence::bandMeans(spectral_.getPreWhitenMagnitudes(), rawBands);
         const uint32_t tBands = time_.costTicks();
         const uint32_t ke0 = RsProfile::acc()[RsProfile::KICK_EVIDENCE];
+        hits_.onFrame(signalFrame_);
         rhythmSignals_.onFrame(signalFrame_, bassFlux, spectral_.getHighFlux(), spectral_.getSuperFlux(), rawBands);
         const uint32_t tEnd = time_.costTicks();
         const uint32_t ke = RsProfile::acc()[RsProfile::KICK_EVIDENCE] - ke0;
@@ -328,15 +329,18 @@ void AudioTracker::processFrame(bool mayRunExpensive, float elapsedFrames) {
         const uint32_t tSn = time_.costTicks();
         if (pulse > 0.0f) rhythmSignals_.onPick(signalFrame_);   // the onset verifier: before its candidate's step
         if (VV_MUTANT == 9 && voteOn) voteFrame(pulse);   // mutant 9: the vote before the snare step
-#ifdef BLINKY_PLATFORM_ESP32S3
         const uint32_t decided = rhythmSignals_.snare().decided();
-#endif
         rhythmSignals_.onSnareFrame(signalFrame_, sf);
         snFrameUs_ = time_.costTicks() - tSn;
-#ifdef BLINKY_PLATFORM_ESP32S3
+        // the one list of recent hits: the pattern lock, the vote's memory and the hit nudge read it (HitHistory.h)
         const SnareScore& sn = rhythmSignals_.snare();
-        if (sn.decided() != decided && sn.lastScored()) hitNudge_.onCandidate(sn.lastFrame(), sn.pHit(), sn.hitLow(), sn.hitStrength());
+        if (sn.decided() != decided && sn.lastScored()) {
+#ifdef BLINKY_PLATFORM_ESP32S3
+            hits_.push(sn.lastFrame(), sn.pHit(), sn.hitLow(), sn.hitStrength());
+#else
+            hits_.push(sn.lastFrame(), sn.pHit());
 #endif
+        }
         // cppcheck-suppress knownConditionTrueFalse ; a hardware counter: it moves when an interrupt lands
         rsSpan(RS_STAGE_SNARE, snFrameUs_, time_.costExceptions() == xSn);
         rsFrameUs_ += snFrameUs_;
@@ -446,7 +450,7 @@ void AudioTracker::processFrame(bool mayRunExpensive, float elapsedFrames) {
 #ifdef BLINKY_PLATFORM_ESP32S3
     if (hitNudge_.active()) {   // one place of the cycle in hand, after the frame's own work
         const uint32_t tNudge = costNow();
-        hitNudge_.step();
+        hitNudge_.step(hits_);
         const uint32_t us = costUs(costNow() - tNudge);
         hitNudge_.took(us);
         nudgeCost_.add(us, time_.millis());
@@ -1559,7 +1563,7 @@ void AudioTracker::signalsCycle(float period, uint32_t laterAccents) {
     static_assert(PatternLockSignal::MAX_BINS <= MAX_PATTERN_LEN, "the pattern lock's fold fits the scratch buffers");
     rhythmSignals_.setPatternLockFill(patternLockFill);
     const uint32_t pl0 = RsProfile::acc()[RsProfile::PATTERN_LOCK];
-    rhythmSignals_.onCycle(signalFrame_, back, period, scratchRaw_, scratchVar_);
+    rhythmSignals_.onCycle(hits_, signalFrame_, back, period, scratchRaw_, scratchVar_);
     takePattern();
     // Fold peakiness of the pattern the coming cycle is predicted with (at the cycle start: plan 4a found it a
     // better trust input there than at each analysis).
@@ -1616,7 +1620,7 @@ void AudioTracker::nudgeCycle() {
     c.bar = static_cast<double>(bar);
     c.estimate = scratchRaw_;
     c.nb = pl.lastEpochs() >= 2 ? static_cast<int>(bar) : 0;
-    hitNudge_.begin(c, rec.len, [&rec](int b) { return (rec.mask[b / 8] >> (b % 8)) & 1; });
+    hitNudge_.begin(c, hits_, rec.len, [&rec](int b) { return (rec.mask[b / 8] >> (b % 8)) & 1; });
 }
 #endif
 
@@ -1807,7 +1811,7 @@ void AudioTracker::voteFrame(float pulse) {
         rhythmSignalsEnabled ? static_cast<VerifierVote::Mode>(verifierVote) : VerifierVote::OFF;
     const uint32_t anomalies = vote_.anomalies();
     VerifierVote::Emitted e;
-    vote_.step(m, pulse, signalFrame_, currentFrameEndUs_, rhythmSignals_.snare(), e, voteBarF());
+    vote_.step(m, pulse, signalFrame_, currentFrameEndUs_, rhythmSignals_.snare(), hits_, e, voteBarF());
     BLINKY_ASSERT_ONCE(vote_.anomalies() == anomalies,
                        "AudioTracker: the verifier vote held two picks or lost a held pick's candidate (onset kept)");
     // every emission into the onset list, in order with its own time; the frame's pulse is the stronger

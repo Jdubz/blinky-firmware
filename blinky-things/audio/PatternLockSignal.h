@@ -46,16 +46,17 @@
 // rounding at the positions' magnitude) and the check's distances tie exactly. C++11 (the nRF52840 core's gnu++11);
 // no NaN anywhere (-Ofast): "none" is a flag.
 //
-// Memory (R6): about 1 KB, inside RhythmSignals' R6 cap (the candidates 0.48 KB: CANDS of 3 B, a frame's low 16 bits
-// and p in 1/255, kept for RING frames, the oldest dropped when full, counted: candDropped()). The fold's per-bin
-// values use the caller's scratch (two arrays of MAX_BINS floats, AudioTracker's); without it the fold is skipped (no
-// predicted hits). The check's matching works per run of events and predictions closer than 50 ms (independent of
+// Memory (R6): about 0.5 KB, inside RhythmSignals' R6 cap (the hits are HitHistory's, read during the report). The fold's
+// per-bin values use the caller's scratch (two arrays of MAX_BINS floats, AudioTracker's); without it the fold is skipped
+// (no predicted hits). The check's matching works per run of events and predictions closer than 50 ms (independent of
 // each other), at most RUN items a side (PEND carried between reports); a longer run is split (counted: runSplits()).
 
 #include <limits.h>
 #include <math.h>
 #include <stdint.h>
 #include <string.h>
+
+#include "HitHistory.h"
 
 // Must-fail mutants for the unit tests (tests/unit/test_pattern_lock_signal.cpp, built once per mutant by CI): 0 in
 // every real build, where each `PL_MUTANT == n` test is a constant false the compiler removes.
@@ -96,10 +97,7 @@ public:
     static constexpr float EV_UNIT = 8192.0f;    // evidence_'s steps a nat (LOCK_A fits 16 bits)
     static constexpr int RUN = 16;                // the matching's items a side per run
     static constexpr int PEND = 8;                // a run's items a side carried from one report to the next
-    // The scored candidates kept (the most in any RING frames on the 18 reviews' recordings, both chips: 163;
-    // at that peak the three oldest are dropped, counted; the fold reads at most BUFFER + a cycle's back + 2 frames,
-    // about 3/4 of the span, so none it reads), and p's unit
-    static constexpr int CANDS = 160;
+    // the unit of a hit's p in the fold's integer sums
     static constexpr int P_UNIT = 255;
     static constexpr float BAR_MIN_F = 93.75f;    // the bar's shortest: 1.5 s at 62.5 frames a second
     PatternLockSignal()
@@ -131,7 +129,6 @@ public:
         if (steps >= (uint32_t)RING) {
             memset(kick_, 0, sizeof kick_);
             memset(snare_, 0, sizeof snare_);
-            if (PL_MUTANT != 27) candN_ = 0;   // mutant 27: candidates kept past RING frames
         } else {
             for (uint32_t f = last_ + 1; f != frame + 1; f++) {
                 clr(kick_, f % RING);
@@ -139,11 +136,6 @@ public:
             }
         }
         last_ = frame;
-        // Candidates older than RING frames leave (so a frame's low 16 bits always place it)
-        while (candN_ > 0 && candAge(0) >= (uint32_t)RING && PL_MUTANT != 27) {
-            candHead_ = (uint8_t)((candHead_ + 1) % CANDS);
-            candN_--;
-        }
     }
     void onKick(uint32_t frame) {
         if (inRing(frame)) set(kick_, frame % RING);
@@ -156,27 +148,11 @@ public:
     void onSnare(uint32_t frame) {
         if (inRing(frame)) set(snare_, frame % RING);
     }
-    // A candidate the snare score decided and scored, at its frame, with the hit score's p. In frame order; a candidate
-    // older than the newest is ignored. Full: the oldest is dropped (counted).
-    void onCandidate(uint32_t frame, float p) {
-        if (!inRing(frame)) return;
-        if (candN_ > 0 && (int32_t)(frame - candFrame(candN_ - 1)) <= 0) return;
-        if (candN_ == CANDS) {
-            candDropped_++;
-            if (PL_MUTANT == 26) return;   // mutant 26: the newest dropped instead
-            candHead_ = (uint8_t)((candHead_ + 1) % CANDS);
-            candN_--;
-        }
-        const float q = p <= 0.0f ? 0.0f : (p >= 1.0f ? (float)P_UNIT : p * (float)P_UNIT + 0.5f);
-        const int i = (candHead_ + candN_) % CANDS;
-        candF_[i] = (uint16_t)frame;
-        candP_[i] = (uint8_t)q;
-        candN_++;
-    }
-
     // A cycle of `periodF` frames began `back` frames before `frame`: the cycle that ended is checked, then the new
     // cycle's predicted hits are computed (a, b: MAX_BINS floats each, or nullptr: none).
-    void onCycle(uint32_t frame, float back, float periodF, float* a, float* b) {
+    // hits: the recent hits, on the same frame clock (HitHistory.h).
+    void onCycle(const HitHistory& hits, uint32_t frame, float back, float periodF, float* a, float* b) {
+        hits_ = &hits;
         // odd while the cycle's state changes (record()); on one task (the inline profile) nothing reads it meanwhile
         __atomic_store_n(&seq_, seq_ + 1u, __ATOMIC_RELAXED);
         __atomic_thread_fence(__ATOMIC_RELEASE);
@@ -247,9 +223,7 @@ public:
         if (found) offsetFrames = (float)best / (float)Q;
         return found;
     }
-    // The candidates held and dropped (the store full), and the last bar's multiple of the period (1 before the first).
-    int candidates() const { return candN_; }
-    uint32_t candDropped() const { return candDropped_; }
+    // The last bar's multiple of the period (1 before the first).
     int lastMultiple() const { return lastMult_; }
     // The bar: the power of two that brings periodF into 1.5-3 s (93.75 to 187.5 frames); 1 when the
     // period is longer. At most 64 (a period of 1.5 frames or more reaches the bar by then).
@@ -607,7 +581,7 @@ private:
         const int64_t barQ = (int64_t)lroundf(barF(periodF) * (float)Q);
         if (barQ <= 2 * (int64_t)FILL_GAP * Q) return len;
         const int64_t s = -(int64_t)backQ;
-        for (int k = 0; k < candN_; k++) {
+        for (int k = 0; k < hits_->size(); k++) {
             const int64_t c = (int64_t)(int32_t)(candFrame(k) - at) * Q;
             if (c >= s) break;
             if (c < s - barQ && PL_MUTANT != 75) continue;   // mutant 75: hits of any bar before, not the last one's
@@ -620,8 +594,8 @@ private:
                 if (d < best) best = d, mate = i;
             }
             if (mate < 0 && PL_MUTANT != 76) continue;     // mutant 76: no repeat needed
-            const int p = candP_[(candHead_ + k) % CANDS];
-            const int p2 = p + (mate < 0 ? p : candP_[(candHead_ + mate) % CANDS]);
+            const int p = hits_->p8(k);
+            const int p2 = p + (mate < 0 ? p : hits_->p8(mate));
             if (p2 < FILL_P2 && PL_MUTANT != 77) continue;   // mutant 77: any score
             for (int64_t off = c + barQ - s; off < pQ; off += barQ) {
                 if (off < 0 || (PL_MUTANT != 78 && filled(at, s, off, pQ, m, len))) continue;   // mutant 78: doubles
@@ -679,10 +653,10 @@ private:
         int32_t next;    // the first candidate's frame not yet behind the reads, or INT32_MAX
         int k;           // that candidate
     };
-    int32_t candRel(int32_t ahead, int k) const { return k < candN_ ? ahead - (int32_t)candAge(k) : INT32_MAX; }
+    int32_t candRel(int32_t ahead, int k) const { return k < hits_->size() ? ahead - (int32_t)candAge(k) : INT32_MAX; }
     int32_t candWeight(int k) const {
         if (PL_MUTANT == 23) return P_UNIT;   // mutant 23: every candidate weighs 1
-        return candP_[(candHead_ + k) % CANDS];
+        return hits_->p8(k);
     }
     // The train at pos (Q16), in 1 / (Q P_UNIT). ahead: the newest frame heard relative to the report.
     int32_t readTrain(Epoch& e, int32_t pos, int32_t ahead) const {
@@ -769,13 +743,13 @@ private:
 
     // Candidate k (0 the oldest): its age in frames from the newest frame heard, and its frame
     uint32_t candAge(int k) const {
-        return (uint16_t)((uint16_t)last_ - candF_[(candHead_ + k) % CANDS]);
+        return hits_->age(k);
     }
     uint32_t candFrame(int k) const { return last_ - candAge(k); }
     // The first candidate at or after frame rel, by halving: they are in frame order. ahead: the newest frame heard; both
     // relative to the report.
     int firstCand(int32_t ahead, int32_t rel) const {
-        int k = 0, hi = candN_;
+        int k = 0, hi = hits_->size();
         while (k < hi) {
             const int mid = (k + hi) / 2;
             if (ahead - (int32_t)candAge(mid) < rel) k = mid + 1;
@@ -922,13 +896,13 @@ private:
     float evWeight(const Reader& rd, int32_t rel, int& k) const {
         if (rd.kick(rel)) return 1.0f;
         // a candidate's place relative to the report: the newest frame's (maxRel) less its age
-        while (k < candN_ && rd.maxRel - (int32_t)candAge(k) < rel) k++;
-        if (k >= candN_ || rd.maxRel - (int32_t)candAge(k) != rel) return 0.0f;
+        while (k < hits_->size() && rd.maxRel - (int32_t)candAge(k) < rel) k++;
+        if (k >= hits_->size() || rd.maxRel - (int32_t)candAge(k) != rel) return 0.0f;
         return candEvidence(k);
     }
     float candEvidence(int k) const {
         if (PL_MUTANT == 72) return 1.0f;   // mutant 72: every candidate a full hit
-        return (float)candP_[(candHead_ + k) % CANDS] / (float)P_UNIT;
+        return (float)hits_->p8(k) / (float)P_UNIT;
     }
     // What a prediction placed at random over the last BUFFER frames before the check's end would have read.
     float chanceLevel(const Reader& rd, uint32_t at, int32_t late) const {
@@ -1108,10 +1082,6 @@ private:
     // the cycle in force: its predicted bins, where it started and its period;
     // the previous cycle's start and period (its bins before this one's start are checked at this cycle's report)
     uint8_t mask_[MASK_BYTES] = {0};
-    // The candidates, oldest first from candHead_: each frame's low 16 bits and the hit score's p in 1/P_UNIT
-    uint16_t candF_[CANDS] = {0};
-    uint8_t candP_[CANDS] = {0};
-    uint32_t candDropped_ = 0;
     Check check_;
     uint32_t last_ = 0, first_ = 0, curFrame_ = 0, prevFrame_ = 0, cycles_ = 0;
     uint32_t seq_ = 0;   // the record's sequence count: odd while onCycle runs
@@ -1121,7 +1091,7 @@ private:
     uint16_t wait_ = 0;       // and the prediction waiting to be judged: its time after SETTLED before its report, / WAIT_UNIT
     int16_t curLen_ = 0;
     uint8_t lastEpochs_ = 0, lastMult_ = 1;
-    uint8_t candHead_ = 0, candN_ = 0;
+    const HitHistory* hits_ = nullptr;   // onCycle's, for the call
     // one byte (R6); set in the constructor: C++11 has no initializers for bit-fields
     bool haveFrame_ : 1, haveCur_ : 1, havePrev_ : 1;
     bool haveWait_ : 1;

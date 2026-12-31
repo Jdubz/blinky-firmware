@@ -81,7 +81,7 @@ static void drive(RhythmSignals& r, uint32_t base, int frames, int period, float
         const bool kick = f % period == 0;
         r.onFrame(fr, kick ? 1.0f : 0.0f, 0.0f, kick ? 20.0f : 0.0f);
         if (f % 6 == 0) r.onDecision(fr, decisionPeriod, lag, str);
-        if (f % cyclePeriod == 0) r.onCycle(fr, 0.0f, static_cast<float>(cyclePeriod));
+        if (f % cyclePeriod == 0) r.onCycle(HitHistory(), fr, 0.0f, static_cast<float>(cyclePeriod));
     }
 }
 
@@ -97,7 +97,7 @@ static void testCutShortCycleLearnsHeardBins() {
     RhythmSignals r;
     for (uint32_t f = 0; f <= 1500; f++) {
         frame(r, f, f % 30 == 0);
-        if (f % 30 == 0) r.onCycle(f, 0.0f, 30.0f);
+        if (f % 30 == 0) r.onCycle(HitHistory(), f, 0.0f, 30.0f);
     }
     for (uint32_t f = 1501; f <= 1520; f++) frame(r, f, f == 1510 || f == 1520);
     const int nb = RhythmSignalsTest::nb(r);
@@ -118,7 +118,7 @@ static void testCutShortCycleLearnsHeardBins() {
     float ic0 = -2.0f * log2f(rr);
     const int gaps[6] = {2, 3, 7, 8, 9, 10};
     for (int g : gaps) { ic -= log2f(1.0f - p[g]); ic0 -= log2f(1.0f - rr); }
-    r.onCycle(1520, 0.0f, 30.0f);
+    r.onCycle(HitHistory(), 1520, 0.0f, 30.0f);
     CHECK(r.hasRepPred(), "a cycle cut short is scored on the bins heard");
     CHECK(fabsf(r.repPred() - (1.0f - ic / ic0)) < 1e-4f, "repPred over the heard bins: %f, expected %f", r.repPred(),
           1.0f - ic / ic0);
@@ -132,7 +132,7 @@ static void testCutShortCycleLearnsHeardBins() {
     CHECK(unheard, "bins 11-15, after the next start, neither hit nor miss");
     const uint16_t a0 = RhythmSignalsTest::alpha(r, 0);
     for (uint32_t f = 1521; f <= 1550; f++) frame(r, f, f == 1550);
-    r.onCycle(1550, 0.0f, 30.0f);
+    r.onCycle(HitHistory(), 1550, 0.0f, 30.0f);
     CHECK(r.hasRepPred() && RhythmSignalsTest::alpha(r, 0) == a0 + 256,
           "the next cycle learns the kick at 1520 in bin 0");
 }
@@ -144,13 +144,13 @@ static void testOverlapKickLearnedOnce() {
     RhythmSignals r;
     for (uint32_t f = 0; f <= 1500; f++) {
         frame(r, f, f % 30 == 0);
-        if (f % 30 == 0) r.onCycle(f, 0.0f, 30.0f);
+        if (f % 30 == 0) r.onCycle(HitHistory(), f, 0.0f, 30.0f);
     }
     for (uint32_t f = 1501; f <= 1529; f++) frame(r, f, f == 1529);
     const int nb = RhythmSignalsTest::nb(r);
     uint16_t a[88], b[88];
     for (int i = 0; i < nb; i++) { a[i] = RhythmSignalsTest::alpha(r, i); b[i] = RhythmSignalsTest::beta(r, i); }
-    r.onCycle(1529, 0.0f, 30.0f);
+    r.onCycle(HitHistory(), 1529, 0.0f, 30.0f);
     bool once = true;
     for (int i = 0; i < nb; i++) {
         const int da = RhythmSignalsTest::alpha(r, i) - a[i], db = RhythmSignalsTest::beta(r, i) - b[i];
@@ -160,7 +160,7 @@ static void testOverlapKickLearnedOnce() {
           RhythmSignalsTest::beta(r, 15) - b[15]);
     const uint16_t a0 = RhythmSignalsTest::alpha(r, 0);
     for (uint32_t f = 1530; f <= 1559; f++) frame(r, f, f == 1559);
-    r.onCycle(1559, 0.0f, 30.0f);
+    r.onCycle(HitHistory(), 1559, 0.0f, 30.0f);
     CHECK(RhythmSignalsTest::alpha(r, 0) == a0 + 256, "the next cycle learns the kick at 1529 in bin 0");
 }
 
@@ -258,19 +258,19 @@ static void testCycleStartedBeforeTheLockHasNone() {
     uint32_t lockedAt = 0;
     for (uint32_t f = 0; f < 1000 && !lockedAt; f++) {
         frame(r, f, f % 30 == 0);
-        if (f % 30 == 0 && f > 0) r.onCycle(f, 0.0f, 30.0f);
+        if (f % 30 == 0 && f > 0) r.onCycle(HitHistory(), f, 0.0f, 30.0f);
         if (f % 6 == 0) {
             r.onDecision(f, 45.0f, lag, str);
             if (r.locked()) lockedAt = f;
         }
     }
     CHECK(lockedAt > 0 && r.lockPeriod() == 45.0f, "locked at 45 (frame %u)", lockedAt);
-    r.onCycle(lockedAt, 4.0f, 30.0f);                 // began 4 frames before the lock
+    r.onCycle(HitHistory(), lockedAt, 4.0f, 30.0f);                 // began 4 frames before the lock
     for (uint32_t f = lockedAt + 1; f <= lockedAt + 26; f++) frame(r, f, f == lockedAt + 10);
-    r.onCycle(lockedAt + 26, 0.0f, 30.0f);            // scores the straddling cycle
+    r.onCycle(HitHistory(), lockedAt + 26, 0.0f, 30.0f);            // scores the straddling cycle
     CHECK(r.hasRepPred(), "the cycle that began before the lock is scored");
     for (uint32_t f = lockedAt + 27; f <= lockedAt + 56; f++) frame(r, f, f == lockedAt + 40);
-    r.onCycle(lockedAt + 56, 0.0f, 30.0f);            // scores the cycle that began after the lock: off it
+    r.onCycle(HitHistory(), lockedAt + 56, 0.0f, 30.0f);            // scores the cycle that began after the lock: off it
     CHECK(!r.hasRepPred(), "the cycle that began after the lock at 45 is off it (has %d)", r.hasRepPred());
 }
 
@@ -357,7 +357,7 @@ static void testHighBandFiresAtRealScale() {
 static void testS3SeesEveryKickOfALongCycle() {
     RhythmSignals r;
     for (int f = 0; f <= 176; f++) {
-        if (f % 176 == 0) r.onCycle(static_cast<uint32_t>(f), 0.0f, 176.0f);
+        if (f % 176 == 0) r.onCycle(HitHistory(), static_cast<uint32_t>(f), 0.0f, 176.0f);
         frame(r, static_cast<uint32_t>(f), f % 3 == 0);
     }
     int hits = 0;
@@ -550,7 +550,7 @@ static int switchIndex(int nReopen) {
     RhythmSignals r;
     for (int i = 0; i < 50 + nReopen + 60; i++) {
         const uint32_t f = 6u * static_cast<uint32_t>(i + 1);
-        r.onCycle(f, 0.0f, 30.0f);
+        r.onCycle(HitHistory(), f, 0.0f, 30.0f);
         RhythmSignalsTest::decide(r, f, i < 50 ? 30.0f : 45.0f, i >= 50 && i < 50 + nReopen);
         if (r.switches() > 0) return i - 50;
     }
@@ -589,12 +589,12 @@ static void repNAfterSilence(uint32_t silence, float out[3]) {
     const uint32_t end = 3000 + silence;
     for (; f < end; f++) {
         frame(r, f, false);
-        if ((f - 3000) % 45 == 0) r.onCycle(f, 0.0f, 45.0f);
+        if ((f - 3000) % 45 == 0) r.onCycle(HitHistory(), f, 0.0f, 45.0f);
     }
     for (int n = 0; n < 3; f++) {
         const bool beat = (f - end) % 30 == 0;
         frame(r, f, beat);
-        if (beat) { r.onCycle(f, 0.0f, 30.0f); out[n++] = r.repN(); }
+        if (beat) { r.onCycle(HitHistory(), f, 0.0f, 30.0f); out[n++] = r.repN(); }
     }
 }
 
@@ -619,7 +619,7 @@ static void s3AcrossLockedSteps(float second, float third, float out[2]) {
         if (f % 6 == 0) r.onDecision(f, 30.0f, lag, str);
         if ((double)f >= next) {
             const float per = n < 8 ? second : third;
-            r.onCycle(f, (float)((double)f - next), per);   // `back`: the fractional cycle's start on its own time
+            r.onCycle(HitHistory(), f, (float)((double)f - next), per);   // `back`: the fractional cycle's start on its own time
             if (per > 45.0f) mid = next + per / 2.0;
             next += per;
             n++;
@@ -662,7 +662,7 @@ static void s3ThroughLockDrift(float out[2], uint16_t& sw, float& lock) {
         if (n == 8 && (double)f >= next - 12.0) dec = (double)f >= next - 6.0 ? 30.6f : 30.0f;  // inside the 8th cycle
         if (f % 6 == 0) r.onDecision(f, dec, lag, str);
         if (kick) {
-            r.onCycle(f, (float)((double)f - next), per);
+            r.onCycle(HitHistory(), f, (float)((double)f - next), per);
             next += per;
             n++;
             if (n == 9) out[0] = r.repN();             // the last 29.4 cycle scored
@@ -700,7 +700,7 @@ static bool snareRestartAfterSilence(uint32_t silence) {
     if (r.snare().restartPending()) return true;    // never before the silence
     for (uint32_t f = 3000; f < 3000 + silence; f++) {
         frame(r, f, false);
-        if ((f - 3000) % 45 == 0) r.onCycle(f, 0.0f, 45.0f);
+        if ((f - 3000) % 45 == 0) r.onCycle(HitHistory(), f, 0.0f, 45.0f);
     }
     return r.snare().restartPending();
 }
@@ -715,7 +715,7 @@ static void testSnareNormaliserRestartsWithS3sNewTrack() {
         CHECK(r.s3Active() && !r.snare().restartPending(), "locked at 50, S3 active");
         for (uint32_t f = 3000; f < 3000 + 2700; f++) {
             frame(r, f, false);
-            if ((f - 3000) % 200 == 0) r.onCycle(f, 0.0f, 200.0f);
+            if ((f - 3000) % 200 == 0) r.onCycle(HitHistory(), f, 0.0f, 200.0f);
         }
         CHECK(!r.s3Active() && r.snare().restartPending(), "43 s of silence in 200-frame cycles: S3 %d, pending %d",
               r.s3Active(), r.snare().restartPending());
@@ -759,9 +759,9 @@ static uint32_t reopenSwitchFrame(bool offLock) {
         const int lag[3] = {static_cast<int>(g), static_cast<int>(g), static_cast<int>(g)};
         if (f % 6 == 0) r.onDecision(f, g, lag, str);
         if (f <= T || !offLock) {
-            if (f % 30 == 0) r.onCycle(f, 0.0f, 30.0f);
+            if (f % 30 == 0) r.onCycle(HitHistory(), f, 0.0f, 30.0f);
         } else if ((f - T) % 45 == 0) {
-            r.onCycle(f, 0.0f, 45.0f);
+            r.onCycle(HitHistory(), f, 0.0f, 45.0f);
         }
         if (r.switches() > 0) return f - T;
     }
@@ -782,7 +782,7 @@ static void testReopenNeedsScoredEndedCycles() {
 // One cycle of `period` frames from frame f: its cycle call (which scores the cycle that just ended), then its frames,
 // with kicks at the given frame offsets.
 static void runCycle(RhythmSignals& r, uint32_t& f, int period, const int* kicks, int nk) {
-    r.onCycle(f, 0.0f, static_cast<float>(period));
+    r.onCycle(HitHistory(), f, 0.0f, static_cast<float>(period));
     for (int t = 0; t < period; t++, f++) {
         bool k = false;
         for (int i = 0; i < nk; i++) k = k || kicks[i] == t;
@@ -807,7 +807,7 @@ static void testS3SparseSlotJitterJoinsOneBin() {
         if (i % 2) runCycle(r, f, 32, nullptr, 0);
         else runCycle(r, f, 32, (i / 2) % 2 ? at17 : at16, 1);
     }
-    r.onCycle(f, 0.0f, 32.0f);
+    r.onCycle(HitHistory(), f, 0.0f, 32.0f);
     // the first hit (bin 8) stays (its neighbours expect no more); every hit at 9 then has bin 8 beside it expecting
     // more and joins it: bin 8 learns 41 hits in 81 cycles, bin 9 none
     const float p8 = RhythmSignalsTest::p(r, 8), p9 = RhythmSignalsTest::p(r, 9);
@@ -1100,12 +1100,14 @@ static void testSynchronyKnownAnswers() {
 static void testSynchronyInRhythmSignals() {
     for (bool predicts : {true, false}) {
         RhythmSignals r;
+        HitHistory heard;
         float a[PatternLockSignal::MAX_BINS], b[PatternLockSignal::MAX_BINS];
         for (uint32_t f = 0; f < 2000; f++) {
             const bool k = f % 30 == 0;
             r.onFrame(f, k ? 1.0f : 0.0f, 0.0f, k ? 20.0f : 0.0f);
-            if (k) const_cast<PatternLockSignal&>(r.patternLock()).onCandidate(f, 1.0f);
-            if (k && f > 0) r.onCycle(f, 0.0f, 30.0f, predicts ? a : nullptr, predicts ? b : nullptr);
+            heard.onFrame(f);
+            if (k) heard.push(f, 1.0f);
+            if (k && f > 0) r.onCycle(heard, f, 0.0f, 30.0f, predicts ? a : nullptr, predicts ? b : nullptr);
         }
         if (predicts)
             CHECK(r.hasSync() && r.syncEvents() > 50 && r.sync() >= 0.9f && std::fabs(r.syncPhaseMs()) < 1.0f,

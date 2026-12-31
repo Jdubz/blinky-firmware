@@ -28,7 +28,7 @@
  *      are below, a clear score kept against them, and a pick its early bound would send at once held when the average
  *      is below the cut. Without a bar, each as its own score says.
  *
- * VoteMemory's must-fail mutants: VM_MUTANT 1-5. VV_MUTANT 12 and 13: the early keep and the decision without the memory.
+ * VoteMemory's must-fail mutants: VM_MUTANT 1-4. VV_MUTANT 12 and 13: the early keep and the decision without the memory.
  * Must-fail mutants (VV_MUTANT 1-8, 10 and 11, VerifierVote.h; CI builds this file once per mutant and requires a
  * failure): 1 keep iff pHit > CUT (case 1), 2 unmatched picks dropped (case 2), 3 warm-up picks dropped (case 3), 4 the
  * early test without the quantile (case 4), 5 the quantile at the median (case 5), 6 a held onset timed at its emission
@@ -62,6 +62,7 @@ struct FakeScore {
     uint32_t decided_ = 0, lastFrame_ = 0, pendFrame_ = 0;
     bool lastScored_ = false, pending_ = false, pendScored_ = false;
     float pHit_ = 0.0f, hitLate_ = 0.0f, pendHit_ = 0.0f;
+    HitHistory hits;   // the recent hits, as AudioTracker writes them
     uint32_t decided() const { return decided_; }
     uint32_t lastFrame() const { return lastFrame_; }
     bool lastScored() const { return lastScored_; }
@@ -84,6 +85,7 @@ struct FakeScore {
         pHit_ = pHit;
         hitLate_ = hLate;
         pending_ = false;
+        if (scored) hits.push(lastFrame_, pHit);
     }
 };
 
@@ -97,7 +99,8 @@ struct Out {
 };
 static Out step(VV& v, VV::Mode m, FakeScore& s, uint32_t f, float pick = 0.0f, float bar = 0.0f) {
     Out o;
-    const uint8_t n = v.step(m, pick, f, usOf(f), s, o.e, bar);
+    s.hits.onFrame(f);
+    const uint8_t n = v.step(m, pick, f, usOf(f), s, s.hits, o.e, bar);
     CHECK(n == o.e.n && n <= 2, "frame %u: %u emissions", f, n);
     for (int i = 0; i < n; i++)
         CHECK(usOf(o.e.frame[i]) == o.e.us[i], "frame %u: an emission's frame (%u) and time (%u) differ", f, o.e.frame[i],
@@ -298,9 +301,16 @@ static void testBackOn() {
 
 static bool near(float a, float b) { return std::fabs(a - b) < 0.05f; }
 
+// The list at a run of frames, by logit.
+struct Hits {
+    HitHistory h;
+    void push(uint32_t f, float logit) { h.onFrame(f), h.push(f, 1.0f / (1.0f + std::exp(-logit))); }
+    VoteMemory::Recall recall(uint32_t f, float bar) const { return VoteMemory::recall(h, f, bar); }
+};
+
 static void testMemory() {
     {   // four bars found and averaged, the fifth not
-        VoteMemory m;
+        Hits m;
         const float x[5] = {9.0f, -1.0f, -2.0f, -3.0f, -4.0f};
         for (int k = 0; k < 5; k++) {
             m.push(1000 + 100 * k, x[k]);
@@ -316,29 +326,21 @@ static void testMemory() {
         CHECK(m.recall(1500, 0.0f).n == 0, "no bar: none");
     }
     {   // the real repeat is 101.5 frames, the bar says 100: each step from the last one found
-        VoteMemory m;
+        Hits m;
         const uint32_t f[4] = {1000, 1102, 1203, 1305};
         for (int k = 0; k < 4; k++) m.push(f[k], -1.0f);
         CHECK(m.recall(1406, 100.0f).n == 4, "a bar 1.5 frames short links all 4: %d", m.recall(1406, 100.0f).n);
     }
     {   // a missing bar is stepped over
-        VoteMemory m;
+        Hits m;
         m.push(1000, 1.0f);
         m.push(1200, 2.0f);
         const VoteMemory::Recall r = m.recall(1300, 100.0f);
         CHECK(r.n == 2 && near(r.mean, 1.5f), "a gap stepped over: %d, %g", r.n, r.mean);
     }
-    {   // 65536 frames later the low 16 bits are the same
-        VoteMemory m;
-        m.push(1000, 1.0f);
-        CHECK(m.recall(1100 + 65536, 100.0f).n == 0, "a stale ring isn't read");
-        m.push(1090 + 65536, 1.0f);
-        CHECK(m.size() == (VM_MUTANT == 5 ? 2 : 1), "and is emptied: %d", m.size());
-    }
-    {   // the clamp and the ring's length
-        VoteMemory m;
+    {   // the clamp
+        Hits m;
         for (int k = 0; k < 300; k++) m.push(1000 + 10 * k, 50.0f);
-        CHECK(m.size() == VoteMemory::N, "the ring holds %d", m.size());
         CHECK(near(m.recall(4000, 100.0f).mean, VoteMemory::CLAMP), "clamped: %g", m.recall(4000, 100.0f).mean);
         CHECK(near(VoteMemory::logitOf(VV::CUT), VV::LOGIT_CUT) && VoteMemory::logitOf(1.0f) > 10.0f &&
                   VoteMemory::logitOf(0.0f) < -10.0f, "logits finite at 0 and 1");

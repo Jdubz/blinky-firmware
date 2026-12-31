@@ -275,8 +275,6 @@ public:
         if (!snareOn_) return;
         const uint32_t events = snare_.events(), decided = snare_.decided();
         snare_.step(frame, in);
-        // every scored candidate, weighted by the hit score (the pattern lock's train)
-        if (snare_.decided() != decided && snare_.lastScored()) pl_.onCandidate(snare_.lastFrame(), snare_.pHit());
         if (snare_.events() != events) {
             pl_.onSnare(snare_.lastFrame());   // a decided snare event: the lock's check
 #ifdef BLINKY_HOST_HARNESS
@@ -399,8 +397,9 @@ public:
     // A phase wrap began a cycle of `periodF` frames `back` frames before `frame` (back = phase x period): S1's
     // pending switch applies, and the cycle that just ended is scored and learned by S3. scratchA, scratchB: two
     // arrays of PatternLockSignal::MAX_BINS floats the pattern lock's fold overwrites; without them
-    // it predicts nothing.
-    void onCycle(uint32_t frame, float back, float periodF, float* scratchA = nullptr, float* scratchB = nullptr) {
+    // it predicts nothing. hits: the recent hits (HitHistory.h), which the pattern lock folds.
+    void onCycle(const HitHistory& hits, uint32_t frame, float back, float periodF, float* scratchA = nullptr,
+                 float* scratchB = nullptr) {
 #ifdef BLINKY_HOST_HARNESS
         // A coupled run (restartReplay): the snare score's normaliser restarts where the reference run's S3 signalled a
         // new track, at this call (there, inside scoreCycle below; nothing in between reads the snare score).
@@ -439,7 +438,7 @@ public:
         // without one. Until 2026-12-05 the chip took L after the call, locked or not.
         prevLock_ = (locked_ && (float)(int32_t)(frame - lockFrame_) >= back) ? L_ : 0.0f;
         prevSw_ = switches_;   // the lock's identity: S1's switches so far (S3's "same lock", s3Remap)
-        patternLockCycle(frame, back, periodF, scratchA, scratchB);
+        patternLockCycle(hits, frame, back, periodF, scratchA, scratchB);
     }
 
     void onPattern(const float* p, int n) {
@@ -474,9 +473,10 @@ public:
 
 private:
     // The pattern lock's cycle report.
-    void patternLockCycle(uint32_t frame, float back, float periodF, float* scratchA, float* scratchB) {
+    void patternLockCycle(const HitHistory& hits, uint32_t frame, float back, float periodF, float* scratchA,
+                          float* scratchB) {
         RsProfScope prof(RsProfile::PATTERN_LOCK);
-        pl_.onCycle(frame, back, periodF, scratchA, scratchB);
+        pl_.onCycle(hits, frame, back, periodF, scratchA, scratchB);
     }
 
     // --- online Böck picker (the Python pick_events, causal) ---

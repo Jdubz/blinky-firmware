@@ -407,6 +407,12 @@ Each of these was built and measured, and lost or broke something. Don't re-run 
 
 ---
 
+## The recent hits: one list
+
+Every onset candidate the snare score decides and scores is kept once, in `audio/HitHistory.h`: its frame and its hit score (`pHit`), plus two details on the ESP32-S3 for the hit nudge. `AudioTracker::processFrame` is the only writer. The pattern lock, the vote's memory and the hit nudge read it; none keeps hits of its own. A new reader of past hits reads this list.
+
+- **Length:** nRF52840 160 hits in 1088 frames (17 s, the pattern lock's reach), 660 B; ESP32-S3 320 in 1824 (29 s, the hit nudge's 8 bars), 3860 B.
+
 ## Hit nudge (ESP32-S3, reported only)
 
 A small network (`audio/HitNudge.h`, weights in `hit_nudge_model_data.cpp`, 29,473 of them; the big matrices in 16 bits, copied from flash to the external RAM at start-up, where a place takes 1.9 ms against 5.2 ms as floats from flash) gives each 16th place of the pattern lock's coming cycle a chance of a drum, from what was heard there in the 8 bars before and the lock's own state, and says what it would make of the lock's predictions. One place a frame, after the frame's own work. **Nothing reads it**: the lock, the vote and the LEDs are the same with and without it (checked byte for byte in the host harness).

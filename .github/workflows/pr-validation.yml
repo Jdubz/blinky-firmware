@@ -88,7 +88,7 @@ jobs:
         # SharedSpectralAnalysis, AdaptiveMic, BlinkyAssert; SerialOut.h since #85), their scripts, the TFLite pin
         # the NN harness builds against, the corpus they replay (and .gitmodules, which decides
         # what its checkout fetches), and this workflow.
-        audio='^(blinky-things/audio/|blinky-things/hal/|blinky-things/inputs/AdaptiveMic\.|blinky-things/inputs/SerialOut\.|blinky-things/types/BlinkyAssert\.|blinky-simulator/include/|tests/tracker/|tests/unit/test_sliding_acf\.cpp$|tests/unit/test_acf_peak_lag\.cpp$|tests/unit/test_phase_clock\.cpp$|tests/unit/test_rhythm_signals\.cpp$|tests/unit/test_s3_source\.cpp$|tests/unit/test_snare_score\.cpp$|tests/unit/test_pattern_lock_signal\.cpp$|tests/unit/test_s1_cycle\.cpp$|tests/unit/test_tatum\.cpp$|tests/unit/test_fold_linear\.cpp$|tests/unit/test_pumping\.cpp$|tests/unit/test_onset_timing\.cpp$|tests/unit/test_onset_peak_level\.cpp$|tests/unit/test_tatum_period\.cpp$|tests/unit/test_verifier_vote\.cpp$|tests/unit/test_pdm_blocks\.cpp$|tools/gen_snare_weights\.py$|blinky-things/core/audio/|tests/unit/test_audio_bus\.cpp$|tests/unit/test_load_governor\.cpp$|tests/unit/test_pcm_stream\.cpp$|tools/setup_tflite_lib\.sh$|tools/firmware_toolchain\.json$|tools/targets/nrf52840\.json$|corpus$|\.gitmodules$|\.github/workflows/pr-validation\.yml$)'
+        audio='^(blinky-things/audio/|blinky-things/hal/|blinky-things/inputs/AdaptiveMic\.|blinky-things/inputs/SerialOut\.|blinky-things/types/BlinkyAssert\.|blinky-simulator/include/|tests/tracker/|tests/unit/test_sliding_acf\.cpp$|tests/unit/test_acf_peak_lag\.cpp$|tests/unit/test_phase_clock\.cpp$|tests/unit/test_rhythm_signals\.cpp$|tests/unit/test_s3_source\.cpp$|tests/unit/test_snare_score\.cpp$|tests/unit/test_pattern_lock_signal\.cpp$|tests/unit/test_hit_history\.cpp$|tests/unit/test_s1_cycle\.cpp$|tests/unit/test_tatum\.cpp$|tests/unit/test_fold_linear\.cpp$|tests/unit/test_pumping\.cpp$|tests/unit/test_onset_timing\.cpp$|tests/unit/test_onset_peak_level\.cpp$|tests/unit/test_tatum_period\.cpp$|tests/unit/test_verifier_vote\.cpp$|tests/unit/test_pdm_blocks\.cpp$|tools/gen_snare_weights\.py$|blinky-things/core/audio/|tests/unit/test_audio_bus\.cpp$|tests/unit/test_load_governor\.cpp$|tests/unit/test_pcm_stream\.cpp$|tools/setup_tflite_lib\.sh$|tools/firmware_toolchain\.json$|tools/targets/nrf52840\.json$|corpus$|\.gitmodules$|\.github/workflows/pr-validation\.yml$)'
         # Every file the harness sources include, asked of the compiler (both builds; -MG: the
         # NN build's TFLite headers aren't here), so a new include outside the list above
         # still runs them.
@@ -677,13 +677,13 @@ jobs:
         # signals used NaN for "not measured" and the nRF printed nan into its stream (no audio lines parsed).
         for opt in -O1 -Ofast; do
           g++ -std=c++17 -Wall -Wextra -Werror $opt -g -fsanitize=undefined,float-cast-overflow,float-divide-by-zero \
-            -fno-sanitize-recover=all -Iblinky-things tests/unit/test_rhythm_signals.cpp -o build/test_rhythm_signals
+            -fno-sanitize-recover=all -DARDUINO_ARCH_NRF52 -Iblinky-things tests/unit/test_rhythm_signals.cpp -o build/test_rhythm_signals
           build/test_rhythm_signals
         done
         # the onset verifier's must-fail mutants (VER_MUTANT 1-4: a frame late, no wait for the pending candidate, p
         # for pHit, picks counted with the score off)
         for m in $(seq 1 4); do
-          g++ -std=c++17 -Wall -Wextra -Werror -O1 -DVER_MUTANT=$m -Iblinky-things tests/unit/test_rhythm_signals.cpp \
+          g++ -std=c++17 -Wall -Wextra -Werror -O1 -DVER_MUTANT=$m -DARDUINO_ARCH_NRF52 -Iblinky-things tests/unit/test_rhythm_signals.cpp \
             -o build/test_rhythm_signals_v$m
           if build/test_rhythm_signals_v$m > build/ver_mutant_$m.txt; then
             echo "verifier mutant $m passed the tests: they don't catch it"; exit 1
@@ -751,17 +751,34 @@ jobs:
           echo "pumping mutant $m caught: $(grep -c FAIL build/pumping_mutant_$m.txt) check(s) failed"
         done
 
+    # The recent hits' one list (blinky-things/audio/HitHistory.h): known answers at both chips' sizes, then each
+    # must-fail mutant (HH_MUTANT).
+    - name: Hit history unit tests and mutants (UBSan; both chips)
+      run: |
+        for chip in ARDUINO_ARCH_NRF52 ESP32; do
+          g++ -std=c++17 -Wall -Wextra -Werror -O1 -g -fsanitize=undefined,address -fno-sanitize-recover=all -D$chip -Iblinky-things \
+            tests/unit/test_hit_history.cpp -o build/test_hit_history_$chip
+          build/test_hit_history_$chip
+        done
+        for m in 1 2 3 4 5; do
+          g++ -std=c++17 -Wall -Wextra -Werror -O1 -DHH_MUTANT=$m -DARDUINO_ARCH_NRF52 -Iblinky-things tests/unit/test_hit_history.cpp \
+            -o build/test_hit_history_m$m
+          if build/test_hit_history_m$m > build/hh_mutant_$m.txt; then
+            echo "mutant $m passed the tests: they don't catch it"; exit 1
+          fi
+        done
+
     # The pattern lock signal (plan 4.27; blinky-things/audio/PatternLockSignal.h, the one implementation): known answers
     # by construction at -O1 and -Ofast, then each must-fail mutant (PL_MUTANT, the header's list) must fail them.
     - name: PatternLockSignal unit tests and mutants (UBSan; -O1 and -Ofast)
       run: |
         for opt in -O1 -Ofast; do
           g++ -std=c++17 -Wall -Wextra -Werror $opt -g -fsanitize=undefined,float-cast-overflow,float-divide-by-zero \
-            -fno-sanitize-recover=all -Iblinky-things tests/unit/test_pattern_lock_signal.cpp -o build/test_pattern_lock_signal
+            -fno-sanitize-recover=all -DARDUINO_ARCH_NRF52 -Iblinky-things tests/unit/test_pattern_lock_signal.cpp -o build/test_pattern_lock_signal
           build/test_pattern_lock_signal
         done
-        for m in 2 $(seq 6 9) $(seq 12 16) 18 19 $(seq 21 27) 31 32 $(seq 70 85); do
-          g++ -std=c++17 -Wall -Wextra -Werror -O1 -DPL_MUTANT=$m -Iblinky-things tests/unit/test_pattern_lock_signal.cpp \
+        for m in 2 $(seq 6 9) $(seq 12 16) 18 19 $(seq 21 25) 31 32 $(seq 70 85); do
+          g++ -std=c++17 -Wall -Wextra -Werror -O1 -DPL_MUTANT=$m -DARDUINO_ARCH_NRF52 -Iblinky-things tests/unit/test_pattern_lock_signal.cpp \
             -o build/test_pattern_lock_signal_m$m
           if build/test_pattern_lock_signal_m$m > build/mutant_$m.txt; then
             echo "mutant $m passed the tests: they don't catch it"; exit 1
@@ -777,11 +794,11 @@ jobs:
       run: |
         for opt in -O1 -Ofast; do
           g++ -std=c++17 -Wall -Wextra -Werror $opt -g -fsanitize=undefined,float-cast-overflow,float-divide-by-zero \
-            -fno-sanitize-recover=all -Iblinky-things tests/unit/test_slot_cache.cpp -o build/test_slot_cache
+            -fno-sanitize-recover=all -DARDUINO_ARCH_NRF52 -Iblinky-things tests/unit/test_slot_cache.cpp -o build/test_slot_cache
           build/test_slot_cache
         done
         for m in $(seq 49 55) 57 58; do
-          g++ -std=c++17 -Wall -Wextra -Werror -O1 -DPL_MUTANT=$m -Iblinky-things tests/unit/test_slot_cache.cpp \
+          g++ -std=c++17 -Wall -Wextra -Werror -O1 -DPL_MUTANT=$m -DARDUINO_ARCH_NRF52 -Iblinky-things tests/unit/test_slot_cache.cpp \
             -o build/test_slot_cache_m$m
           if build/test_slot_cache_m$m > build/slot_mutant_$m.txt; then
             echo "mutant $m passed the tests: they don't catch it"; exit 1
@@ -797,11 +814,11 @@ jobs:
       run: |
         for opt in -O1 -Ofast; do
           g++ -std=c++17 -Wall -Wextra -Werror $opt -g -fsanitize=undefined,float-cast-overflow,float-divide-by-zero \
-            -fno-sanitize-recover=all -Iblinky-things tests/unit/test_s1_cycle.cpp -o build/test_s1_cycle
+            -fno-sanitize-recover=all -DARDUINO_ARCH_NRF52 -Iblinky-things tests/unit/test_s1_cycle.cpp -o build/test_s1_cycle
           build/test_s1_cycle
         done
         for m in 1 2 3 4; do
-          g++ -std=c++17 -Wall -Wextra -Werror -O1 -DS1C_MUTANT=$m -Iblinky-things tests/unit/test_s1_cycle.cpp \
+          g++ -std=c++17 -Wall -Wextra -Werror -O1 -DS1C_MUTANT=$m -DARDUINO_ARCH_NRF52 -Iblinky-things tests/unit/test_s1_cycle.cpp \
             -o build/test_s1_cycle_m$m
           if build/test_s1_cycle_m$m > build/s1c_mutant_$m.txt; then
             echo "mutant $m passed the tests: they don't catch it"; exit 1
@@ -818,11 +835,11 @@ jobs:
       run: |
         for opt in -O1 -Ofast; do
           g++ -std=c++17 -Wall -Wextra -Werror $opt -g -fsanitize=undefined,float-cast-overflow,float-divide-by-zero \
-            -fno-sanitize-recover=all -Iblinky-things tests/unit/test_pattern_bias.cpp -o build/test_pattern_bias
+            -fno-sanitize-recover=all -DARDUINO_ARCH_NRF52 -Iblinky-things tests/unit/test_pattern_bias.cpp -o build/test_pattern_bias
           build/test_pattern_bias
         done
         for m in $(seq 1 8); do
-          g++ -std=c++17 -Wall -Wextra -Werror -O1 -DPB_MUTANT=$m -Iblinky-things tests/unit/test_pattern_bias.cpp \
+          g++ -std=c++17 -Wall -Wextra -Werror -O1 -DPB_MUTANT=$m -DARDUINO_ARCH_NRF52 -Iblinky-things tests/unit/test_pattern_bias.cpp \
             -o build/test_pattern_bias_m$m
           if build/test_pattern_bias_m$m > build/pb_mutant_$m.txt; then
             echo "mutant $m passed the tests: they don't catch it"; exit 1
@@ -856,12 +873,12 @@ jobs:
       run: |
         for opt in -O1 -Ofast; do
           g++ -std=c++17 -Wall -Wextra -Werror $opt -g -fsanitize=undefined,float-cast-overflow,float-divide-by-zero \
-            -fno-sanitize-recover=all -Iblinky-things tests/unit/test_verifier_vote.cpp -o build/test_verifier_vote
+            -fno-sanitize-recover=all -DARDUINO_ARCH_NRF52 -Iblinky-things tests/unit/test_verifier_vote.cpp -o build/test_verifier_vote
           build/test_verifier_vote
         done
-        for m in VV:1 VV:2 VV:3 VV:4 VV:5 VV:6 VV:7 VV:8 VV:10 VV:11 VV:12 VV:13 VM:1 VM:2 VM:3 VM:4 VM:5; do
+        for m in VV:1 VV:2 VV:3 VV:4 VV:5 VV:6 VV:7 VV:8 VV:10 VV:11 VV:12 VV:13 VM:1 VM:2 VM:3 VM:4; do
           k=${m%:*}; m=$k${m#*:}
-          g++ -std=c++17 -Wall -Wextra -Werror -O1 -D${k}_MUTANT=${m#$k} -Iblinky-things tests/unit/test_verifier_vote.cpp \
+          g++ -std=c++17 -Wall -Wextra -Werror -O1 -D${k}_MUTANT=${m#$k} -DARDUINO_ARCH_NRF52 -Iblinky-things tests/unit/test_verifier_vote.cpp \
             -o build/test_verifier_vote_m$m
           if build/test_verifier_vote_m$m > build/vv_mutant_$m.txt; then
             echo "mutant $m passed the tests: they don't catch it"; exit 1
@@ -879,11 +896,11 @@ jobs:
       run: |
         for opt in -O1 -Ofast; do
           g++ -std=c++17 -Wall -Wextra -Werror $opt -g -fsanitize=undefined,float-cast-overflow,float-divide-by-zero \
-            -fno-sanitize-recover=all -Iblinky-things tests/unit/test_tatum_period.cpp -o build/test_tatum_period
+            -fno-sanitize-recover=all -DARDUINO_ARCH_NRF52 -Iblinky-things tests/unit/test_tatum_period.cpp -o build/test_tatum_period
           build/test_tatum_period
         done
         for m in 1 2 3 4 5; do
-          g++ -std=c++17 -Wall -Wextra -Werror -O1 -DTP_MUTANT=$m -Iblinky-things tests/unit/test_tatum_period.cpp \
+          g++ -std=c++17 -Wall -Wextra -Werror -O1 -DTP_MUTANT=$m -DARDUINO_ARCH_NRF52 -Iblinky-things tests/unit/test_tatum_period.cpp \
             -o build/test_tatum_period_m$m
           if build/test_tatum_period_m$m > build/tp_mutant_$m.txt; then
             echo "mutant $m passed the tests: they don't catch it"; exit 1
@@ -1065,11 +1082,11 @@ jobs:
       run: |
         for opt in -O1 -Ofast; do
           g++ -std=c++17 -Wall -Wextra -Werror $opt -g -fsanitize=undefined,float-cast-overflow,float-divide-by-zero \
-            -fno-sanitize-recover=all -DBLINKY_HOST_HARNESS -Iblinky-things tests/unit/test_s3_source.cpp -o build/test_s3_source
+            -fno-sanitize-recover=all -DBLINKY_HOST_HARNESS -DARDUINO_ARCH_NRF52 -Iblinky-things tests/unit/test_s3_source.cpp -o build/test_s3_source
           build/test_s3_source
         done
         for m in 1 2 3 4; do
-          g++ -std=c++17 -Wall -Wextra -Werror -O1 -DBLINKY_HOST_HARNESS -DRS_HOST_MUTANT=$m -Iblinky-things \
+          g++ -std=c++17 -Wall -Wextra -Werror -O1 -DBLINKY_HOST_HARNESS -DRS_HOST_MUTANT=$m -DARDUINO_ARCH_NRF52 -Iblinky-things \
             tests/unit/test_s3_source.cpp -o build/test_s3_source_m$m
           if build/test_s3_source_m$m > build/s3_mutant_$m.txt; then
             echo "mutant $m passed the tests: they don't catch it"; exit 1
@@ -1448,7 +1465,7 @@ jobs:
       run: |
         for opt in -O1 -Ofast; do
           g++ -std=c++17 -Wall -Wextra -Werror $opt -g -fsanitize=address,undefined -no-pie -fno-sanitize-recover=all \
-            -Iblinky-things tests/unit/test_rhythm_signals.cpp -o build/test_rhythm_signals_asan
+            -DARDUINO_ARCH_NRF52 -Iblinky-things tests/unit/test_rhythm_signals.cpp -o build/test_rhythm_signals_asan
           build/test_rhythm_signals_asan
         done
 

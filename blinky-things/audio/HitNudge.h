@@ -33,6 +33,7 @@
 #include <string.h>
 
 #include "../types/BlinkyAssert.h"
+#include "HitHistory.h"
 #include "HitNudgeRule.h"
 
 namespace hitnudge {
@@ -59,9 +60,8 @@ class HitNudgeT {
 
 public:
     static constexpr int PLACES = 32;   // a period of up to 384 frames: over the tracker's longest cycle (264)
-    // The scored candidates kept. 8 bars of at most 192 frames, a cycle and a place are 1812 frames; the most heard in any
-    // 1088 frames of the 18 reviews' recordings is 163 (PatternLockSignal::CANDS).
-    static constexpr int CANDS = 320;
+    // 8 bars of at most 192 frames, a cycle and a place are 1812 frames
+    static_assert(HitHistory::KEEP >= 1812, "the recent hits reach 8 bars back");
     static_assert(Model::IN == INPUTS, "the network was trained on other inputs");
     static constexpr size_t WEIGHTS = static_cast<size_t>(Model::HIDDEN) * (INPUTS + Model::HIDDEN);   // of w1 and w2
 
@@ -86,21 +86,9 @@ public:
         uint32_t own = 0, say = 0;                   // bit j: the lock's own answer at place j; with the network's say
     };
 
-    // A candidate the snare score decided and scored, in frame order.
-    void onCandidate(uint32_t frame, float p, float low, float strength) {
-        if (n_ == CANDS) {
-            head_ = static_cast<uint16_t>((head_ + 1) % CANDS);
-            n_--;
-            if (known_ > 0) known_--;
-        }
-        Candidate& c = cand_[(head_ + n_) % CANDS];
-        c.frame = frame, c.p = p, c.low = low, c.strength = strength;
-        n_++;
-    }
-
     // A cycle was reported. predicted(j): the lock's own answer at bin j of len.
     template <class Predicted>
-    void begin(const Cycle& c, int len, Predicted predicted) {
+    void begin(const Cycle& c, const HitHistory& hits, int len, Predicted predicted) {
         if (active_) publish();   // the next cycle came first (a tempo jump): what was done of the last one
         active_ = false;
         const double w = placeWidth(c.period);
@@ -114,7 +102,7 @@ public:
         start_ = c.start;
         width_ = w;
         n_places_ = n;
-        known_ = HN_MUTANT == 1 ? CANDS : n_;
+        known_ = hits.total();   // the hits known at the report
         for (int j = 0; j < n; j++) est_[j] = estimateAt(c.estimate, c.nb, c.bar, j * w, w);
         own_ = 0;
         for (int b = 0; b < len; b++)
@@ -138,19 +126,19 @@ public:
         work_.evidence = static_cast<uint16_t>(lroundf(c.evidence * 8192.0f));
         work_.places = static_cast<uint8_t>(n);
         work_.own = own_;
-        for (int j = 0; j < NEAR && j < n; j++) hear(j);   // the places after the first; step() hears one more each time
+        for (int j = 0; j < NEAR && j < n; j++) hear(hits, j);   // the places after the first; step() hears one more each time
         active_ = true;
     }
 
     bool active() const { return active_; }
 
     // One place of the cycle in hand. The caller times it: took() after each.
-    void step() {
+    void step(const HitHistory& hits) {
         BLINKY_ASSERT_ONCE(weights_, "HitNudge: a step before load()");
         if (!weights_) active_ = false;   // no report, so nothing waits for one
         if (!active_) return;
         const int j = work_.done;
-        if (j + NEAR < n_places_) hear(j + NEAR);
+        if (j + NEAR < n_places_) hear(hits, j + NEAR);
         inputs(j);
         const float z = forward();
         const double chance = 1.0 / (1.0 + exp(-static_cast<double>(z)));
@@ -231,9 +219,13 @@ private:
     }
 
     // What was heard at place j in the bars before, among the candidates known at the report.
-    void hear(int j) {
-        const auto get = [this](int i) -> const Candidate& { return cand_[(head_ + i) % CANDS]; };
-        const int n = known_ < n_ ? known_ : n_;
+    void hear(const HitHistory& hits, int j) {
+        const auto get = [&hits](int i) {
+            Candidate c;
+            c.frame = hits.frameOf(i), c.p = hits.p(i), c.low = hits.low(i), c.strength = hits.strength(i);
+            return c;
+        };
+        const int n = HN_MUTANT == 1 ? hits.size() : hits.knownAt(known_);
         for (int k = 1; k <= BACK; k++) heard_[j % KEEP][k - 1] = heardAt(start_ + j * width_ - k * barFrames(width_), width_, n, get);
     }
 
@@ -293,10 +285,8 @@ private:
 #endif
     }
 
-    Candidate cand_[CANDS];
     const int16_t* weights_ = nullptr;   // w1, then w2
-    uint16_t head_ = 0;
-    int n_ = 0, known_ = 0;       // candidates kept; those of them known at the report
+    uint32_t known_ = 0;          // the hits ever pushed, at the report: later ones aren't read
     double start_ = 0.0, width_ = 0.0, lastPeriod_ = 0.0;
     int n_places_ = 0, steady_ = 0;
     uint32_t cycles_ = 0, own_ = 0;
