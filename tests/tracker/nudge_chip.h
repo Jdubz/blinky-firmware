@@ -1,9 +1,10 @@
 #pragma once
 // The hit nudge's reports as an ESP32-S3 streamed them ("nud", blinky-things/audio/HitNudge.h write()), read, checked and
-// applied to the same run's lock cycles. Used by nudge_chip.cpp; known answers and must-fail mutants (NC_MUTANT 1-4, 0 in
+// applied to the same run's lock cycles. Used by nudge_chip.cpp; known answers and must-fail mutants (NC_MUTANT 1-6, 0 in
 // every real build): test_nudge_chip.cpp. Malformed input throws.
 //   1 an added prediction at the place itself, 2 the lock's kept answers dropped where the say drops nothing,
-//   3 the bins of a place not wrapped, 4 a place the chip didn't finish taken as empty.
+//   3 the bins of a place not wrapped, 4 a place the chip didn't finish taken as empty,
+//   5 a moved addition on a place the lock predicts, 6 the additions not moved.
 #include <algorithm>
 #include <cmath>
 #include <map>
@@ -110,5 +111,23 @@ inline std::vector<double> predictions(const plc::Record& r, const Report& n) {
         if (((n.say >> j) & 1u) && !((n.own >> j) & 1u)) out.push_back(j * n.width + (NC_MUTANT == 1 ? 0.0 : n.offset[static_cast<size_t>(j)]));
     std::sort(out.begin(), out.end());
     return out;
+}
+// The control for the additions: as many, each at a place drawn from all the done ones the lock leaves empty. What it gains
+// is what predicting more gains, wherever it is.
+template <class Rng>
+Report moved(Report n, Rng& rng) {
+    std::vector<int> open;
+    int added = 0;
+    for (int j = 0; j < n.done; j++) {
+        const bool own = (n.own >> j) & 1u, says = (n.say >> j) & 1u;
+        if (!own || NC_MUTANT == 5) open.push_back(j);
+        if (!own && says && NC_MUTANT != 6) added++, n.say &= ~(1u << j);
+    }
+    for (int k = 0; k < added; k++) {
+        const auto i = static_cast<size_t>(rng.integers(0, static_cast<long long>(open.size())));
+        n.say |= 1u << open[i];
+        open.erase(open.begin() + static_cast<long>(i));
+    }
+    return n;
 }
 }  // namespace nchip

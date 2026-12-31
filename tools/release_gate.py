@@ -26,7 +26,8 @@ Checks (each one must pass):
                >= --min-onsets-per-s pulse onsets
   beatpace     with the music still playing, the beats counted (json rhythm
                beatCount) over --pace-seconds match the reported tempo
-               integrated over wall-clock time, within --max-pace-error. The
+               integrated over wall-clock time, within --max-pace-error, where
+               the tempo holds steady (its jumps are recorded). The
                beat phase must keep absolute time under load: a phase that
                advanced per loop frame would fall behind as frames ran late
                (#258, #261)
@@ -107,23 +108,41 @@ def music_check(port, seconds, asserts):
             "samples": len(levels)}
 
 
+# A tempo that moves more than this between two samples (a second apart) jumped; the shortest stretch between jumps
+# that is compared, and the least of them that says anything. blinky_time's testing/staging.py has the same.
+PACE_JUMP, PACE_STRETCH_S, PACE_STEADY_S = 0.03, 10.0, 30.0
+
+
 def beat_pace(samples):
-    """Beats counted vs beats the reported tempo predicts, over [(wall_s, bpm, beatCount)].
+    """Beats counted vs beats the reported tempo predicts, over [(wall_s, bpm, beatCount)], where the tempo holds.
 
     beatCount is the firmware's uint16 count of beat-phase wraps; it wraps at 65536. The
-    prediction integrates bpm over wall-clock time (trapezoid), so it holds while the tempo
-    moves. Returns None when fewer than two samples, or no tempo was tracked."""
-    if len(samples) < 2:
+    prediction integrates bpm over wall-clock time (trapezoid), so it follows a drifting tempo.
+    At a jump the phase is placed anew, so beats and tempo part without the clock being wrong
+    (owner, 2026-12-31): jumps are counted, not judged. With under PACE_STEADY_S of steady
+    stretches there is no count, prediction or error. None: fewer than two samples, or no tempo."""
+    if len(samples) < 2 or not any(b > 0 for _, b, _ in samples):
         return None
-    counted, expected = 0, 0.0
-    for (t0, b0, c0), (t1, b1, c1) in zip(samples, samples[1:]):
-        counted += (c1 - c0) % 65536
-        expected += (b0 + b1) / 2 / 60 * (t1 - t0)
-    if expected <= 0:
-        return None
-    return {"counted": counted, "expected": round(expected, 1),
-            "error": round(abs(counted - expected) / expected, 3),
-            "seconds": round(samples[-1][0] - samples[0][0], 1)}
+    stretches = [[samples[0]]]
+    for before, now in zip(samples, samples[1:]):
+        b0, b1 = before[1], now[1]
+        if b0 <= 0 or b1 <= 0 or abs(b1 / b0 - 1) > PACE_JUMP:
+            stretches.append([])
+        stretches[-1].append(now)
+    counted, expected, steady = 0, 0.0, 0.0
+    for run in stretches:
+        if run[-1][0] - run[0][0] < PACE_STRETCH_S or run[0][1] <= 0:
+            continue
+        steady += run[-1][0] - run[0][0]
+        for (t0, b0, c0), (t1, b1, c1) in zip(run, run[1:]):
+            counted += (c1 - c0) % 65536
+            expected += (b0 + b1) / 2 / 60 * (t1 - t0)
+    tempos = [b for _, b, _ in samples if b > 0]
+    out = {"seconds": round(samples[-1][0] - samples[0][0], 1), "steady_s": round(steady, 1),
+           "jumps": len(stretches) - 1, "bpm_range": [round(min(tempos), 1), round(max(tempos), 1)]}
+    if steady >= PACE_STEADY_S:
+        out.update(counted=counted, expected=round(expected, 1), error=round(abs(counted - expected) / expected, 3))
+    return out
 
 
 def json_rhythm(port):
@@ -149,6 +168,8 @@ def pace_check(port, seconds, max_error):
     pace = beat_pace(samples)
     if pace is None:
         return {"pass": False, "detail": f"no tempo tracked ({len(samples)} json rhythm samples)"}
+    if "error" not in pace:
+        return {**pace, "pass": False, "detail": "the tempo never held long enough to judge: play music with a steady beat"}
     # A beat either way is sampling, not drift: ±1 at each end of the window.
     pace["pass"] = abs(pace["counted"] - pace["expected"]) <= max(2.0, max_error * pace["expected"])
     pace["limit"] = max_error

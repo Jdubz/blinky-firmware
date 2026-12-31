@@ -24,6 +24,11 @@
 // grows (nudge_apply.h). The rule above stands, word for word, for the second and last test. It is weaker evidence than a
 // first: the first's losers, tracks that lock well, are why this fault was looked for.
 //
+// Since 2026-12-31 (the owner: "stop penalising hi-hats") the pattern lock of the rule counts repeating hi-hats neither right
+// nor wrong, for every arm and for the chance level (nudge_hats.h); 3 keeps that from paying for stray predictions. The
+// recordings had been scored before that, on kicks and snares alone, so for them it is a second reading. That score is
+// printed beside and decides nothing.
+//
 // Choosing the half (written before any number of it; the 18 tracks play no part). Each run's cut is fitted on the
 // validation songs; the choice is made on the held songs, which neither the model nor the cut has seen. It is the
 // largest half on the grid (the most say for the model) with
@@ -54,6 +59,7 @@
 #include "gate_io.h"
 #include "nudge_apply.h"
 #include "nudge_files.h"
+#include "nudge_hats.h"
 #include "pcm_replay.h"
 #include "pl_cycles.h"
 #include "study_run.h"
@@ -141,7 +147,7 @@ struct ByEstimate {
     double at(double e) const { return (y[step(e)] + 1) / (n[step(e)] + 2); }
 };
 
-struct Cell { double pl = 0, right = 0, ahead = 0, lockRight = 0, lockAhead = 0; };   // the last two: in locked cycles alone
+struct Cell { double pl = 0, drums = 0, right = 0, ahead = 0, lockRight = 0, lockAhead = 0; };   // drums: pl on kicks and snares alone. The last two: in locked cycles alone
 struct Track {
     double shift = 0, trackS = 0;
     std::vector<plc::Record> recs;
@@ -150,14 +156,14 @@ struct Track {
     std::vector<std::vector<double>> loose;             // its predictions at places without a row (the recording's end)
     std::vector<std::vector<size_t>> row;               // each place's row
     std::vector<double> estimate;
-    bs::Truth truth;
+    bs::Truth truth, drums;                             // repeating hi-hats excused; kicks and snares alone
 };
 
 Track readTrack(const std::string& base, const std::string& corpus, const std::string& track) {
     Track t;
     std::istringstream at(gate::slurp(base + ".at"));
     if (!(at >> t.shift >> t.trackS)) throw std::runtime_error(base + ".at: not a shift and a length");
-    t.truth = bs::load_truth(corpus, track, t.trackS);
+    t.drums = bs::load_truth(corpus, track, t.trackS), t.truth = hats::excused(t.drums, corpus, track);
     t.recs = plc::readRecords(base + ".plr", PREDICTOR);
     t.cycles = plc::placeCycles(t.recs, plc::KICK_EVENT_S);
     for (auto& c : t.cycles) {
@@ -207,8 +213,10 @@ Cell scoreCycles(const Track& t, const std::vector<bs::Cycle>& cyc) {
     std::sort(bounds.begin(), bounds.end());
     const auto null = bs::bar_cycles(cyc, 1, t.truth.grid.origin_s, t.truth.grid.beat_s);
     Cell c;
-    c.pl = bs::pattern_lock(cyc, t.truth.anchors.t, bounds, starts, end, 1, {}, nullptr, std::nullopt, bs::TAU_CAP_S,
-                            t.truth.minor.empty() ? nullptr : &t.truth.minor, &null, t.truth.q).micro[0].PL;
+    auto lock = [&](const bs::Truth& by) {
+        return bs::pattern_lock(cyc, by.anchors.t, bounds, starts, end, 1, {}, nullptr, std::nullopt, bs::TAU_CAP_S, by.minor.empty() ? nullptr : &by.minor, &null, by.q).micro[0].PL;
+    };
+    c.pl = lock(t.truth), c.drums = lock(t.drums);
     for (int locked = 0; locked < 2; locked++) {
         std::vector<double> P;
         for (size_t i = 0; i < cyc.size(); i++)
@@ -352,7 +360,7 @@ int verdict(char** a) {
     std::map<std::string, std::map<std::string, Cell>> arms;   // arm: track: the mean
     auto add = [&](const std::string& arm, const std::string& track, const Cell& c, double w) {
         Cell& m = arms[arm][track];
-        m.pl += w * c.pl, m.right += w * c.right, m.ahead += w * c.ahead, m.lockRight += w * c.lockRight, m.lockAhead += w * c.lockAhead;
+        m.pl += w * c.pl, m.drums += w * c.drums, m.right += w * c.right, m.ahead += w * c.ahead, m.lockRight += w * c.lockRight, m.lockAhead += w * c.lockAhead;
     };
     for (const auto& [t, names] : replays) for (const auto& n : names) add("lock", t, scoreCycles(tracks.at(n), tracks.at(n).cycles), 1.0 / 3);
 
@@ -407,6 +415,8 @@ int verdict(char** a) {
     std::printf("%s\n%s\n%s\n", line("1. the network less the lock", gain).c_str(), line("2. the same, the 9 that lock best", well).c_str(), line("3. the network less the estimate's rule", over).c_str());
     std::printf("%s\n%s\n%s\n", line("the estimate's rule less the lock", pls::summarize(E, L)).c_str(), line("the sum less the lock", pls::summarize(of("sum", 18, &Cell::pl), L)).c_str(),
                 line("the network, its word final, less the lock", pls::summarize(of("net, final", 18, &Cell::pl), L)).c_str());
+    std::printf("kicks and snares alone, decides nothing\n%s\n%s\n", line("the network less the lock", pls::summarize(of("net", 18, &Cell::drums), of("lock", 18, &Cell::drums))).c_str(),
+                line("the same, the 9 above", pls::summarize(of("net", WELL_LOCKED, &Cell::drums), of("lock", WELL_LOCKED, &Cell::drums))).c_str());
     const bool one = gain.mean >= GAIN_MIN && gain.lo > 0, two = well.mean > -HARM_MAX, three = over.lo > 0;
     std::printf("1 %s, 2 %s, 3 %s: %s\n", one ? "passes" : "FAILS", two ? "passes" : "FAILS", three ? "passes" : "FAILS", one && two && three ? "PASS" : "FAIL");
     return one && two && three ? 0 : 3;
