@@ -424,16 +424,23 @@ private:
     // equal. The lock matches one to one within TOL_Q, so the second could only be a miss (plan §9: trance-goa on the
     // ESP32-S3 had two in one window in half its cycles). Greedy from the highest (non-maximum suppression): each pass
     // keeps the highest bin not yet kept and clears the others within TOL_Q of it. No scratch beyond one mask.
+    // A cycle of P frames has (int)P bins, so they are a frame apart or more and only the nearest few can be that close.
+    static constexpr int MATCH_BINS = 4;
+    static_assert(MATCH_BINS * Q > TOL_Q + Q / 2, "no bin past the nearest MATCH_BINS lies within TOL_Q");
     static void oneMatchWindow(const float* a, int nb, int32_t pQ, uint8_t* m) {
         uint8_t kept[MASK_BYTES] = {0};
         for (;;) {
             int best = -1;
-            for (int j = 0; j < nb; j++)
-                if (bitAt(m, (uint32_t)j) && !bitAt(kept, (uint32_t)j) && (best < 0 || (PL_MUTANT == 15 ? a[j] < a[best] : a[j] >= a[best]))) best = j;   // mutant 15: the lower
+            for (int i = 0; i < (nb + 7) / 8; i++)
+                for (uint8_t left = (uint8_t)(m[i] & ~kept[i]); left; left = (uint8_t)(left & (left - 1u))) {
+                    const int j = i * 8 + __builtin_ctz(left);
+                    if (best < 0 || (PL_MUTANT == 15 ? a[j] < a[best] : a[j] >= a[best])) best = j;   // mutant 15: the lower
+                }
             if (best < 0) return;
             set(kept, (uint32_t)best);
             const int64_t at = offsetQ(best, pQ, nb);
-            for (int j = 0; j < nb; j++) {
+            for (int k = -MATCH_BINS; k <= MATCH_BINS; k++) {
+                const int j = ((best + k) % nb + nb) % nb;
                 if (j == best || !bitAt(m, (uint32_t)j) || bitAt(kept, (uint32_t)j)) continue;
                 int64_t d = offsetQ(j, pQ, nb) - at;
                 if (d < 0) d = -d;
@@ -579,8 +586,7 @@ private:
         int64_t e0s[EPOCHS];
         const int E = epochs(at, -(int64_t)backQ, (int32_t)barQ, e0s);
         if (E < 2) return 1;
-        Train tr(this, at);
-        foldBins(e0s, E, nbBar, (int32_t)barQ, tr, a, b);
+        foldBins(at, e0s, E, nbBar, (int32_t)barQ, a, b);
         if (q > 1) shareBeats(a, nbBar, q);
         uint8_t mb[MASK_BYTES];
         memset(mb, 0, MASK_BYTES);
@@ -721,49 +727,52 @@ private:
         return E;
     }
 
-    // The fold's train: tr(r, i, t0, t1) gives it at frames i and i + 1 (relative to the report) for epoch r, in
-    // 1/P_UNIT: the candidates' p summed per frame, through one cursor per epoch (the candidates are in frame order, and
-    // for one epoch i only grows from call to call).
-    struct Train {
-        const PatternLockSignal* o;
-        int32_t ahead;   // the newest frame heard relative to the report
-        int16_t cur[EPOCHS] = {0};
-        Train(const PatternLockSignal* self, uint32_t at) : o(self), ahead((int32_t)(self->last_ - at)) {}
-        int32_t rel(int k) const { return ahead - (int32_t)o->candAge(k); }
-        int32_t weight(int k) const {
-            if (PL_MUTANT == 23) return P_UNIT;   // mutant 23: every candidate weighs 1
-            return o->candP_[(o->candHead_ + k) % CANDS];
-        }
-        void operator()(int r, int32_t i, int32_t& t0, int32_t& t1) {
-            int k = cur[r];
-            while (k < o->candN_ && rel(k) < i) k++;
-            cur[r] = (int16_t)k;
-            t0 = t1 = 0;
-            for (; k < o->candN_; k++) {
-                const int32_t f = rel(k);
-                if (f == i) t0 += weight(k);
-                else if (f == i + 1) t1 += weight(k);
-                else break;
-            }
-        }
+    // One epoch of the fold's train, read at rising positions: the candidates' p, linear between frames. Most reads find
+    // none, so the next candidate's frame is kept and they cost one comparison.
+    struct Epoch {
+        int32_t start;   // the epoch's start (Q16, relative to the report)
+        int32_t next;    // the first candidate's frame not yet behind the reads, or INT32_MAX
+        int k;           // that candidate
     };
+    int32_t candRel(int32_t ahead, int k) const { return k < candN_ ? ahead - (int32_t)candAge(k) : INT32_MAX; }
+    int32_t candWeight(int k) const {
+        if (PL_MUTANT == 23) return P_UNIT;   // mutant 23: every candidate weighs 1
+        return candP_[(candHead_ + k) % CANDS];
+    }
+    // The train at pos (Q16), in 1 / (Q P_UNIT). ahead: the newest frame heard relative to the report.
+    int32_t readTrain(Epoch& e, int32_t pos, int32_t ahead) const {
+        const int32_t i = pos >> 16;   // floor
+        if (e.next > i + 1) return 0;
+        while (e.next < i) e.next = candRel(ahead, ++e.k);
+        const int32_t frac = pos & (Q - 1);
+        if (e.next == i + 1) return candWeight(e.k) * frac;
+        if (e.next != i) return 0;
+        int32_t v = candWeight(e.k) * (Q - frac);
+        if (candRel(ahead, e.k + 1) == i + 1) v += candWeight(e.k + 1) * frac;   // one candidate a frame at most
+        return v;
+    }
 
     // Per bin the Winsorized, recency-weighted mean of the epochs' train (linear between frames) and its variance, into
-    // a and b.
-    static void foldBins(const int64_t* e0s, int E, int nb, int32_t pQ, Train& tr, float* a, float* b) {
+    // a and b. Every position lies within BUFFER frames and a cycle's back of the report, so Q16 fits 32 bits.
+    void foldBins(uint32_t at, const int64_t* e0s, int E, int nb, int32_t pQ, float* a, float* b) const {
         const float unit = 1.0f / ((float)Q * (float)P_UNIT);
         static const float W[EPOCHS] = {1.0f,        0.81873075f, 0.67032005f, 0.54881164f, 0.44932896f, 0.36787944f,
                                         0.30119421f, 0.24659696f, 0.20189652f, 0.16529889f, 0.13533528f, 0.11080316f};
+        const int32_t ahead = (int32_t)(last_ - at);
+        Epoch ep[EPOCHS];
+        for (int r = 0; r < E; r++) ep[r] = {(int32_t)e0s[r], candRel(ahead, 0), 0};
+        const int32_t step = pQ / nb, part = pQ % nb;   // offsetQ(j) from bin to bin, exactly
+        int32_t off = 0, rest = 0;
         for (int j = 0; j < nb; j++) {
-            const int64_t off = offsetQ(j, pQ, nb);
             int32_t v[EPOCHS];
-            for (int r = 0; r < E; r++) {
-                const int64_t pos = e0s[r] + off;
-                const int32_t i = floorQ(pos);
-                const int32_t frac = (int32_t)(pos - (int64_t)i * Q);
-                int32_t t0, t1;
-                tr(r, i, t0, t1);
-                v[r] = t0 * (Q - frac) + t1 * frac;
+            int32_t any = 0;
+            for (int r = 0; r < E; r++) any |= v[r] = readTrain(ep[r], ep[r].start + off, ahead);
+            off += step;
+            rest += PL_MUTANT == 85 ? 0 : part;   // mutant 85: the bins' spacing cut to whole Q16 steps
+            if (rest >= nb) rest -= nb, off++;
+            if (!any) {
+                a[j] = b[j] = 0.0f;
+                continue;
             }
             int lo = -1, hi = -1;
             if (E >= 4 && PL_MUTANT != 7) {   // mutant 7: no Winsorizing
@@ -776,8 +785,9 @@ private:
             float tot = 0.0f, sm = 0.0f, sq = 0.0f;
             for (int r = 0; r < E; r++) {
                 if (r == lo || r == hi) continue;
-                const float x = (float)v[r] * unit;
                 tot += W[r];
+                if (v[r] == 0) continue;
+                const float x = (float)v[r] * unit;
                 sm += W[r] * x;
                 sq += W[r] * x * x;
             }
@@ -974,6 +984,9 @@ private:
         // a candidate's place relative to the report: the newest frame's (maxRel) less its age
         while (k < candN_ && rd.maxRel - (int32_t)candAge(k) < rel) k++;
         if (k >= candN_ || rd.maxRel - (int32_t)candAge(k) != rel) return 0.0f;
+        return candEvidence(k);
+    }
+    float candEvidence(int k) const {
         if (PL_MUTANT == 72) return 1.0f;   // mutant 72: every candidate a full hit
         return (float)candP_[(candHead_ + k) % CANDS] / (float)P_UNIT;
     }
@@ -983,13 +996,25 @@ private:
         const int n = heard < BUFFER ? (int)(heard < 0 ? 0 : heard) : BUFFER;
         static_assert(2 * NEAR + 1 <= 8, "the window fits its ring");
         float win[8] = {0.0f};   // the weights of the last 8 frames, frame r at r & 7
-        int k = 0;
         float sum = 0.0f, m = 0.0f;   // m: the largest weight at r - 2 NEAR .. r, last seen at mAt
-        const int32_t from = -late - n + 1;
+        const int32_t from = -late - n + 1, end = -late + NEAR;
         int32_t mAt = from - NEAR;
-        for (int32_t r = from - NEAR; r <= -late + NEAR; r++) {
-            // past the check's end the kicks may still be rejected and candidates undecided: read none there
-            const float x = r <= -late ? evWeight(rd, r, k) : 0.0f;
+        // The next kick and the next candidate are kept, so a frame with neither costs two comparisons. Past the check's
+        // end the kicks may still be rejected and candidates undecided: none is read there.
+        int k = firstCand(rd.maxRel, from - NEAR);
+        int32_t kick = rd.nextKick(from - NEAR, -late), cand = candRel(rd.maxRel, k);
+        for (int32_t r = from - NEAR; r <= end; r++) {
+            float x = 0.0f;
+            if (r <= -late && (r == kick || r == cand)) {
+                if (r == kick) {
+                    x = 1.0f;
+                    kick = rd.nextKick(r + 1, -late);
+                }
+                if (r == cand) {
+                    if (x == 0.0f) x = candEvidence(k);
+                    cand = candRel(rd.maxRel, ++k);
+                }
+            }
             win[r & 7] = x;
             if (x >= m) {
                 m = x;
@@ -1000,15 +1025,6 @@ private:
                     if (win[i & 7] >= m) { m = win[i & 7]; mAt = i; }
             }
             if (r - NEAR >= from) sum += m;
-            if (m == 0.0f) {   // nothing within 2 NEAR back: on to the next event, the frames between add nothing
-                const int32_t kick = rd.nextKick(r + 1, -late);
-                while (k < candN_ && rd.maxRel - (int32_t)candAge(k) <= r) k++;
-                const int32_t cand = k < candN_ ? rd.maxRel - (int32_t)candAge(k) : INT32_MAX;
-                const int32_t next = kick < cand ? kick : cand;
-                if (next > -late) break;
-                memset(win, 0, sizeof(win));   // the ring's slot outside the window may still hold a weight
-                r = next - 1;
-            }
         }
         return (sum + 0.5f) / ((float)n + 1.0f);
     }

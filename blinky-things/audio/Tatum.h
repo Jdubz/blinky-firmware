@@ -80,7 +80,7 @@ public:
             return false;
         }
         const uint32_t q = static_cast<uint32_t>(x * Q_SCALE + 0.5f);
-        const uint32_t old = TATUM_MUTANT == 11 ? 0u : ring_[head_];   // leaving (0 until the window fills); mutant 11: it stays
+        const uint32_t old = TATUM_MUTANT == 10 ? 0u : ring_[head_];   // leaving (0 until the window fills); mutant 10: it stays
         ring_[head_] = static_cast<uint16_t>(q);
         sum_ += q - old;
         move(0, q * q, old * old);

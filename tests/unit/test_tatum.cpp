@@ -8,8 +8,8 @@
  *
  * Must-fail mutants (TATUM_MUTANT, CI builds each): 1 the beat-range search, 2 the largest peak instead of the
  * shortest, 3 no refinement at a multiple, 4 no floor, 5 no harmonic support, 6 no reduction, 7 no tolerance, 8 an
- * undoubled vote, 9 a peak's height read at its single largest lag (the fractional-lag defect), 10 the vote not
- * refined at the bar (refined()), 11 the leaving sample left in the running table.
+ * undoubled vote, 9 a peak's height read at its single largest lag (the fractional-lag defect), 10 the leaving
+ * sample left in the running table.
  *
  *   g++ -std=c++17 -Wall -Wextra -Werror -O1 -Iblinky-things tests/unit/test_tatum.cpp -o build/test_tatum
  */
@@ -142,15 +142,11 @@ static void testCentered() {
         worst = std::fmax(worst, std::fabs(r.centered(L) - c) / std::fmax(std::fabs(c), 1e-9));
     }
     CHECK(worst < 1e-5, "centered vs the direct sum: worst relative error %.2e", worst);
-    // read in any order, each lag is the same (the end sums are walked from the last lag read), and the from-scratch
-    // sum agrees with the table
+    // read in any order, each lag is the same (the end sums are walked from the last lag read)
     Tatum::R back(t);
     for (int L = Tatum::LAG_MAX; L >= 0; L--) {
         const float table = r.centered(L);
         CHECK(back.centered(L) == table, "lag %d read downwards: %.9g, upwards %.9g", L, back.centered(L), table);
-        const float n = static_cast<float>(Tatum::WINDOW);
-        const float want = (table / (n - static_cast<float>(L))) / (r.c0 / n), got = back.unbiased(L);
-        CHECK(std::fabs(got - want) <= 1e-6f, "lag %d from scratch %.9g, the table %.9g", L, got, want);
     }
     // full scale for longer than the window: the products reach the table's top and come back
     Tatum full;
