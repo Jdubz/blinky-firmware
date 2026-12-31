@@ -4845,6 +4845,25 @@ PL_f +0.034 [+0.008, +0.067], up on 15 of 18 (techno-minimal-01 0.414 to 0.633, 
 
 **What is left.** A hit about 3 frames after the accent sits on the new seam and can still be split.
 
+### 5.3r One pattern memory, one list of drum events (designed 2026-12-31, the owner's go-ahead; before any number of it on the reviews)
+
+**The duplication.** Two structures learn the repeating pattern: the pattern lock (what the LEDs follow) and S3's section memory (kick counts per bin of S1's cycle). Two stores hold the same kick events: a 96-event list (S1, S2, S3) and the lock's own bit ring. The lock has read nothing of S3 since its older predictors went (2026-12-30). On the chips S3 now feeds only:
+
+- `repPred` and `repN`, reported, `repPred` also through S1's re-open (S1's lock is itself only reported) and the parked nudge model;
+- the trust Q: reported, and the beat gate with `beatgatetrust` on (off);
+- the snare score's restart after a 32 s silence, which needs a clock, not a memory.
+
+What rode on S3 was screened and not adopted: the slot cache (4b, §5.3d) and the bias scaled by Q (4d, §5.3e). Neither has a chip setting.
+
+**The change.** One event log (`DrumEvents.h`): one bit per frame for the kick, rejected kick, high-band and snare events; every reader reads it. That step must change no output. Then S3, its kick gate, 4b and 4d go, and what S3 reported comes from the lock: its evidence E (§5.3k, 0 to ln 99) over ln 99, in 0-1.
+
+**The rule.** The 18 reviews, both chips' host builds at -50 dB, from the warm-up. A cycle's outcome is the F of the lock's predictions in force in it against the labelled kicks and snares (50 ms). Each signal is read at the cycle's start, and scored by Spearman's rank correlation with the outcome over all cycles pooled, the tracks resampled (10,000 draws). Both builds:
+
+1. S3 goes if E - `repPred` has a 95% interval whose lower end is above -0.05.
+2. Q becomes E / ln 99 if E - Q (today's) meets the same test. If not, Q keeps the fold's peakiness map and takes the lower of that and E / ln 99.
+
+If 1 fails, S3 stays and only the event stores merge. Within-track correlations are reported beside, and decide nothing. The outcome is the lock's own, which favours E over a signal about S3's pattern; that is intended, because the lock's pattern is the one in use.
+
 ### 5.4 Loops: each one and why it is safe
 
 | Loop | Path | Type | Why it can't run away | Tested by |
