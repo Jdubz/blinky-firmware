@@ -368,7 +368,7 @@ Phase 1's numbers came from a scorer that had no tests yet. The tests below land
 
 **Design:**
 - A second Böck online picker on the bass flux that feeds rhythm source 0 (bins 1–6, about 62–375 Hz), with **no pattern bias**.
-- **Music-present gate** (added in phase 2): an event counts only within 2 s after an un-biased SuperFlux onset, from the flux picker with its own δ and no pattern bias. Without it, at the fitted δ, the picker fired about 50 times a minute on pink noise.
+- **Music-present gate** (added in phase 2; since §5.3s it reads the onset candidates and has no picker of its own): an event counts only within 2 s after an un-biased SuperFlux onset, from the flux picker with its own δ and no pattern bias. Without it, at the fitted δ, the picker fired about 50 times a minute on pink noise.
 - These events are **bass** events. On tracks with moving bass lines their precision against the kicks is 0.31–0.49 (§9).
 - Settings (SuperFlux's online values at 62.5 fps): look back 30 ms, average over 100 ms, minimum gap 50 ms. δ is fitted once against human kicks, leave one track out.
 - **Output:** event frame, sub-frame time and strength.
@@ -4914,6 +4914,24 @@ A step that fails is left out, and the plan says why. A gain isn't required: the
 **Step 2b (designed after that result, before any number of its own).** A refused candidate stays open until the next one: a later step in its gap that is a maximum and clears the biased threshold makes the candidate a pick. The pick is the candidate's: its frame, its time, its score. The vote judges it when its score is known, which can be at once. There is still one picker and one gap.
 
 **Its rule.** Against step 1 on both builds: drum F's and PL_f's intervals have their lower ends above -0.01, and the only picks without a score are from the snare score's first frames (at most one a track). Step 3 is then measured again on top of it. If 2b fails too, today's two gaps stay.
+
+**The result (2026-12-31, host only; the same on both builds). Built: steps 1, 2b and 3.** Means over the 18 reviews:
+
+| | today | 1: one algorithm | 2b: one picker | 3: music present |
+|---|---|---|---|---|
+| drum F, after the vote | 0.770 | 0.770 | 0.774 | 0.773 |
+| change, 95% interval | | -0.000 [-0.001, +0.001] | +0.004 [-0.000, +0.009] | -0.000 [-0.001, +0.000] |
+| kick recall | 0.721 | 0.721 | 0.711 | 0.711 |
+| snare recall | 0.899 | 0.899 | 0.895 | 0.895 |
+| share of detections on a drum | 0.773 | 0.773 | 0.789 | 0.789 |
+| PL_f | 0.416 | 0.416 | 0.416 | 0.416 |
+| picks without a score (of 9,696) | 261 | 261 | 7 | 7 |
+
+`rep` 0.801 to 0.816 and `repS` 0.615 to 0.630, all steps together. The kick recall lost (-0.010 [-0.013, -0.006]) is the vote now judging the picks that went past it unscored.
+
+**Step 1 missed its rule as written, and is kept.** Output does change after the first second on two tracks (techno-deep-ambience, techno-minimal-01). The two old copies disagreed on the start: the kick picker averaged the values there were, the onset picker counted the missing ones as 0. One algorithm has to choose. Counting them as 0 makes a steady sound an event at power-on, so the shared picker averages what there is. That changes the strength of a file's first hit (0.861 to 0.842 on one of them), which the snare score's running averages then carry. Nothing after the start is decided by another rule.
+
+Step 3's other condition holds: the tracker tests pass, noise and hats alone included. RhythmSignals 4,088 to 3,992 B, AudioTracker 60,008 to 59,968 B. Not run on a chip.
 
 ### 5.4 Loops: each one and why it is safe
 
