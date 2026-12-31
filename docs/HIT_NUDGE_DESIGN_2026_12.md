@@ -1,6 +1,8 @@
 # A small model that nudges the pattern lock's predictions (ESP32-S3): the design (2026-12-29)
 
-**Status: approved by the owner, 2026-12-29. First training run, 2026-12-30: NO-GO, by 0.002.** Nothing goes on the chip. The run only answers section 6 step 0: can a model predict well enough on songs it has not seen?
+**Status: approved by the owner, 2026-12-29. On the ESP32-S3 since 2026-12-30, reported only; its chip test passed, only just (below, with what is open).** The results in order:
+
+**First training run, 2026-12-30: NO-GO, by 0.002.** The run only answers section 6 step 0: can a model predict well enough on songs it has not seen?
 
 | On the held-out songs (197 that count, 101 artists) | Needed | Network (29,473 weights) | Lock alone |
 |---|---|---|---|
@@ -38,7 +40,7 @@
 - **How far to trust it:** it is a second look at the same 18 tracks, the first of which showed what to fix, and the margin over the bar is small. The selection rule was also changed once after its first numbers on the songs (the decision cut was being refitted, which undid the limit; and its margin let "no limit" win). Both versions are in `nudge_sim.cpp`'s header and the history of blinky-firmware#651.
 - **It earns** a build for the ESP32-S3 that reports the model's predictions and changes nothing. The chip decides the rest.
 
-**On the ESP32-S3 itself, reported only (2026-12-30, blinky-firmware#661): PASS, only just.** Live sound, 54 plays of the 18 tracks; the rule committed before any chip ran it (`tests/tracker/nudge_chip.cpp`).
+**On the ESP32-S3 itself, reported only (2026-12-30, blinky-firmware#661, merged): PASS, only just.** Live sound, 54 plays of the 18 tracks; the rule committed before any chip ran it (`tests/tracker/nudge_chip.cpp`).
 
 | | Needed | Measured |
 |---|---|---|
