@@ -995,6 +995,17 @@ jobs:
           fi
         done
         g++ -std=c++17 -Wall -Wextra -Werror -Wno-psabi -O2 -Icorpus/cpp -Itests/tracker tests/tracker/nudge_parity.cpp -o build/nudge_parity
+        # its reports as a chip streams them, and the chip study (nudge_chip.h, NC_MUTANT 1-4)
+        C="-std=c++17 -Wall -Wextra -Werror -Wno-psabi -Icorpus/cpp -Itests/tracker"
+        g++ $C -O1 -g -fsanitize=undefined,address -no-pie -fno-sanitize-recover=all tests/tracker/test_nudge_chip.cpp -o build/test_nudge_chip
+        build/test_nudge_chip
+        for m in 1 2 3 4; do
+          g++ $C -O1 -DNC_MUTANT=$m tests/tracker/test_nudge_chip.cpp -o build/test_nudge_chip_m$m
+          if build/test_nudge_chip_m$m > build/nc_mutant_$m.txt 2>&1; then
+            echo "mutant $m passed the tests: they don't catch it"; exit 1
+          fi
+        done
+        g++ $F $C -O2 tests/tracker/nudge_chip.cpp -o build/nudge_chip
 
     # The host studies' cycle placement and statistics (pl_cycles.h, study_stats.h) against known answers at -O0, -O2 and
     # under UBSan + ASan, every must-fail mutant (PLS_MUTANT 1-7, 12, 13: the lag's sign, bins at j P / (n + 1), BH
