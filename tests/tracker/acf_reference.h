@@ -65,6 +65,9 @@ struct AcfRefParams {
     // The accent's continuity prior (AudioTracker::plpPhasePrior, 2026-12-23): the accent bin the running phase
     // predicts (the trace's priorBin; the reference has no running phase), -1 for none: the fold's largest value.
     float priorBin = -1.0f;
+    // What the lag sums read where it isn't the sources (all three or none): the firmware's tables hold 16-bit samples
+    // (SlidingAcf.h, 2026-12-29), its folds the floats. The trace gives these; the known-answer tests don't.
+    const float* lagSources[3] = {nullptr, nullptr, nullptr};
 };
 
 struct AcfRefDecision {
@@ -101,6 +104,10 @@ inline AcfRefDecision acfReferenceDecision(const float* const srcIn[3], const in
     static float scratchFold[MAX_PATTERN_LEN];
     const float* sources[3] = { srcIn[0], srcIn[1], srcIn[2] };
     const int sourceCounts[3] = { countsIn[0], countsIn[1], countsIn[2] };
+    // The lag sums' input: the tables' quantized samples when given, else the sources. The folds read the sources.
+    const float* lagSources[3] = { prm.lagSources[0] ? prm.lagSources[0] : sources[0],
+                                   prm.lagSources[1] ? prm.lagSources[1] : sources[1],
+                                   prm.lagSources[2] ? prm.lagSources[2] : sources[2] };
     const int ossCount_ = sourceCounts[0];
     const float* ossLinear_ = sources[0];
     AcfRefDecision out = {};
@@ -125,7 +132,7 @@ inline AcfRefDecision acfReferenceDecision(const float* const srcIn[3], const in
     for (int src = 0; src < 3; src++) {
         int count = sourceCounts[src];
         if (count < ACF_MAX_LAG * 2) continue;
-        const float* buf = sources[src];
+        const float* buf = lagSources[src];
 
         // Zero-lag energy for normalization (unbiased ACF)
         float zeroLag = 0.0f;
@@ -257,7 +264,7 @@ inline AcfRefDecision acfReferenceDecision(const float* const srcIn[3], const in
     // its largest value within 2 frames of a nominal lag, with that lag.
     static constexpr int BAR_PEAK_RADIUS = 2;
     auto rAt = [&](int src, int L) -> float {
-        const float* buf = sources[src];
+        const float* buf = lagSources[src];
         const int count = sourceCounts[src];
         double zero = 0.0, sum = 0.0;
         for (int i = 0; i < count; i++) zero += buf[i] * buf[i];
@@ -268,7 +275,7 @@ inline AcfRefDecision acfReferenceDecision(const float* const srcIn[3], const in
     // false, the unbiased rAt (the wrong variant).
     auto rS = [&](int src, int L) -> float {
         if (!prm.oneEstimator) return rAt(src, L);
-        const float* buf = sources[src];
+        const float* buf = lagSources[src];
         const int count = sourceCounts[src];
         double zero = 0.0, sum = 0.0;
         for (int i = 0; i < count; i++) zero += buf[i] * buf[i];
@@ -344,7 +351,7 @@ inline AcfRefDecision acfReferenceDecision(const float* const srcIn[3], const in
         for (int k = 0; k < TOP_N; k++) {
             if (beatPeaks[k].strength < 0.01f) continue;
             const int src = beatPeaks[k].source;
-            const float* buf = sources[src];
+            const float* buf = lagSources[src];
             const int count = sourceCounts[src];
             float zero = 0.0f;
             for (int i = 0; i < count; i++) zero += buf[i] * buf[i];
@@ -423,13 +430,13 @@ inline AcfRefDecision acfReferenceDecision(const float* const srcIn[3], const in
         const int count = sourceCounts[src];
         if (count < 160) continue;   // pass 1 reads no shorter window
         double zero = 0.0;
-        for (int i = 0; i < count; i++) zero += static_cast<double>(sources[src][i]) * sources[src][i];
+        for (int i = 0; i < count; i++) zero += static_cast<double>(lagSources[src][i]) * lagSources[src][i];
         if (static_cast<float>(zero) < 1e-10f) continue;
         std::vector<double> r(MAX_PATTERN_LEN + 2, 0.0);   // unbiased, over the zero lag's mean
         const int top = min(MAX_PATTERN_LEN, count / 2 - 2);
         for (int L = 80; L <= top + 1; L++) {
             double sum = 0.0;
-            for (int i = 0; i + L < count; i++) sum += static_cast<double>(sources[src][i]) * sources[src][i + L];
+            for (int i = 0; i + L < count; i++) sum += static_cast<double>(lagSources[src][i]) * lagSources[src][i + L];
             r[L] = (sum / (count - L)) / (zero / count);
         }
         int lag = 0;
@@ -476,7 +483,7 @@ inline AcfRefDecision acfReferenceDecision(const float* const srcIn[3], const in
         // in the phase advance.
         float periodF = static_cast<float>(bestPeriod);
         {
-            const float* buf = sources[bestSource];
+            const float* buf = lagSources[bestSource];
             const int count = sourceCounts[bestSource];
             const int refineMultiplier =
                 bestDerived || (prm.barOwnPeak && prm.refineOwnLag && bestMultiplier > 1) ? 1 : bestMultiplier;

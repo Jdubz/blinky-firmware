@@ -51,6 +51,8 @@
 #define ARDUINO_ARCH_NRF52 1
 #endif
 
+#include <cstdlib>
+#include <algorithm>
 #include <climits>
 #include <cmath>
 #include <cstdint>
@@ -121,6 +123,82 @@ struct PatternLockSignalTest {
     // the evidence rules' chance level at the newest frame, as a check on both kinds of event reads it
     static float chance(const PatternLockSignal& pl) {
         return pl.chanceLevel(PatternLockSignal::Reader(&pl, pl.last_), pl.last_, PatternLockSignal::LATE);
+    }
+    // the same from its definition: at each of the last frames, the largest weight within NEAR of it
+    static float chanceByFrame(const PatternLockSignal& pl) {
+        const int32_t late = PatternLockSignal::LATE, near = PatternLockSignal::NEAR;
+        const PatternLockSignal::Reader rd(&pl, pl.last_);
+        const int64_t heard = (int64_t)(int32_t)(pl.last_ - pl.first_) + 1 - late;
+        const int n = heard < PatternLockSignal::BUFFER ? (int)heard : PatternLockSignal::BUFFER;
+        float sum = 0.0f;
+        for (int32_t c = -late - n + 1; c <= -late; c++) {
+            float m = 0.0f;
+            for (int32_t r = c - near; r <= c + near && r <= -late; r++) {
+                int k = 0;
+                m = std::fmax(m, pl.evWeight(rd, r, k));
+            }
+            sum += m;
+        }
+        return (sum + 0.5f) / ((float)n + 1.0f);
+    }
+    // The fold of a cycle of P frames from its definition: each epoch's train at each bin's own offset, from every
+    // candidate. The largest difference to foldBins' mean and variance.
+    static float foldError(const PatternLockSignal& pl, float P) {
+        using S = PatternLockSignal;
+        const int nb = (int)P, E = (int)((float)S::BUFFER / P);
+        const int32_t pQ = (int32_t)lroundf(P * (float)S::Q);
+        int64_t e0[S::EPOCHS];
+        for (int r = 0; r < E; r++) e0[r] = -(int64_t)(r + 1) * pQ - 12345;
+        float a[S::MAX_BINS], b[S::MAX_BINS], worst = 0.0f;
+        pl.foldBins(pl.last_, e0, E, nb, pQ, a, b);
+        for (int j = 0; j < nb; j++) {
+            std::vector<double> v, w;
+            for (int r = 0; r < E; r++) {
+                const double pos = (double)(e0[r] + S::offsetQ(j, pQ, nb)) / S::Q;
+                double x = 0.0;
+                for (int k = 0; k < pl.candN_; k++) {
+                    const double d = std::fabs((double)(int32_t)(pl.candFrame(k) - pl.last_) - pos);
+                    if (d < 1.0) x += (1.0 - d) * candP(pl, k) / S::P_UNIT;
+                }
+                v.push_back(x);
+                w.push_back(std::exp(-0.2 * r));
+            }
+            if (E >= 4) {   // the least and the greatest epoch left out, the first of equals
+                const long lo = std::min_element(v.begin(), v.end()) - v.begin(), hi = std::max_element(v.begin(), v.end()) - v.begin();
+                w[(size_t)lo] = w[(size_t)hi] = 0.0;
+            }
+            double tot = 0.0, sm = 0.0, sq = 0.0;
+            for (int r = 0; r < E; r++) tot += w[r], sm += w[r] * v[r], sq += w[r] * v[r] * v[r];
+            const double mean = sm / tot, var = std::fmax(sq / tot - mean * mean, 0.0);
+            worst = std::fmax(worst, (float)std::fmax(std::fabs(mean - a[j]), std::fabs(var - b[j])));
+        }
+        return worst;
+    }
+    // oneMatchWindow against every pair compared: how many bins differ
+    static int windowDiffers(const std::vector<float>& a, float P, const std::vector<int>& peaks) {
+        using S = PatternLockSignal;
+        const int nb = (int)P;
+        const int32_t pQ = (int32_t)lroundf(P * (float)S::Q);
+        uint8_t m[S::MASK_BYTES] = {0};
+        for (int j : peaks) S::set(m, (uint32_t)j);
+        S::oneMatchWindow(a.data(), nb, pQ, m);
+        std::vector<int> left = peaks, want;
+        while (!left.empty()) {
+            int best = left[0];
+            for (int j : left)
+                if (a[j] > a[best] || (a[j] == a[best] && j > best)) best = j;
+            want.push_back(best);
+            std::vector<int> rest;
+            for (int j : left) {
+                int64_t d = std::llabs(S::offsetQ(j, pQ, nb) - S::offsetQ(best, pQ, nb));
+                d = std::min(d, (int64_t)pQ - d);
+                if (j != best && d >= S::TOL_Q) rest.push_back(j);
+            }
+            left = rest;
+        }
+        int differ = 0;
+        for (int j = 0; j < nb; j++) differ += S::bitAt(m, (uint32_t)j) != (std::find(want.begin(), want.end(), j) != want.end());
+        return differ;
     }
     static void setSeq(PatternLockSignal& pl, uint32_t s) { pl.seq_ = s; }
     static uint32_t seq(const PatternLockSignal& pl) { return pl.seq_; }
@@ -875,6 +953,26 @@ static void testChanceLevel() {
     empty.onFrame(0);
     CHECK(PatternLockSignalTest::chance(empty) == 0.5f, "nothing heard yet: %.3f", PatternLockSignalTest::chance(empty));
 }
+// The scan steps over the frames with nothing near them; frame by frame reads the same, bit for bit: kicks and
+// candidates at random, from none to crowded, at every phase of the ring's bytes and across its wrap.
+static void testChanceLevelSkips() {
+    Xorshift r{77};
+    int n = 0, differ = 0;
+    for (double rate : {0.0, 0.002, 0.01, 0.05, 0.3})
+        for (uint32_t start : {0u, 5000u, 0xFFFFF800u}) {
+            PatternLockSignal pl;
+            for (uint32_t i = 0; i < 4600; i++) {
+                const uint32_t f = start + i;
+                pl.onFrame(f);
+                if (r.next() < rate) pl.onKick(f);
+                if (i >= 2 && r.next() < rate) pl.onCandidate(f - 2, (float)r.next());
+                if (i < 20 || i % 7) continue;
+                n++;
+                differ += PatternLockSignalTest::chance(pl) != PatternLockSignalTest::chanceByFrame(pl);
+            }
+        }
+    CHECK(n > 9000 && differ == 0, "chance level: %d of %d differ from the frame-by-frame sum", differ, n);
+}
 // The evidence is capped, so a long lock is lost as fast as a new one.
 static void testEvidenceCap() {
     int off[2] = {0, 0};
@@ -1055,6 +1153,33 @@ static void testLockThroughBreaksAndDrops() {
     CHECK(lockedShare(drop, 937, 3750) >= 0.9, "a fifth of the kicks missing: %f", lockedShare(drop, 937, 3750));
 }
 
+// The fold and the match window read only what can matter; both must equal their definitions, which read everything.
+static void testShortcuts() {
+    std::mt19937 rng(7);
+    for (float P : {93.8f, 124.37f, 250.71f, 100.0f}) {
+        for (float density : {0.02f, 0.15f, 0.5f}) {
+            PatternLockSignal pl;
+            for (uint32_t f = 100; f < 1500; f++) {
+                pl.onFrame(f);
+                if ((float)(rng() % 10000) < density * 10000.0f) pl.onCandidate(f, (float)(rng() % 256) / 255.0f);
+            }
+            const float e = PatternLockSignalTest::foldError(pl, P);
+            CHECK(e < 2e-6f, "fold of %.2f frames, density %.2f: off its definition by %.2e", P, density, e);
+        }
+        int differ = 0;
+        for (int rep = 0; rep < 200; rep++) {
+            std::vector<float> a;
+            std::vector<int> peaks;
+            for (int j = 0; j < (int)P; j++) {
+                a.push_back((float)(rng() % 8) / 7.0f);
+                if (rng() % 4 == 0) peaks.push_back(j);
+            }
+            differ += PatternLockSignalTest::windowDiffers(a, P, peaks);
+        }
+        CHECK(differ == 0, "match window at %.2f frames: %d bins off its definition", P, differ);
+    }
+}
+
 int main() {
     testLockThroughBreaksAndDrops();
     testShare();
@@ -1085,6 +1210,8 @@ int main() {
     testSoftWrap();
     testCandidates();
     testChanceLevel();
+    testChanceLevelSkips();
+    testShortcuts();
     testEvidenceCap();
     testTrialsWait();
     testOwnersCase();

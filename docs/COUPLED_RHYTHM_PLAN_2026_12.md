@@ -1120,7 +1120,7 @@ The L5 study (`tatum_study.py`, tracker-study mode `tatum`) ran after its test g
 
 The owner's roadmap ports every feature before part C judges them in combination (owner, 2026-12-24); the what-if's miss above is not a retirement. The owner raised R6 to 5 KB for the exact port (2026-12-24).
 - **Where:** `blinky-things/audio/Tatum.h`, a member of `RhythmSignals`. `onFrame` pushes the high flux each frame; `onDecision` reports τ, `tatumOk(g)` and `agree_t`. Stream `tt` (τ, frames), `tok` (1/0) and `agt`, each null until measured; harness columns `tatum`, `tatum_ok`, `agree_t`; cost stage `rsStageUs` 8 (`RS_STAGE_TATUM`).
-- **Exact, without the lag table:** the samples are Q24 as designed, but each lag is summed from scratch in int64 when τ is asked for (a decision), only at the lags the search reads. So it costs the 1028 B ring, not the 1.7 KB of a running 82-lag table. `sizeof(RhythmSignals)` is 4780 B on both chips (was 3736 B).
+- **Exact, with a running lag table (2026-12-29):** the samples are 16 bits and the 84 lag products are kept as 40-bit sums, a new sample adding its products and the leaving one taking its own out (SlidingAcf's scheme). `sizeof(Tatum)` is 944 B. Until then the samples were Q24 (1032 B) and each lag was summed from scratch at every decision, about 1 ms in one frame of the nRF52840. On the 36 microphone recordings (35,254 decisions) τ came or went at 40 and moved by more than 2% at 37; nothing else changed. 12-bit samples (860 B) changed 2% and 1% of them: the high flux is weak.
 - **No silent clamp:** a high-flux sample outside [0, 1] is refused and counted (`tatumRejected`); the harness fails a run with any.
 - **The Python reference is deleted** (`tatum_ref.py`, `test_tatum_ref.py`). The C++ is the one implementation (owner, 2026-12-09). The what-if (`--tatum-filter`), `tatum_whatif.py`, `tatum_study.py` and the contribution study's H2 read the chip's own τ and flags (`--tatum-dump`, `--tatum-decisions`); `--tatum=PATH` is gone.
 
@@ -5154,7 +5154,7 @@ The diagnostics (D1–D3) and the synthetic fixture are host-only and cost nothi
 
 | Item | RAM | CPU |
 |---|---|---|
-| Hi-hat (tatum) grid (§4.16) | 0.3–0.6 KB (int16 history); as designed ≈ 1.22 KB; **built (2026-12-24): 1032 B measured** (the 4.1 s Q24 ring; no lag table: each lag summed from scratch at a decision) | one ring write per frame; at each decision about 25–35 lag sums of up to 252 int64 MACs (L6 measures it, stage `rsStageUs` 8) |
+| Hi-hat (tatum) grid (§4.16) | 0.3–0.6 KB (int16 history); as designed ≈ 1.22 KB; **944 B measured (2026-12-29)**: the 4.1 s 16-bit ring and the running table of 84 lags (1032 B before, no table) | 168 32-bit products per frame; at each decision about 25–35 lags read from the table (L6 measures the decision's part, stage `rsStageUs` 8) |
 | Phase filter (§4.17) | ≈ 0.1 KB; **as designed, ≈ 36 B** (φ, V, the anchor, the period, flags, 8 event phases in Q15), ≈ 85 B with a cached 16-slot template | 1–3 Gaussian terms per frame locked (≤ 48 with V at its bound, ≈ 50–80 µs); the template's alignment per analysis (≈ 10⁴ terms as written) dominates |
 | Two-bar memory (§4.18) | +0.55 KB (S3's bins doubled), or 64 B (a 4 × 4 table). **Built as (b): +764 B measured** (the patterns the table indexes are 712 B of it) | as S3, per cycle |
 | Pumping score (§4.19) | built: 236 B measured (the pad band's 32 levels, 4 events in flight, the rule's 32-event bits) | O(1) per frame (one log10); per event, medians of at most 16 |

@@ -5,8 +5,10 @@
  * coarser binade's grid, integer and sub-1 starts, then random ones. CI builds it at -O1, -O2 and -Ofast (where the
  * compiler may contract either loop into fused multiply-adds: on aarch64, and on the M4 for the chips).
  *
+ * Epoch::at(j), the bin-by-bin reader, must equal sample(x, start + j) the same way.
+ *
  * Must-fail mutants (FOLD_MUTANT, CI builds each): 1 one run per epoch (binades ignored), 2 each run one sample into
- * the next binade.
+ * the next binade; 3 and 4 the same in Epoch.
  *
  *   g++ -std=c++17 -Wall -Wextra -Werror -O2 -Iblinky-things tests/unit/test_fold_linear.cpp -o build/test_fold_linear
  */
@@ -62,6 +64,15 @@ static void compare(float start, int n, float weightIn, Rng& rng) {
     for (int j = 0; j < n; j++) a[j] = b[j] = rng.uniform() - 0.5f;   // earlier epochs' sums
     perSample(a, start, n, weight);
     FoldLinear::addRuns(b, x, start, n, weight);
+    // The bin-by-bin reader against sample() itself
+    FoldLinear::Epoch epoch(x, start);
+    for (int j = 0; j < n; j++) {
+        const float want = FoldLinear::sample(x, start + j), got = epoch.at(j);
+        if (std::memcmp(&want, &got, sizeof(float)) != 0) {
+            CHECK(false, "Epoch: start %.9g n %d: bin %d sample %.9g at %.9g", start, n, j, want, got);
+            break;
+        }
+    }
     cases++;
     const float last = start + static_cast<float>(n - 1);
     if (static_cast<int>(start) == 0 || std::floor(std::log2(last)) != std::floor(std::log2(start))) multiRun++;
