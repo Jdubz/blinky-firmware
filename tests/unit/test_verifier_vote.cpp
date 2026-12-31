@@ -97,10 +97,12 @@ struct Out {
     float pulse;
     uint32_t us;
 };
-static Out step(VV& v, VV::Mode m, FakeScore& s, uint32_t f, float pick = 0.0f, float bar = 0.0f) {
+// late: the frames since the pick's candidate started.
+static Out step(VV& v, VV::Mode m, FakeScore& s, uint32_t f, float pick = 0.0f, float bar = 0.0f, uint32_t late = 0) {
     Out o;
     s.hits.onFrame(f);
-    const uint8_t n = v.step(m, pick, f, usOf(f), s, s.hits, o.e, bar);
+    const VV::Pick p = {pick, f - late, usOf(f - late)};
+    const uint8_t n = v.step(m, &p, pick > 0.0f ? 1 : 0, f, usOf(f), s, s.hits, o.e, bar);
     CHECK(n == o.e.n && n <= 2, "frame %u: %u emissions", f, n);
     for (int i = 0; i < n; i++)
         CHECK(usOf(o.e.frame[i]) == o.e.us[i], "frame %u: an emission's frame (%u) and time (%u) differ", f, o.e.frame[i],
@@ -146,6 +148,38 @@ static void testUnmatched() {
     CHECK(o.pulse == 0.5f && !v.holding(), "a candidate pending from an earlier frame isn't the pick's (out %g)",
           o.pulse);
     CHECK(v.events(VV::NOW_UNMATCHED) == 2, "counted unmatched: %u", v.events(VV::NOW_UNMATCHED));
+}
+
+// A pick after its candidate: judged with it while it's pending, at once when it is decided already.
+static void testLatePick() {
+    for (int late = 1; late <= 3; late++)
+        for (int k = 0; k < 2; k++) {
+            VV v;
+            FakeScore s;
+            step(v, VV::WAIT, s, 9);
+            s.start(10);
+            step(v, VV::WAIT, s, 10);
+            Out o = step(v, VV::WAIT, s, 11, late == 1 ? 0.7f : 0.0f, 0.0f, 1);
+            CHECK(o.pulse == 0.0f && v.holding() == (late == 1), "a pick 1 frame late waits for the decision");
+            s.decide(k == 0 ? 0.9f : 0.01f);
+            o = step(v, VV::WAIT, s, 12, late == 2 ? 0.7f : 0.0f, 0.0f, 2);
+            if (late == 3) o = step(v, VV::WAIT, s, 13, 0.7f, 0.0f, 3);
+            CHECK(o.pulse == (k == 0 ? 0.7f : 0.0f) && !v.holding(), "%d late: its candidate's score (out %g)", late, o.pulse);
+            CHECK(k == 1 || o.us == usOf(10), "%d late: at its candidate's time (%u)", late, o.us);
+            CHECK(v.events(VV::NOW_UNMATCHED) == 0 && v.events(k ? VV::DROPPED : VV::KEPT_LATE) == 1, "%d late: counted", late);
+        }
+    VV v;   // an old candidate's pick and a new candidate's in one frame
+    FakeScore s;
+    step(v, VV::WAIT, s, 9);
+    s.start(10);
+    step(v, VV::WAIT, s, 10);
+    s.decide(0.9f);
+    s.start(12);
+    s.hits.onFrame(12);
+    const VV::Pick two[2] = {{0.4f, 10, usOf(10)}, {0.8f, 12, usOf(12)}};
+    VV::Emitted e;
+    v.step(VV::WAIT, two, 2, 12, usOf(12), s, s.hits, e);
+    CHECK(e.n == 1 && e.frame[0] == 10 && v.holding(), "the old one out, the new one held (%u)", e.n);
 }
 
 static void testWarmup() {
@@ -399,6 +433,7 @@ int main() {
     testVoteMemory();
     testWait();
     testUnmatched();
+    testLatePick();
     testWarmup();
     testEarly();
     testQuantile();

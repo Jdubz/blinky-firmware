@@ -50,7 +50,7 @@
 // --level-dump=PATH: one row per spectral frame: sframe,end_sample,loop,level,mic_level,valley,peak. level is rhythm
 //   source 2 as the frame wrote it (its own samples' level, plan 11), mic_level the mic's level at that update(),
 //   valley and peak its normalizer's window; loop counts update() calls, so frames sharing a loop came in one update.
-// The frame dump (--frame-features) ends with upulse (the un-biased shadow picker's strength) and sframe (the
+// The frame dump (--frame-features) ends with upulse (the onset candidate's strength) and sframe (the
 //   frame on RhythmSignals' clock).
 // --rhythm-oracle=PATH: one pulse time (s, audio clock) per line; the rhythm sources named by
 //   --rhythm-oracle-sources (default "0"; "012" = all three) read 1.0 in the frame whose end is nearest each
@@ -322,7 +322,7 @@ void hook(void*) {
         for (int i = EDGES[b]; i < EDGES[b + 1]; i++) e += raw[i];
         std::fprintf(out, exact ? ",%.9g" : ",%.6g", e / static_cast<float>(EDGES[b + 1] - EDGES[b]));
     }
-    std::fprintf(out, exact ? ",%.9g,%u" : ",%.4f,%u", tracker->getUnbiasedPulse(), tracker->getSignalFrame());
+    std::fprintf(out, exact ? ",%.9g,%u" : ",%.4f,%u", tracker->getCandidatePulse(), tracker->getSignalFrame());
     std::fputc('\n', out);
     for (int i = 0; i < SpectralConstants::NUM_BINS; i++) prev[i] = m[i];
 }
@@ -382,7 +382,7 @@ void header(FILE* f) {
 
 void stepFull() {
     const SharedSpectralAnalysis& s = tracker->getSpectral();
-    const SnareFrame sf{tracker->getUnbiasedPulse(), s.getMagnitudes(), tracker->getOnsetActivation(), s.getSuperFlux(),
+    const SnareFrame sf{tracker->getCandidatePulse(), s.getMagnitudes(), tracker->getOnsetActivation(), s.getSuperFlux(),
                         s.getSpectralFlux(), s.getBassFlux(), s.getHighFlux(), s.getRawHFC(), s.getRawFlatness(),
                         s.getRawCrest(), s.getSpectralCentroid(), s.getRawRolloff(), s.getRawSpectralFlux(),
                         s.getSnareNoiseBandFlux(), s.getSnareBandFluxSum()};
@@ -864,6 +864,14 @@ void fail(const char* what, uint32_t frame, double got, double want) {
     if (violations++ < 10)
         std::fprintf(stderr, "verifier vote invariant: %s at frame %u (%.9g, expected %.9g)\n", what, frame, got, want);
 }
+// The verifier's settlements, by pick frame (an unmatched pick settles inside the frame's snare step, before the vote
+// sees it; the others 2 frames later, before the vote decides them): matched to the vote's picks at the run's end.
+struct Settled {
+    int st = -1;
+    float p = 0.0f;
+    uint32_t at = 0;
+};
+std::map<uint32_t, Settled> settled;
 void hook(VV::Event e, uint32_t pickFrame, uint32_t frame, float pulse, float pHit, float hEarly, float q, uint8_t qn,
           float x) {
     counts[e]++;
@@ -896,16 +904,19 @@ void hook(VV::Event e, uint32_t pickFrame, uint32_t frame, float pulse, float pH
     }
     if (e == VV::FLUSHED) fail("a held pick flushed (the mode is fixed for a run)", frame, pickFrame, 0);
     if (e == VV::NOW_UNMATCHED || e == VV::NOW_WARMUP || e == VV::NOW_EARLY || e == VV::HELD) {
-        if (pickFrame != frame) fail("a pick's first event isn't at its frame", frame, pickFrame, frame);
+        // its candidate's frame, at most the picker's gap ago
+        if (pickFrame > frame || frame - pickFrame > tracker->onsetMinGapFrames)
+            fail("a pick's first event isn't in its candidate's gap", frame, pickFrame, frame);
         if (picks.count(pickFrame)) fail("a pick seen twice", frame, pickFrame, 0);
         Pick& p = picks[pickFrame];
         p.pulse = pulse;
         p.first = e;
         if (e == VV::NOW_EARLY || e == VV::HELD) {
-            bool early = mode == VV::EARLY && rn >= VV::Q_WARMUP && hEarly + rq >= VV::LOGIT_CUT;
+            const bool pending = !settled.count(pickFrame);   // the verifier settles before the vote
+            bool early = pending && mode == VV::EARLY && rn >= VV::Q_WARMUP && hEarly + rq >= VV::LOGIT_CUT;
             const double bar = tracker->voteBarF();
             if (early && bar > 0) {
-                const double y = judged(frame, hEarly + rq, bar);
+                const double y = judged(pickFrame, hEarly + rq, bar);
                 early = y >= VV::LOGIT_CUT;
                 if (std::fabs(y - VV::LOGIT_CUT) < 1e-4) early = e == VV::NOW_EARLY;   // float against double, at the cut
             }
@@ -928,14 +939,6 @@ void hook(VV::Event e, uint32_t pickFrame, uint32_t frame, float pulse, float pH
     if (d != 2) fail("a held pick not decided 2 frames after it (the score's n+2)", frame, d, 2);
     if (std::fabs(pulse - it->second.pulse) > 0.0f) fail("a held pick's strength changed", frame, pulse, it->second.pulse);
 }
-// The verifier's settlements, by pick frame (an unmatched pick settles inside the frame's snare step, before the vote
-// sees it; the others 2 frames later, before the vote decides them): matched to the vote's picks at the run's end.
-struct Settled {
-    int st = -1;
-    float p = 0.0f;
-    uint32_t at = 0;
-};
-std::map<uint32_t, Settled> settled;
 void onVerify(uint32_t f, RhythmSignals::VerifyStatus st, float p) {
     if (mode == VV::OFF) return;
     if (settled.count(f)) fail("a pick settled twice", f, st, settled[f].st);
@@ -1333,7 +1336,7 @@ static const char* g_onsetDetector = nullptr;  // --onset-detector=NAME
 
 // --rs-driver=DIR (alone): drive RhythmSignals directly from a call trace on stdin, one call per line in the
 // --signals-trace head format (plan 4.25, L3 on constructed inputs such as the kick gate's pending rule):
-// "F,frame,bassFlux,highFlux,superFlux,b0..b10", "D,frame,g,lag0,lag1,lag2,str0,str1,str2", "C,frame,back,period".
+// "F,frame,bassFlux,highFlux,candidate,b0..b10", "D,frame,g,lag0,lag1,lag2,str0,str1,str2", "C,frame,back,period".
 // Writes DIR/sig.csv (the trace with every call's outputs), DIR/s3.csv (S3's counts) and DIR/tatum.csv (the tatum after
 // each F call), as a harness run's --signals-trace, --s3-dump and --tatum-dump.
 static int rsDriver() {

@@ -3,8 +3,8 @@
 //
 // Fed by AudioTracker at four points, it computes the signals below. Read elsewhere: the trust (Q) by control_.beatTrust, and
 // with their settings on the beat gate, the verifier vote and H2; the rest is reported:
-//   onFrame     every spectral frame: un-biased kick (bass-flux) and high-band events, gated on un-biased
-//               SuperFlux onsets ("music present", plan 4.4), and the kick evidence (4.25, KickEvidence.h: is each kick
+//   onFrame     every spectral frame: un-biased kick (bass-flux) and high-band events, gated on the
+//               onset candidates ("music present", plan 4.4), and the kick evidence (4.25, KickEvidence.h: is each kick
 //               event a percussive column above the kick band or a bass note?); S5 phase synchrony (4.8, Synchrony.h): each
 //               kick event against the nearest hit the pattern lock predicts;
 //               the pumping score (4.19, Pumping.h): each kick event's pad-band dip after it, and whether pumping is in
@@ -17,7 +17,7 @@
 //               pattern-sequence table (4.18) and the cycle choice (4.24) that rode on S3's cycles were removed
 //               2026-12-08: neither beat the fold's own rule on the same kick input (plan section 9)
 //   onPattern   every cycle with a pattern, after onCycle: its peakiness (4.10)
-//   onSnareFrame every spectral frame: the snare score on the un-biased shadow picker's candidates (SnareScore.h;
+//   onSnareFrame every spectral frame: the snare score on the onset picker's candidates (SnareScore.h;
 //               SNARE_DETECTION_RESEARCH_2026_12.md section 9, stage D), reported only
 //   onPick      each picked onset, before that frame's onSnareFrame: the onset verifier gives it the hit score (pHit) of
 //               the un-biased candidate at its frame (owner, 2026-12-24; ONSET_VERIFIER_DESIGN_2026_12.md), reported only
@@ -45,6 +45,7 @@
 #include "DrumEvents.h"
 #include "KickEvidence.h"
 #include "PatternLockSignal.h"
+#include "PeakPicker.h"
 #include "Pumping.h"
 #include "SlotCache.h"
 #include "SnareScore.h"
@@ -85,10 +86,7 @@ public:
     // against the human snares, all tracks (plan section 9, "Fixed 2026-12-03"); the kick delta, 0.02,
     // never fired on it
     static constexpr float HIGH_DELTA = 0.002745f;
-    static constexpr float PRESENCE_DELTA = 8.0f;  // the flux detector's delta, on SuperFlux
-    static constexpr int PRESENCE_AVG = 12;
-    static constexpr int PRESENCE_MIN_GAP = 2;
-    static constexpr uint32_t PRESENCE_FRAMES = 125;   // events count within 2 s after an un-biased onset
+    static constexpr uint32_t PRESENCE_FRAMES = 125;   // events count within 2 s after an onset candidate
     static constexpr uint32_t EVIDENCE_FRAMES = 125;   // S1 and S2: a kick event at most 2 s (125 frames) back
     static constexpr int32_t IOI_WINDOW = 500;   // the votes' window: events less than 8 s (500 frames) old
     // Intervals in [100 ms, 1.28 s): up to the longest beat lag the ACF votes search (80 frames), so a kick every two
@@ -158,8 +156,8 @@ public:
     uint32_t syncEvents() const { return sync_.n; }
     // The onset verifier (owner 2026-12-24: SnareScore::pHit carried to each picked onset; reported only). Each pick is
     // settled once: SCORED (the un-biased candidate at its frame was decided and scored: its pHit), WARMUP (decided in
-    // the score's normaliser warm-up: no pHit) or UNMATCHED (no candidate at its frame: the pattern bias admitted a
-    // pick the un-biased picker didn't make). verifyP(): the last scored pick's pHit (has: once one was scored).
+    // the score's normaliser warm-up: no pHit) or UNMATCHED (no candidate at its frame:
+    // every pick is one, so only in the snare score's first 2 frames). verifyP(): the last scored pick's pHit (has: once one was scored).
     enum VerifyStatus : uint8_t { VER_SCORED = 0, VER_WARMUP = 1, VER_UNMATCHED = 2 };
     float verifyP() const { return verP_; }
     bool hasVerify() const { return haveVer_; }
@@ -244,16 +242,16 @@ public:
 
     void onSnareFrame(uint32_t frame, const SnareFrame& in) {
         if (!snareOn_) return;
-        const uint32_t events = snare_.events(), decided = snare_.decided();
+        const uint32_t events = snare_.events();
         snare_.step(frame, in);
         if (snare_.events() != events) {
             ev_.add(DrumEvents::SNARE, snare_.lastFrame());   // a decided snare event: the lock's check
         }
-        if (pickFill_) settlePicks(snare_.decided() != decided);
+        if (pickFill_) settlePicks();
     }
 
-    // The onset verifier: one picked onset at `frame` (AudioTracker::pickOnset's pulse), called before onSnareFrame for
-    // the same frame, whose step may start the un-biased candidate at that frame.
+    // The onset verifier: one picked onset, by its candidate's frame (AudioTracker::pickOnset), called before
+    // onSnareFrame, whose step may start or decide that candidate.
     void onPick(uint32_t frame) {
         if (!snareOn_ && VER_MUTANT != 4) return;
         verPicks_++;
@@ -269,11 +267,11 @@ public:
     uint32_t verifyOverflow() const { return verOverflow_; }   // the unreachable case above (the harness checks 0)
 
     // ---------------------------------------------------------------------------------------------------
+    // candidate: the onset candidate's strength this frame, 0 = none (AudioTracker::getCandidatePulse).
     // rawBands: the frame's 11 band means before the compressor (KickEvidence::bandMeans), or nullptr (no kick evidence).
-    void onFrame(uint32_t frame, float bassFlux, float highFlux, float superFlux, const float* rawBands = nullptr) {
+    void onFrame(uint32_t frame, float bassFlux, float highFlux, float candidate, const float* rawBands = nullptr) {
         tatum_.push(highFlux);   // every frame: the hi-hat grid reads the band, never its events (R3)
-        if (presence_.step(superFlux, PRESENCE_DELTA, PRE_MAX, PRESENCE_AVG, PRESENCE_MIN_GAP, frame))
-            lastPresence_ = frame, havePresence_ = true;
+        if (candidate > 0.0f) lastPresence_ = frame, havePresence_ = true;
         const bool present = havePresence_ && frame - lastPresence_ <= PRESENCE_FRAMES;
         const bool kick = kickPick_.step(bassFlux, KICK_DELTA, PRE_MAX, PRE_AVG, MIN_GAP, frame) && present;
         const bool high = highPick_.step(highFlux, HIGH_DELTA, PRE_MAX, PRE_AVG, MIN_GAP, frame) && present;
@@ -421,36 +419,6 @@ private:
         RsProfScope prof(RsProfile::PATTERN_LOCK);
         pl_.onCycle(hits, ev_, frame, back, periodF, scratchA, scratchB);
     }
-
-    // --- online Böck picker (the Python pick_events, causal) ---
-    template <int N>
-    struct Picker {
-        float hist[N] = {0};
-        int head = 0;              // next write
-        int filled = 0;            // entries held (saturates at N: no counter to overflow)
-        uint32_t last = 0;
-        bool any = false;
-        // The newest k values, oldest first, are hist[(head - k + i) mod N] for i = 0..k-1.
-        bool step(float x, float delta, int preMax, int preAvg, int minGap, uint32_t frame) {
-            hist[head] = x;
-            head = (head + 1) % N;
-            if (filled < N) filled++;
-            const int kMax = preMax + 1 < filled ? preMax + 1 : filled;
-            const int kAvg = preAvg + 1 < filled ? preAvg + 1 : filled;
-            float mx = -1e30f, sum = 0.0f;
-            for (int i = 0; i < kMax; i++) {
-                const float v = hist[(head - kMax + i + N) % N];
-                if (v > mx) mx = v;
-            }
-            for (int i = 0; i < kAvg; i++) sum += hist[(head - kAvg + i + N) % N];
-            if (x < mx) return false;
-            if (x < sum / kAvg + delta) return false;
-            if (any && frame - last < (uint32_t)minGap) return false;
-            last = frame;
-            any = true;
-            return true;
-        }
-    };
 
     // Mode of consecutive inter-event intervals among the events of `w` in the last IOI_WINDOW frames ((t - 8 s, t]: one
     // exactly 500 frames old is out), refined by the mean of the intervals in the modal bin (ties: the shortest bin); 0
@@ -1010,8 +978,7 @@ private:
     }
 
     // pickers and events
-    Picker<16> presence_;            // needs PRESENCE_AVG + 1 = 13
-    Picker<8> kickPick_, highPick_;   // need PRE_AVG + 1 = 7
+    PeakPicker<PRE_AVG> kickPick_, highPick_;
     uint32_t lastPresence_ = 0;
     DrumEvents ev_;                   // the kick, high-band and snare events
     uint32_t lastKick_ = 0;           // S1's evidence
@@ -1053,14 +1020,14 @@ private:
     PatternLockSignal pl_;
     // The verifier's picks waiting for their candidate (pick order). The score decides one candidate at a time, in
     // frame order, 2 steps after it starts (SnareScore::step), so after a step a pick is final unless a candidate is
-    // pending at or before its frame: a pick at the decided candidate's frame is scored (or in the warm-up); any
+    // pending at or before its frame: a pick at the last decided candidate's frame is scored (or in the warm-up); any
     // other pick before the pending candidate, or any pick with none pending, has no candidate and never will.
-    void settlePicks(bool decidedNow) {
+    void settlePicks() {
         int k = 0;
         for (int i = 0; i < pickFill_; i++) {
             const uint32_t f = picks_[i];
             const bool at = f == snare_.lastFrame() + (VER_MUTANT == 1 ? 1u : 0u);   // mutant 1: a frame late
-            if (decidedNow && at) {
+            if (snare_.decided() > 0 && at) {
                 if (snare_.lastScored()) settle(f, VER_SCORED, VER_MUTANT == 3 ? snare_.p() : snare_.pHit());
                 else settle(f, VER_WARMUP, 0.0f);
             } else if (VER_MUTANT != 2 && snare_.pendingCandidate() &&

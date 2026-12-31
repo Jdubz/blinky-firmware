@@ -282,15 +282,18 @@ void AudioTracker::processFrame(bool mayRunExpensive, float elapsedFrames) {
     const OnsetEvidence ev = detector_->process(spectral_, params, mayRunExpensive);
 
     // --- Discrete onset + activation: shared peak picking and gates ---
-    float pulse = pickOnset(ev, params);
-    lastPickPulse_ = pulse;
+    pickOnset(ev, params);
+    lastPickPulse_ = 0.0f;
+    for (int i = 0; i < framePickN_; i++) lastPickPulse_ = fmaxf(lastPickPulse_, framePicks_[i].pulse);
     // 4e (VerifierVote.h, plan 5.3g): with the vote on, the frame's onset is decided after the frame's snare step
     // (below); off, it goes out here as before. A held onset still goes out if the vote is switched off.
     BLINKY_ASSERT_ONCE(verifierVote < VerifierVote::MODES, "AudioTracker: verifierVote out of range");
     const bool voteOn = verifierVote != VerifierVote::OFF || vote_.holding();
     if (!voteOn) {
         vote_.idle();
-        emitOnset(pulse, currentFrameEndUs_, signalFrame_);
+        if (framePickN_ == 0) emitOnset(0.0f, currentFrameEndUs_, signalFrame_);
+        for (int i = 0; i < framePickN_; i++) emitOnset(framePicks_[i].pulse, framePicks_[i].us, framePicks_[i].frame);
+        lastFramePulse_ = lastPickPulse_;
     }
 
     // --- Rhythm buffers ---
@@ -309,7 +312,7 @@ void AudioTracker::processFrame(bool mayRunExpensive, float elapsedFrames) {
         const uint32_t tBands = time_.costTicks();
         const uint32_t ke0 = RsProfile::acc()[RsProfile::KICK_EVIDENCE];
         hits_.onFrame(signalFrame_);
-        rhythmSignals_.onFrame(signalFrame_, bassFlux, spectral_.getHighFlux(), spectral_.getSuperFlux(), rawBands);
+        rhythmSignals_.onFrame(signalFrame_, bassFlux, spectral_.getHighFlux(), candidatePulse_, rawBands);
         const uint32_t tEnd = time_.costTicks();
         const uint32_t ke = RsProfile::acc()[RsProfile::KICK_EVIDENCE] - ke0;
         // cppcheck-suppress knownConditionTrueFalse ; a hardware counter: it moves when an interrupt lands
@@ -318,17 +321,17 @@ void AudioTracker::processFrame(bool mayRunExpensive, float elapsedFrames) {
         if (ke) rsSpan(RS_STAGE_KICK_EVIDENCE, ke, cleanF);
         rsSpan(RS_STAGE_PICKERS, (tEnd - tBands) - ke, cleanF);
         rsFrameUs_ += tEnd - tRs;
-        // The snare score (stage D, reported only): the un-biased shadow picker's candidates and this frame's spectrum,
+        // The snare score (stage D, reported only): the picker's candidates and this frame's spectrum,
         // the inputs the host harness's frame dump records under the same names.
-        const SnareFrame sf{unbiasedPulse_, spectral_.getMagnitudes(), onsetActivation_, spectral_.getSuperFlux(),
+        const SnareFrame sf{candidatePulse_, spectral_.getMagnitudes(), onsetActivation_, spectral_.getSuperFlux(),
                             spectral_.getSpectralFlux(), bassFlux, spectral_.getHighFlux(), spectral_.getRawHFC(),
                             spectral_.getRawFlatness(), spectral_.getRawCrest(), spectral_.getSpectralCentroid(),
                             spectral_.getRawRolloff(), spectral_.getRawSpectralFlux(),
                             spectral_.getSnareNoiseBandFlux(), spectral_.getSnareBandFluxSum()};
         const uint32_t xSn = time_.costExceptions();
         const uint32_t tSn = time_.costTicks();
-        if (pulse > 0.0f) rhythmSignals_.onPick(signalFrame_);   // the onset verifier: before its candidate's step
-        if (VV_MUTANT == 9 && voteOn) voteFrame(pulse);   // mutant 9: the vote before the snare step
+        for (int i = 0; i < framePickN_; i++) rhythmSignals_.onPick(framePicks_[i].frame);   // the onset verifier: before the step
+        if (VV_MUTANT == 9 && voteOn) voteFrame();   // mutant 9: the vote before the snare step
         const uint32_t decided = rhythmSignals_.snare().decided();
         rhythmSignals_.onSnareFrame(signalFrame_, sf);
         snFrameUs_ = time_.costTicks() - tSn;
@@ -347,14 +350,14 @@ void AudioTracker::processFrame(bool mayRunExpensive, float elapsedFrames) {
 #ifdef BLINKY_HOST_HARNESS
         if (signalsTraceHook_) {
             float in[4 + KickEvidence::NB] = {static_cast<float>(signalFrame_), bassFlux, spectral_.getHighFlux(),
-                                              spectral_.getSuperFlux()};
+                                              candidatePulse_};
             for (int b = 0; b < KickEvidence::NB; b++) in[4 + b] = rawBands[b];
             signalsTraceHook_(signalsTraceCtx_, 'F', in, 4 + KickEvidence::NB, rhythmSignals_);
         }
 #endif
     }
     // 4e: the vote, after the snare step has started the candidate at a pick's frame (or decided a held pick's)
-    if (voteOn && VV_MUTANT != 9) voteFrame(pulse);
+    if (voteOn && VV_MUTANT != 9) voteFrame();
 
     float bassContrast;
     if (odfContrast == 2.0f) {
@@ -1805,14 +1808,14 @@ float AudioTracker::voteBarF() const {
 #endif
 }
 
-// 4e (VerifierVote.h, plan 5.3g): the vote on this frame's pick and any held one. Without the rhythm signals there is
-// no score: the vote passes the pick and flushes a held one (OFF).
-void AudioTracker::voteFrame(float pulse) {
+// 4e (VerifierVote.h, plan 5.3g): the vote on this frame's picks and any held one. Without the rhythm signals there is
+// no score: the vote passes the picks and flushes a held one (OFF).
+void AudioTracker::voteFrame() {
     const VerifierVote::Mode m =
         rhythmSignalsEnabled ? static_cast<VerifierVote::Mode>(verifierVote) : VerifierVote::OFF;
     const uint32_t anomalies = vote_.anomalies();
     VerifierVote::Emitted e;
-    vote_.step(m, pulse, signalFrame_, currentFrameEndUs_, rhythmSignals_.snare(), hits_, e, voteBarF());
+    vote_.step(m, framePicks_, framePickN_, signalFrame_, currentFrameEndUs_, rhythmSignals_.snare(), hits_, e, voteBarF());
     BLINKY_ASSERT_ONCE(vote_.anomalies() == anomalies,
                        "AudioTracker: the verifier vote held two picks or lost a held pick's candidate (onset kept)");
     // every emission into the onset list, in order with its own time; the frame's pulse is the stronger
@@ -1821,7 +1824,7 @@ void AudioTracker::voteFrame(float pulse) {
     lastFramePulse_ = e.strongest();
 }
 
-float AudioTracker::pickOnset(const OnsetEvidence& ev, const OnsetDetectorParams& params) {
+void AudioTracker::pickOnset(const OnsetEvidence& ev, const OnsetDetectorParams& params) {
     // Runs exactly once per spectral frame (processFrame), for whichever
     // detector produced `ev` (OnsetDetector.h): one peak picker and one set
     // of gates, so swapping the detector changes only the evidence.
@@ -1837,7 +1840,7 @@ float AudioTracker::pickOnset(const OnsetEvidence& ev, const OnsetDetectorParams
         odfPeakHold_ *= odfPeakHoldDecay;
     }
 
-    float pulseStrength = 0.0f;
+    framePickN_ = 0;
 
     if (ev.count == 0) {
         // No new evidence this frame (an expensive detector skipped it):
@@ -1845,10 +1848,9 @@ float AudioTracker::pickOnset(const OnsetEvidence& ev, const OnsetDetectorParams
         // duplicate-sample peak loss. The gap (W5) still counts the skipped
         // frame's time, so it lasts the same at any loop rate.
         const uint32_t skipped = static_cast<uint32_t>(detector_->evidenceRate());
-        if (pickerStepsSinceOnset_ < UINT32_MAX / 2) pickerStepsSinceOnset_ += skipped;
-        if (shadowStepsSinceOnset_ < UINT32_MAX / 2) shadowStepsSinceOnset_ += skipped;
-        unbiasedPulse_ = 0.0f;
-        return 0.0f;
+        pickerSteps_ += skipped;
+        candidatePulse_ = 0.0f;
+        return;
     }
 
     // --- Shared gate, as a delta multiplier ---
@@ -1892,56 +1894,51 @@ float AudioTracker::pickOnset(const OnsetEvidence& ev, const OnsetDetectorParams
     // windows keep their length in time (32 / 96 / 32 ms; the paper's online
     // values are 30 / 100 / 30 ms).
     const int rate = detector_->evidenceRate();
-    // The windows index odfHistory_, so a setting past their range is refused: no onsets, said and counted.
+    // The windows index the picker's history, so a setting past their range is refused: no onsets, said and counted.
     const bool windowsOk = rate >= 1 && rate <= ONSET_EVIDENCE_MAX && ev.count <= ONSET_EVIDENCE_MAX &&
                            onsetMaxFrames <= PICKER_WINDOW_MAX_FRAMES &&
                            detector_->averageFrames(params) <= PICKER_WINDOW_MAX_FRAMES;
     BLINKY_ASSERT_ONCE(windowsOk, "onset picker: evidence rate or window out of range (no onsets)");
-    if (!windowsOk) return 0.0f;
+    if (!windowsOk) return;
     const int w1 = onsetMaxFrames * rate;
     const int w3 = detector_->averageFrames(params) * rate;
     const uint32_t w5 = static_cast<uint32_t>(onsetMinGapFrames) * static_cast<uint32_t>(rate);
     const int steps = ev.count;
 
     float maxAct = 0.0f;
-    float shadowPulse = 0.0f;
+    float candidate = 0.0f;
     float bestOdf = 0.0f, bestMean = 0.0f;   // the frame's largest ODF step and its mean (reported only)
     for (int s = 0; s < steps; s++) {
         const float o = ev.odf[s];
         const float delta = detector_->delta(params);  // from the steps before this one
-        bool isMax = true;
-        for (int k = 0; k < w1 && isMax; k++) isMax = (o >= odfHistory_[k]);
-        float mean = 0.0f;
-        if (w3 > 0) {
-            float sum = o;
-            for (int k = 0; k < w3; k++) sum += odfHistory_[k];
-            mean = sum / static_cast<float>(w3 + 1);
-        }
-        const float threshold = mean + delta * patternBias;
+        // A candidate: the picker without the pattern bias, so what the snare score, the hit history and the lock learn from
+        // never depends on the pattern (R3).
+        const bool isCandidate = onsetPicker_.step(o, delta, w1, w3, w5 + 1, ++pickerSteps_);
+        const float mean = onsetPicker_.mean();
         if (s == 0 || o > bestOdf) {
             bestOdf = o;
             bestMean = mean;
         }
-        if (pickerStepsSinceOnset_ < UINT32_MAX / 2) pickerStepsSinceOnset_++;
-        const bool gapOk = pickerStepsSinceOnset_ > w5;
 
         // Activation against the ungated threshold: onset strength and the
         // pulse envelope, on the same 0-1 scale whichever detector runs.
         const float act = clampf(detector_->activation(o, mean, delta), 0.0f, 1.0f);
         if (act > maxAct) maxAct = act;
 
-        // The un-biased shadow (snare stage D, SNARE_DETECTION_RESEARCH_2026_12.md 9 D.2): the same step without the
-        // pattern bias, with its own gap. It reads the same ODF history and touches nothing the picker uses, so the
-        // picks above are unchanged; at onsetPatternBias 0 it equals them step for step. Reported-only signals read it.
-        if (shadowStepsSinceOnset_ < UINT32_MAX / 2) shadowStepsSinceOnset_++;
-        if (isMax && o > 0.0f && o >= mean + delta && shadowStepsSinceOnset_ > w5) {
-            if (act > shadowPulse) shadowPulse = act;
-            shadowStepsSinceOnset_ = 0;
+        if (isCandidate) {
+            candidate = fmaxf(candidate, act);
+            candidateOpen_ = true;
+            candidateFrame_ = signalFrame_;
+            candidateUs_ = currentFrameEndUs_;
         }
 
-        if (isMax && o > 0.0f && o >= threshold && gapOk) {
-            if (act > pulseStrength) pulseStrength = act;
-            pickerStepsSinceOnset_ = 0;
+        // A pick: the candidate also clears the threshold the bias raises where the pattern expects no hit. With no
+        // look-ahead a candidate is often the first step of a rise, so one refused there stays open: a higher peak in
+        // its gap that clears it makes the candidate a pick, at the candidate's own time.
+        if (candidateOpen_ && onsetPicker_.peak() && o > 0.0f && o >= mean + delta * patternBias) {
+            candidateOpen_ = false;
+            BLINKY_ASSERT_ONCE(framePickN_ < 2, "onset picker: more than two picks in a frame (dropped)");
+            if (framePickN_ < 2) framePicks_[framePickN_++] = {act, candidateFrame_, candidateUs_};
             lastPulseFrame_ = frameClock_;  // no look-ahead: this step is the peak
             hadOnset_ = true;
 
@@ -1955,7 +1952,7 @@ float AudioTracker::pickOnset(const OnsetEvidence& ev, const OnsetDetectorParams
             // Bass share of the weighted flux: a feature only (the gate is gone).
             const float broadbandFlux = spectral_.getSpectralFlux();
             const float bassRatio = (broadbandFlux > 0.001f) ? spectral_.getBassFlux() / broadbandFlux : 0.5f;
-            lastPulseFeaturesFrame_ = signalFrame_;
+            lastPulseFeaturesFrame_ = candidateFrame_;
             lastPulseFeatures_.flatness = spectral_.getRawFlatness();
             lastPulseFeatures_.rawFlux = spectral_.getRawSpectralFlux();
             lastPulseFeatures_.centroid = spectral_.getSpectralCentroid();
@@ -1967,16 +1964,12 @@ float AudioTracker::pickOnset(const OnsetEvidence& ev, const OnsetDetectorParams
             lastPulseFeatures_.plpConfidence = plpConfidence_;
         }
 
-        for (int k = ONSET_HISTORY_MAX - 1; k > 0; k--) odfHistory_[k] = odfHistory_[k - 1];
-        odfHistory_[0] = o;
         detector_->stepped(o);
     }
     onsetActivation_ = maxAct;
-    unbiasedPulse_ = shadowPulse;
+    candidatePulse_ = candidate;
     pickerOdf_ = bestOdf;
     pickerMean_ = bestMean;
-
-    return pulseStrength;
 }
 
 // ============================================================================

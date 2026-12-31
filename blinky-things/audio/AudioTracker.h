@@ -47,6 +47,7 @@ struct FrameOnsetNN {
 
 #include "SharedSpectralAnalysis.h"
 #include "OnsetDetector.h"
+#include "PeakPicker.h"
 #include "PhaseClock.h"
 #include "SlidingAcf.h"
 #include "../inputs/AdaptiveMic.h"
@@ -246,9 +247,9 @@ public:
     // vote is off. The onset verifier (RhythmSignals::onPick) reports on these picks whatever the vote does.
     float getLastPickPulse() const { return lastPickPulse_; }
     const VerifierVote& getVerifierVote() const { return vote_; }
-    // The un-biased shadow picker's strength this frame (0 = no onset): the picker's step without the pattern bias
-    // (snare stage D's candidates, R3). Equal to getLastFramePulse() at onsetPatternBias 0.
-    float getUnbiasedPulse() const { return unbiasedPulse_; }
+    // The onset candidate's strength this frame (0 = none): what the picker finds without the pattern bias (R3). A pick is
+    // a candidate the bias also lets through, at its first step or at a later one in its gap.
+    float getCandidatePulse() const { return candidatePulse_; }
     // The picker's margin this frame (reported only, the stream's "pkf"; COUPLED_RHYTHM_PLAN 7a): the largest ODF
     // step of the frame and the picker's moving mean at that step. The picker fires where odf >= mean + delta x the
     // pattern bias (and the max and gap rules hold), so these say how close each frame came, on each chip's own scale.
@@ -624,9 +625,13 @@ private:
     void* frameHookCtx_ = nullptr;
     uint32_t lastPulseFrame_ = 0;     // frameClock_ of the last onset (rhythm presence)
     bool hadOnset_ = false;           // lastPulseFrame_ is an onset's (none since boot: no rhythm presence)
-    uint32_t pickerStepsSinceOnset_ = UINT32_MAX / 2;  // picker steps since the last onset (minimum gap W5)
-    uint32_t shadowStepsSinceOnset_ = UINT32_MAX / 2;  // the un-biased shadow's own gap counter (snare stage D)
-    float unbiasedPulse_ = 0.0f;                         // the shadow's strength this frame
+    PeakPicker<ONSET_HISTORY_MAX> onsetPicker_;          // the one picker on the onset ODF: the candidates
+    uint32_t pickerSteps_ = 0;                           // its gap's clock: ODF steps, skipped ones too
+    float candidatePulse_ = 0.0f;                        // the candidate's strength this frame
+    bool candidateOpen_ = false;                         // the last candidate isn't a pick (yet)
+    uint32_t candidateFrame_ = 0, candidateUs_ = 0;      // when it was heard
+    VerifierVote::Pick framePicks_[2];                   // this frame's picks: the open candidate's, then a new one's
+    uint8_t framePickN_ = 0;
     float pickerOdf_ = 0.0f;                             // the frame's largest ODF step (getPickerOdf)
     float pickerMean_ = 0.0f;                            // the picker's mean at that step (getPickerMean)
     // T1.4/T1.5 — per-onset diagnostics captured by pickOnset at every onset
@@ -635,9 +640,6 @@ private:
     uint8_t lastPulseGateMask_ = 0;
     PulseFeatureSnapshot lastPulseFeatures_ = {0};
 
-    // ODF of the last fresh frames, newest first ([0] = t-1). The picker's
-    // max and moving-average windows read it.
-    float odfHistory_[ONSET_HISTORY_MAX] = {0};
     float onsetActivation_ = 0.0f;     // Max activation over the last fresh frame's picker steps (getOnsetActivation)
 
     // === Incremental ACF (SlidingAcf.h) ===
@@ -846,7 +848,7 @@ private:
     float acfCentered(int src, int lag);         // mean-subtracted lag sum of the snapshot window
     float acfEpochWeight(int k);                 // epoch k's recency weight in this decision's folds
     void emitOnset(float pulse, uint32_t us, uint32_t frame);     // one frame's onset into the outputs (after 4e's vote, if on)
-    void voteFrame(float pulse);                  // 4e: the vote's step (VerifierVote.h)
+    void voteFrame();                             // 4e: the vote's step (VerifierVote.h)
     void signalsDecision(float periodF);          // feed a tempo decision to rhythmSignals_ (0 = no candidate)
     // a counted accent starts a cycle for rhythmSignals_; laterAccents: accents crossed after it in this frame
     void signalsCycle(float period, uint32_t laterAccents = 0);
@@ -861,7 +863,7 @@ private:
     float acfRefinePeriod(int src, int period);  // a candidate's fractional period
     void acfDecide();                            // refinement, accent fold, apply period + phase
     void runAcfJob(bool finishAll);              // the steps due at this frame offset
-    float pickOnset(const OnsetEvidence& ev, const OnsetDetectorParams& params);  // One frame; returns onset strength (0 = none)
+    void pickOnset(const OnsetEvidence& ev, const OnsetDetectorParams& params);  // one frame's picks, into framePicks_
     OnsetDetectorParams detectorParams() const;
     void takePattern();             // the pattern lock's pattern of the cycle that begins
     void advancePlpPhase(float frames);  // Advance phase by `frames` + read pattern value

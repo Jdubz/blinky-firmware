@@ -88,7 +88,7 @@ jobs:
         # SharedSpectralAnalysis, AdaptiveMic, BlinkyAssert; SerialOut.h since #85), their scripts, the TFLite pin
         # the NN harness builds against, the corpus they replay (and .gitmodules, which decides
         # what its checkout fetches), and this workflow.
-        audio='^(blinky-things/audio/|blinky-things/hal/|blinky-things/inputs/AdaptiveMic\.|blinky-things/inputs/SerialOut\.|blinky-things/types/BlinkyAssert\.|blinky-simulator/include/|tests/tracker/|tests/unit/test_sliding_acf\.cpp$|tests/unit/test_acf_peak_lag\.cpp$|tests/unit/test_phase_clock\.cpp$|tests/unit/test_rhythm_signals\.cpp$|tests/unit/test_s3_source\.cpp$|tests/unit/test_snare_score\.cpp$|tests/unit/test_pattern_lock_signal\.cpp$|tests/unit/test_hit_history\.cpp$|tests/unit/test_s1_cycle\.cpp$|tests/unit/test_tatum\.cpp$|tests/unit/test_fold_linear\.cpp$|tests/unit/test_pumping\.cpp$|tests/unit/test_onset_timing\.cpp$|tests/unit/test_onset_peak_level\.cpp$|tests/unit/test_tatum_period\.cpp$|tests/unit/test_verifier_vote\.cpp$|tests/unit/test_pdm_blocks\.cpp$|tools/gen_snare_weights\.py$|blinky-things/core/audio/|tests/unit/test_audio_bus\.cpp$|tests/unit/test_load_governor\.cpp$|tests/unit/test_pcm_stream\.cpp$|tools/setup_tflite_lib\.sh$|tools/firmware_toolchain\.json$|tools/targets/nrf52840\.json$|corpus$|\.gitmodules$|\.github/workflows/pr-validation\.yml$)'
+        audio='^(blinky-things/audio/|blinky-things/hal/|blinky-things/inputs/AdaptiveMic\.|blinky-things/inputs/SerialOut\.|blinky-things/types/BlinkyAssert\.|blinky-simulator/include/|tests/tracker/|tests/unit/test_sliding_acf\.cpp$|tests/unit/test_acf_peak_lag\.cpp$|tests/unit/test_phase_clock\.cpp$|tests/unit/test_rhythm_signals\.cpp$|tests/unit/test_drum_events\.cpp$|tests/unit/test_peak_picker\.cpp$|tests/unit/test_snare_score\.cpp$|tests/unit/test_pattern_lock_signal\.cpp$|tests/unit/test_hit_history\.cpp$|tests/unit/test_s1_cycle\.cpp$|tests/unit/test_tatum\.cpp$|tests/unit/test_fold_linear\.cpp$|tests/unit/test_pumping\.cpp$|tests/unit/test_onset_timing\.cpp$|tests/unit/test_onset_peak_level\.cpp$|tests/unit/test_tatum_period\.cpp$|tests/unit/test_verifier_vote\.cpp$|tests/unit/test_pdm_blocks\.cpp$|tools/gen_snare_weights\.py$|blinky-things/core/audio/|tests/unit/test_audio_bus\.cpp$|tests/unit/test_load_governor\.cpp$|tests/unit/test_pcm_stream\.cpp$|tools/setup_tflite_lib\.sh$|tools/firmware_toolchain\.json$|tools/targets/nrf52840\.json$|corpus$|\.gitmodules$|\.github/workflows/pr-validation\.yml$)'
         # Every file the harness sources include, asked of the compiler (both builds; -MG: the
         # NN build's TFLite headers aren't here), so a new include outside the list above
         # still runs them.
@@ -786,6 +786,24 @@ jobs:
           echo "mutant $m caught: $(grep -c FAIL build/mutant_$m.txt) check(s) failed"
         done
 
+    # The one peak picker (blinky-things/audio/PeakPicker.h): every step against the paper's rule written out over the whole
+    # signal, over the 32-bit clock's wrap, then each must-fail mutant (PP_MUTANT 1-6).
+    - name: Peak picker unit tests and mutants (UBSan; -O1 and -Ofast)
+      run: |
+        for opt in -O1 -Ofast; do
+          g++ -std=c++17 -Wall -Wextra -Werror $opt -g -fsanitize=undefined,float-cast-overflow,float-divide-by-zero \
+            -fno-sanitize-recover=all -Iblinky-things tests/unit/test_peak_picker.cpp -o build/test_peak_picker
+          build/test_peak_picker
+        done
+        for m in $(seq 1 6); do
+          g++ -std=c++17 -Wall -Wextra -Werror -O1 -DPP_MUTANT=$m -Iblinky-things tests/unit/test_peak_picker.cpp \
+            -o build/test_peak_picker_m$m
+          if build/test_peak_picker_m$m > build/pp_mutant_$m.txt; then
+            echo "mutant $m passed the tests: they don't catch it"; exit 1
+          fi
+          echo "mutant $m caught: $(grep -c FAIL build/pp_mutant_$m.txt) check(s) failed"
+        done
+
     # The one log of drum events (blinky-things/audio/DrumEvents.h): every reader's answers against a plain list of the same
     # events, over the ring's and the 32-bit clock's wraps, then each must-fail mutant (DE_MUTANT 1-6).
     - name: Drum event log unit tests and mutants (UBSan; -O1 and -Ofast)
@@ -882,10 +900,11 @@ jobs:
     # 4e, the onset verifier as a vote (plan 5.3g; blinky-things/audio/VerifierVote.h, AudioTracker::voteFrame, the
     # setting verifiervote, default early): known answers by construction at -O1 and -Ofast on a fake snare score (WAIT's
     # hold and its exact cut, the picks without a candidate or in the warm-up, EARLY's test and its quantile, the flush,
-    # both onsets of a frame), then each must-fail mutant (VV_MUTANT 1-8, 10 and 11: keep iff pHit > the cut, unmatched picks
+    # both onsets of a frame), then each must-fail mutant (VV_MUTANT 1-8 and 10-14: keep iff pHit > the cut, unmatched picks
     # dropped, warm-up picks dropped, the early test without the quantile, the quantile at the median, a held onset
     # timed at its emission, early keeps before the warm-up, a held onset lost when switched off, two emissions in one
-    # frame cut to the stronger, a held onset's frame its emission's) must fail them. Mutant 9 (the vote before the snare step) is AudioTracker's: the vote
+    # frame cut to the stronger, a held onset's frame its emission's, an early keep
+    # or a decision that doesn't ask the memory, a pick whose candidate is decided taken for one without) must fail them. Mutant 9 (the vote before the snare step) is AudioTracker's: the vote
     # check below refuses it through the harness's invariants.
     - name: 4e verifier vote unit tests and mutants (UBSan; -O1 and -Ofast)
       run: |
@@ -894,7 +913,7 @@ jobs:
             -fno-sanitize-recover=all -DARDUINO_ARCH_NRF52 -Iblinky-things tests/unit/test_verifier_vote.cpp -o build/test_verifier_vote
           build/test_verifier_vote
         done
-        for m in VV:1 VV:2 VV:3 VV:4 VV:5 VV:6 VV:7 VV:8 VV:10 VV:11 VV:12 VV:13 VM:1 VM:2 VM:3 VM:4; do
+        for m in VV:1 VV:2 VV:3 VV:4 VV:5 VV:6 VV:7 VV:8 VV:10 VV:11 VV:12 VV:13 VV:14 VM:1 VM:2 VM:3 VM:4; do
           k=${m%:*}; m=$k${m#*:}
           g++ -std=c++17 -Wall -Wextra -Werror -O1 -D${k}_MUTANT=${m#$k} -DARDUINO_ARCH_NRF52 -Iblinky-things tests/unit/test_verifier_vote.cpp \
             -o build/test_verifier_vote_m$m

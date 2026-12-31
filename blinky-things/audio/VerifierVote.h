@@ -21,7 +21,7 @@
 //   OFF    every pick is emitted at its frame (the vote's code is not called).
 //   WAIT   the owner's rule, exact. A pick whose candidate starts at its frame and is past the score's warm-up is held
 //          until the candidate is decided (2 frames), then emitted iff pHit >= CUT. A pick with no candidate at its
-//          frame (the pattern bias moved the picker off the un-biased one, or the score's first 2 frames) or one in the
+//          frame (every pick is a candidate, but the score starts none in its first 2 frames) or one in the
 //          score's normaliser warm-up has no pHit and never will: it is emitted at once, as the chips' step-3 study
 //          kept every pick without a `vp` at every cut-off. Cost: +32 ms on every kept onset that had a score.
 //   EARLY  the chips' default (DEFAULT_MODE; owner 2026-12-27, two chip jobs, plan 5.3g).
@@ -40,6 +40,10 @@
 //          decided, scored candidate (un-biased: not only the picks), causal (a candidate is learnt when decided, so a
 //          pick's own candidate never informs its early test). Until Q_WARMUP (32, one memory length 1/ALPHA) have
 //          been learnt, EARLY waits as WAIT does.
+//
+// A pick can come up to the picker's gap after its candidate started (AudioTracker::pickOnset: the pattern bias refused
+// the candidate's first step and let a later one through). It is the candidate's all the same: judged as above while
+// the candidate is pending, and at once when it is decided already.
 //
 // Every emission carries the pick's own strength and frame time (AudioTracker's onset time, the HitClock's catch-up
 // reference): a held onset is emitted late but timed where it was heard. A frame can emit two onsets: a held one
@@ -60,7 +64,7 @@
 // quantile at the median, 6 a held onset timed at its emission, 7 early keeps before the warm-up, 8 a held onset lost
 // when the vote is switched off, 9 the vote stepped before the frame's snare step (AudioTracker), 10 two emissions in
 // one frame cut to the stronger, 11 a held onset's frame its emission's, 12 early keeps that don't ask the memory, 13 a decision that
-// doesn't.
+// doesn't, 14 a pick whose candidate is decided already taken for one without.
 
 #include <math.h>
 #include <stdint.h>
@@ -85,6 +89,11 @@ public:
     static constexpr float Q_STEP = 0.25f;             // and its quantile step (SnareCfg Q_STEP)
     static constexpr uint8_t Q_WARMUP = 32;            // candidates learnt before EARLY decides early (1 / ALPHA)
 
+    // One picked onset: its strength, and its candidate's frame and time (when it was heard).
+    struct Pick {
+        float pulse;
+        uint32_t frame, us;
+    };
     // A frame's emissions, in order (a held onset before the frame's own pick): at most 2 (one held onset at a time).
     struct Emitted {
         uint8_t n = 0;
@@ -97,13 +106,13 @@ public:
     // Off and nothing held: the caller skips step(), so what it saw decided last goes stale (step()'s haveDecided_).
     void idle() { haveDecided_ = false; }
 
-    // One spectral frame, after the frame's snare step. pick: the picker's strength this frame (0 = none); frame: the
+    // One spectral frame, after the frame's snare step. picks: the frame's n picks, oldest candidate first; frame: the
     // snare score's clock (RhythmSignals' signal frame); us: this frame's time. m = OFF flushes a held onset (the
-    // setting switched off, or the rhythm signals disabled) and passes the pick. Writes the frame's emissions, each
+    // setting switched off, or the rhythm signals disabled) and passes the picks. Writes the frame's emissions, each
     // with its strength and its own frame's time, and returns how many. S: the snare score's interface (SnareScoreT; a
     // fake in the unit test). hits: the recent hits, this frame's decision among them. bar: the bar in frames for the memory, 0 for none (the vote on each score alone).
     template <class S>
-    uint8_t step(Mode m, float pick, uint32_t frame, uint32_t us, const S& s, const HitHistory& hits, Emitted& out,
+    uint8_t step(Mode m, const Pick* picks, int n, uint32_t frame, uint32_t us, const S& s, const HitHistory& hits, Emitted& out,
                  float bar = 0.0f) {
         out = Emitted();
         const uint32_t dec = s.decided();
@@ -116,49 +125,12 @@ public:
                 count(FLUSHED, heldFrame_, frame, heldPulse_, s);
                 emit(out, heldPulse_, heldUs_, heldFrame_);
             }
-            if (pick > 0.0f) emit(out, pick, us, frame);
+            for (int i = 0; i < n; i++) emit(out, picks[i].pulse, picks[i].us, picks[i].frame);
             return out.n;
         }
         if (decidedNow && s.lastScored()) learn(s.lastHitLate(), frame, s);
-        if (held_ && decidedNow) {
-            // the held pick's candidate is the one just decided (one pending candidate at a time, decided in order)
-            held_ = false;
-            if (s.lastFrame() != heldFrame_) {
-                anomalies_++;   // impossible (see AudioTracker::processFrame); counted, the onset kept
-                count(FLUSHED, heldFrame_, frame, heldPulse_, s);
-                emit(out, heldPulse_, heldUs_, heldFrame_);
-            } else if (!s.lastScored() || keep(hits, s.pHit(), bar)) {
-                count(KEPT_LATE, heldFrame_, frame, heldPulse_, s);
-                emit(out, heldPulse_, VV_MUTANT == 6 ? us : heldUs_, VV_MUTANT == 11 ? frame : heldFrame_);
-            } else {
-                count(DROPPED, heldFrame_, frame, heldPulse_, s);
-            }
-        }
-        if (pick > 0.0f) {
-            picks_++;
-            const bool matched = s.pendingCandidate() && s.pendingFrame() == frame;
-            if (!matched) {
-                count(NOW_UNMATCHED, frame, frame, pick, s);
-                if (VV_MUTANT != 2) emit(out, pick, us, frame);
-            } else if (!s.pendingScored()) {
-                count(NOW_WARMUP, frame, frame, pick, s);
-                if (VV_MUTANT != 3) emit(out, pick, us, frame);
-            } else if (m == EARLY && earlyKeep(s.pendingHitLogit()) && memoryAgrees(hits, s.pendingHitLogit(), frame, bar)) {
-                count(NOW_EARLY, frame, frame, pick, s);
-                emit(out, pick, us, frame);
-            } else {
-                if (held_) {   // impossible: a candidate can't start while the held one's is pending
-                    anomalies_++;
-                    count(FLUSHED, heldFrame_, frame, heldPulse_, s);
-                    emit(out, heldPulse_, heldUs_, heldFrame_);
-                }
-                held_ = true;
-                heldFrame_ = frame;
-                heldPulse_ = pick;
-                heldUs_ = us;
-                count(HELD, frame, frame, pick, s);
-            }
-        }
+        if (held_ && decidedNow) resolve(frame, us, s, hits, out, bar);
+        for (int i = 0; i < n; i++) take(m, picks[i], frame, us, s, hits, out, bar);
         return out.n;
     }
 
@@ -208,7 +180,53 @@ public:
     }
 
 private:
-    // At most 2 by construction (a frame resolves at most one held onset and has at most one pick).
+    // One pick, by its candidate: none, decided already, or pending.
+    template <class S>
+    void take(Mode m, const Pick& p, uint32_t frame, uint32_t us, const S& s, const HitHistory& hits, Emitted& out,
+              float bar) {
+        picks_++;
+        const bool pending = s.pendingCandidate() && s.pendingFrame() == p.frame;
+        const bool decided = !pending && s.decided() > 0 && s.lastFrame() == p.frame && VV_MUTANT != 14;
+        if (!pending && !decided) {
+            count(NOW_UNMATCHED, p.frame, frame, p.pulse, s);
+            if (VV_MUTANT != 2) emit(out, p.pulse, p.us, p.frame);
+        } else if (!(pending ? s.pendingScored() : s.lastScored())) {
+            count(NOW_WARMUP, p.frame, frame, p.pulse, s);
+            if (VV_MUTANT != 3) emit(out, p.pulse, p.us, p.frame);
+        } else if (pending && m == EARLY && earlyKeep(s.pendingHitLogit()) &&
+                   memoryAgrees(hits, s.pendingHitLogit(), p.frame, bar)) {
+            count(NOW_EARLY, p.frame, frame, p.pulse, s);
+            emit(out, p.pulse, p.us, p.frame);
+        } else {
+            if (held_) {   // impossible: a candidate can't start while the held one's is pending
+                anomalies_++;
+                count(FLUSHED, heldFrame_, frame, heldPulse_, s);
+                emit(out, heldPulse_, heldUs_, heldFrame_);
+            }
+            held_ = true;
+            heldFrame_ = p.frame;
+            heldPulse_ = p.pulse;
+            heldUs_ = p.us;
+            count(HELD, p.frame, frame, p.pulse, s);
+            if (decided) resolve(frame, us, s, hits, out, bar);
+        }
+    }
+    // The held pick on the last decided candidate, its own (one pending candidate at a time, decided in order).
+    template <class S>
+    void resolve(uint32_t frame, uint32_t us, const S& s, const HitHistory& hits, Emitted& out, float bar) {
+        held_ = false;
+        if (s.lastFrame() != heldFrame_) {
+            anomalies_++;   // impossible (see AudioTracker::processFrame); counted, the onset kept
+            count(FLUSHED, heldFrame_, frame, heldPulse_, s);
+            emit(out, heldPulse_, heldUs_, heldFrame_);
+        } else if (!s.lastScored() || keep(hits, s.pHit(), bar)) {
+            count(KEPT_LATE, heldFrame_, frame, heldPulse_, s);
+            emit(out, heldPulse_, VV_MUTANT == 6 ? us : heldUs_, VV_MUTANT == 11 ? frame : heldFrame_);
+        } else {
+            count(DROPPED, heldFrame_, frame, heldPulse_, s);
+        }
+    }
+    // At most 2 by construction (candidates start more than a frame apart, so a frame sees two at most, each emitted once).
     void emit(Emitted& out, float pulse, uint32_t us, uint32_t frame) {
         if (VV_MUTANT == 10 && out.n == 1) {   // mutant 10: the stronger only
             if (pulse > out.pulse[0]) {
