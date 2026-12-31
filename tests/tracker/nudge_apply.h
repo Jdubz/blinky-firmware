@@ -12,7 +12,9 @@
 // evidence never sees any of this.
 //
 // The two rates and the cut are measured on the validation songs: the cut gives the largest F of the predictions against
-// the corrected labels, over all their places pooled. It must lie between the two priors, or "not sure" would change an
+// the corrected labels, over all their places pooled, with the model's word final. It is fitted there and nowhere else:
+// refitted at each half it slides towards the empty places' prior and undoes the limit (measured: the surer the lock, the
+// more was added). Held, a surer lock can only mean fewer changes to its answers. It must lie between the two priors, or "not sure" would change an
 // answer: refused.
 //
 // A kept prediction keeps the lock's own time. An added one is placed where the place's hits were heard in the bars
@@ -54,12 +56,12 @@ struct Seen {
     double chance = 0, evidence = 0;
 };
 
-inline Say fit(const std::vector<Seen>& places, double half) {
+inline Say fit(const std::vector<Seen>& places) {
     double n[2] = {0, 0}, drums[2] = {0, 0};
     for (const Seen& s : places) n[s.predicted]++, drums[s.predicted] += s.drum;
     if (!n[0] || !n[1]) throw std::runtime_error("no predicted or no empty place to measure the lock on");
     Say out;
-    out.half = half, out.yes = logit(drums[1] / n[1]), out.no = logit(drums[0] / n[0]);
+    out.half = INFINITY, out.yes = logit(drums[1] / n[1]), out.no = logit(drums[0] / n[0]);
     std::vector<std::pair<double, bool>> v;
     v.reserve(places.size());
     for (const Seen& s : places) v.emplace_back(out.at(s.predicted, s.chance, s.evidence), s.drum);

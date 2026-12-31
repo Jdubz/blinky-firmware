@@ -10,12 +10,11 @@ static bool near(double a, double b) { return std::fabs(a - b) < 1e-9; }
 
 int main() {
     using namespace nudge;
-    const double always = INFINITY;   // the model's word whatever the evidence
     {   // 10 predicted places, 6 of them drums; 90 empty, 9 drums. A model that knows half of the empty places' drums.
         std::vector<Seen> v;
         for (int i = 0; i < 10; i++) v.push_back({true, i < 6, 0.6, 3});
         for (int i = 0; i < 90; i++) v.push_back({false, i < 9, i < 5 ? 0.9 : 0.1, 3});
-        const Say s = fit(v, always);
+        const Say s = fit(v);
         CHECK(near(s.yes, std::log(1.5)) && near(s.no, std::log(1.0 / 9)), "the priors: %g %g", s.yes, s.no);
         CHECK(near(s.cut, s.yes), "the known ones and the predicted: F 22/26, and no others: %g", s.cut);
         CHECK(near(s.at(false, 0.7, 50), logit(0.7)), "no half: the model's own chance");
@@ -32,12 +31,23 @@ int main() {
         try { s.at(true, 0.5, -1); } catch (const std::runtime_error&) { threw = true; }
         CHECK(threw, "no evidence below 0");
     }
+    {   // a surer lock's answer changes for fewer chances, never for one an unsure lock's stood against
+        Say s;
+        s.yes = 0.6, s.no = -1.9, s.cut = -0.6, s.half = 4;
+        int before[2] = {1000, 1000};
+        for (double e : {0.0, 1.0, 2.0, 4.6}) {
+            int changed[2] = {0, 0};
+            for (int i = 1; i < 1000; i++) changed[0] += s.predicts(false, i / 1000.0, e), changed[1] += !s.predicts(true, i / 1000.0, e);
+            CHECK(changed[0] < before[0] && changed[1] < before[1] && changed[0] && changed[1], "at evidence %g: %d added, %d dropped", e, changed[0], changed[1]);
+            before[0] = changed[0], before[1] = changed[1];
+        }
+    }
     {   // the largest F isn't the largest share right: 4 sure drums, then 6 drums among 10
         std::vector<Seen> v;
         for (int i = 0; i < 4; i++) v.push_back({true, true, 0.95, 0});
         for (int i = 0; i < 10; i++) v.push_back({true, i < 6, 0.6, 0});
         for (int i = 0; i < 80; i++) v.push_back({false, i < 1, 0.0125, 0});
-        const Say s = fit(v, always);
+        const Say s = fit(v);
         CHECK(s.predicts(true, 0.6, 0) && !s.predicts(false, 0.0125, 0), "both groups predicted: cut %g", s.cut);
     }
     {   // a model that would have the lock's own predictions dropped when it isn't sure
@@ -45,7 +55,7 @@ int main() {
         for (int i = 0; i < 100; i++) v.push_back({true, i < 1, 0.01, 0});
         for (int i = 0; i < 100; i++) v.push_back({false, i < 50, 0.5, 0});
         bool threw = false;
-        try { fit(v, always); } catch (const std::runtime_error&) { threw = true; }
+        try { fit(v); } catch (const std::runtime_error&) { threw = true; }
         CHECK(threw, "a cut outside the priors is refused");
     }
     {

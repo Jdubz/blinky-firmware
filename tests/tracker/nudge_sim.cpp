@@ -26,10 +26,14 @@
 // Choosing the half (written before any number of it; the 18 tracks play no part). Each run's cut is fitted on the
 // validation songs; the choice is made on the held songs, which neither the model nor the cut has seen. It is the
 // largest half on the grid (the most say for the model) with
-//   a. in the lock's locked cycles, the share of predictions right no more than 0.01 below the lock's own (nudge_judge's
-//      margin; this is where the first test's model was less right than the lock), and
+//   a. in the lock's locked cycles, the mean share of predictions right no lower than the lock's own (this is where the
+//      first test's model was less right than the lock), and
 //   b. over all cycles, at least 0.05 more of the drums predicted (nudge_judge's), its 95% interval over songs above 0.
 // None: the model ends there, and the 18 aren't run.
+// Changed once, after numbers on the songs and none on the 18 (6fa194be): that version refitted the cut at every half, so
+// a smaller half added more and was less right (-0.007 with no limit, -0.009 at 16, down to -0.048 at 0.5); and its
+// margin in a. was 0.01, which no limit at all meets, so it chose the first test over again. Now the cut is held
+// (nudge_apply.h) and a. allows no loss, which is what the limit is for.
 //
 // A miss ends this model. A pass earns a report-only build on the chip, nothing more: these tracks also fitted pHit, and
 // the predictions are corrected after the fact. Reported, not judged: the weighted sum, the network with
@@ -66,7 +70,7 @@ constexpr double TOL_S = 0.05;
 constexpr double ALWAYS = std::numeric_limits<double>::infinity();   // no half: the model's word is final
 constexpr double HALVES[] = {ALWAYS, 16, 8, 4, 2, 1, 0.5};           // nats; the lock's evidence ends at 4.6
 constexpr double HALF = 0;                                           // `choose`'s answer; 0: not chosen yet
-constexpr double SONG_RIGHT_MIN = -0.01, SONG_AHEAD_MIN = 0.05;
+constexpr double SONG_RIGHT_MIN = 0, SONG_AHEAD_MIN = 0.05;
 constexpr double GAIN_MIN = 0.03, HARM_MAX = 0.01;
 constexpr size_t WELL_LOCKED = 9;
 
@@ -272,7 +276,8 @@ int choose(char** a) {
             std::vector<nudge::Seen> v;
             for (const auto& [song, r] : all)
                 if (songs.at(song).part == "val") for (const auto& s : seenOf(r.places, run.score.at(song))) v.push_back(s);
-            const nudge::Say say = nudge::fit(v, half);
+            nudge::Say say = nudge::fit(v);
+            say.half = half;
             for (const auto& [song, r] : all) {
                 if (songs.at(song).part != "held") continue;
                 double n[2] = {0, 0}, y[2] = {0, 0}, drums = 0, hit[2] = {0, 0};   // 0 the lock's, 1 with the say
@@ -339,7 +344,8 @@ int verdict(char** a) {
     for (const auto& [song, r] : val) for (const auto& p : r.places) by.add(p.estimate, p.label);
     std::vector<nudge::Seen> seen;
     for (const auto& [song, r] : val) for (const auto& p : r.places) seen.push_back({p.predicted != 0, p.label != 0, by.at(p.estimate), p.evidence});
-    const nudge::Say own = nudge::fit(seen, HALF);
+    nudge::Say own = nudge::fit(seen);
+    own.half = HALF;
     std::printf("the lock on the validation songs: a predicted place is a drum %.3f of the time, an empty one %.3f\n", 1 / (1 + std::exp(-own.yes)), 1 / (1 + std::exp(-own.no)));
     for (const auto& [t, names] : replays)
         for (const auto& n : names) {
@@ -356,7 +362,8 @@ int verdict(char** a) {
             seen.clear();
             for (const auto& [song, rows] : val) for (const auto& s : seenOf(rows.places, r.score.at(song))) seen.push_back(s);
             for (double half : {HALF, ALWAYS}) {
-                const nudge::Say say = nudge::fit(seen, half);
+                nudge::Say say = nudge::fit(seen);
+                say.half = half;
                 const std::string arm = std::string(model) + (half == ALWAYS ? ", final" : "");
                 std::printf("%s, run %d: the cut is a chance of %.3f\n", arm.c_str(), seed, 1 / (1 + std::exp(-say.cut)));
                 for (const auto& [t, names] : replays) for (const auto& n : names) add(arm, t, withSay(tracks.at(n), say, q.score.at(n)), 1.0 / 9);
