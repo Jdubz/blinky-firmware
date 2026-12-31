@@ -93,6 +93,7 @@ int main() {
     std::vector<float> est(32, 0.1f);
     est[31] = 0.9f, est[8] = 0.6f;
     Cycle c = cycle(7, 1026, 1024, 32);
+    c.lead = 3;   // the lock's bins start 3 frames after the cycle
     c.locked = true, c.evidence = 2.5f, c.hits = 11, c.checked = 16;
     c.have[1] = true, c.signal[1] = 0.25f, c.signal[2] = 9.0f;   // the third isn't known: its value may not be read
     c.estimate = est.data(), c.nb = 32, c.bar = 128;
@@ -102,7 +103,7 @@ int main() {
     heard(n);
     Nudge::Report r;
     CHECK(!n.report(r), "no report before the first cycle");
-    n.begin(c, 32, [](int b) { return b == 0 || b == 24 || b == 31; });
+    n.begin(c, 32, [](int b) { return b == 29 || b == 21 || b == 28; });
     n.onCandidate(920, 0.8f, 0.5f, 0.0f);
     std::vector<std::vector<float>> x;
     while (n.active()) {
@@ -115,7 +116,7 @@ int main() {
     const float head[9] = {1, 0, 0, 2.5f, 11, 16, 8, 32, 4};
     for (int i = 0; i < 9; i++) CHECK(x[2][i] == head[i], "cycle input %d is %g", i, x[2][i]);
     CHECK(x[0][9] == 0 && x[0][11] == 1 && x[0][12] == 0.25f && x[0][13] == 0 && x[0][14] == 0, "signals, known and not");
-    CHECK(x[0][PREDICTED] == 1 && x[1][PREDICTED] == 0 && x[2][PREDICTED] == 0 && x[3][PREDICTED] == 1, "the lock's own answers, bin 31 on the first place");
+    CHECK(x[0][PREDICTED] == 1 && x[1][PREDICTED] == 0 && x[2][PREDICTED] == 0 && x[3][PREDICTED] == 1, "the lock's own answers, the last bins on the first place");
     CHECK(x[1][OFF1] == 1 && x[1][OFF1 + 1] == 0.7f && x[1][OFF1 + 2] == 1.5f, "the strongest one bar back");
     CHECK(x[1][nearIn(0, 1)] == 1 && near(x[1][nearIn(0, 1) + 1], 0.9f), "its hit score");
     CHECK(x[2][nearIn(0, 1)] == 1 && x[2][nearIn(0, 1) + 1] == 0 && near(x[2][nearIn(0, 2) + 1], 0.4f), "silence one bar back, a hit two back");

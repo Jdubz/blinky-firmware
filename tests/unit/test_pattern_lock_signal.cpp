@@ -111,8 +111,9 @@ struct Drive {
     }
     std::vector<int> bins() const {
         std::vector<int> v;
+        // from the accent (the tests' cycles have a whole number of frames, or their bins are about a frame apart)
         for (int j = 0; j < pl.len(); j++)
-            if (pl.predicted(j)) v.push_back(j);
+            if (pl.predicted(((j - PatternLockSignal::SEAM) % pl.len() + pl.len()) % pl.len())) v.push_back(j);
         return v;
     }
 };
@@ -430,7 +431,7 @@ static void testHitOffset() {
         CHECK(got && off == c.want, "frame %u: offset %g, want %g", (unsigned)c.frame, got ? off : -999.0f, c.want);
     }
     // A fractional cycle: 40.5 frames from 999.75 (reported at 1000, back 0.25), a hit on the frame nearest each half
-    // cycle: bin 20 sits at 999.75 + 20.25 = 1020, exactly in Q16.
+    // cycle: 999.75 + 20.25 = 1020, to half a bin (the bins run from the seam, 1.0125 frames apart).
     Drive q;
     q.run(1000, [](uint32_t f) {
         const double n = std::floor((999.75 - f) / 20.25 + 0.5);
@@ -438,8 +439,8 @@ static void testHitOffset() {
     });
     q.cycle(1000, 0.25f, 40.5f);
     CHECK(q.bins() == std::vector<int>({0, 20}), "the fractional cycle predicts %s", str(q.bins()).c_str());
-    CHECK(q.pl.hitOffset(1020, off) && off == 0.0f, "fractional cycle: offset %g, want 0", off);
-    CHECK(q.pl.hitOffset(1021, off) && off == 1.0f, "fractional cycle: offset %g, want 1", off);
+    CHECK(q.pl.hitOffset(1020, off) && std::fabs(off - 0.0f) < 0.51f, "fractional cycle: offset %g, want 0", off);
+    CHECK(q.pl.hitOffset(1021, off) && std::fabs(off - 1.0f) < 0.51f, "fractional cycle: offset %g, want 1", off);
 }
 
 // --- 9 ---
@@ -461,7 +462,7 @@ static void testRecordFields() {
     bool bits = true;
     for (int j = 0; j < PatternLockSignal::MAX_BINS; j++)
         bits = bits && ((r.mask[j >> 3] >> (j & 7)) & 1) == (d.pl.predicted(j) ? 1 : 0);
-    CHECK(r.cycle == d.pl.cycles() && r.frame == 992 && r.backQ == 16384 && r.pQ == 32 * 65536 && r.len == 32 &&
+    CHECK(r.cycle == d.pl.cycles() && r.frame == 992 && r.backQ == 16384 - PatternLockSignal::SEAM * 65536 && r.pQ == 32 * 65536 && r.len == 32 &&
               r.locked && bits,
           "record: cycle %u frame %u back %d p %d len %d lock %d", (unsigned)r.cycle, (unsigned)r.frame, (int)r.backQ,
           (int)r.pQ, (int)r.len, (int)r.locked);
@@ -697,8 +698,8 @@ static void testSoftFold() {
     CHECK(early.bins().empty(), "one bar heard: %s", str(early.bins()).c_str());
 }
 
-// A fractional period: cycles of 32.4 frames, a strong candidate at every cycle's start. The bar (4 cycles,
-// 129.6 frames) has 129 bins 1.0047 frames apart, so the second cycle's downbeat is bar bin 32 at 32.15 frames, before
+// A fractional period: cycles of 32.4 frames, a strong candidate at every cycle's seam (3 frames in). The bar (4 cycles,
+// 129.6 frames) has 129 bins 1.0047 frames apart, so the second cycle's candidate is 32.15 frames after the first, before
 // the period: on the cycle it rounds to bin 32, clamped to bin 31, 1 frame from bin 0 across the wrap. One of the two
 // is predicted, never both (two in one match window: the second can only be a miss).
 static void testSoftWrap() {
@@ -708,9 +709,9 @@ static void testSoftWrap() {
     int reps = 0;
     for (uint32_t f = 0; f <= 64 + 41 * 33; f++) {
         d.pl.onFrame(f);
-        // candidates at each cycle start (the nearest frame), decided 2 frames late
+        // candidates at each seam (the nearest frame), decided 2 frames late
         if (f >= 2) {
-            const double c = (double)(f - 2) - 64.0;
+            const double c = (double)(f - 2) - 64.0 - PatternLockSignal::SEAM;
             const double r = c / P - std::floor(c / P + 0.5);
             if (c >= 0.0 && std::fabs(r * P) < 0.5) d.pl.onCandidate(f - 2, 0.9f);
         }
@@ -730,7 +731,7 @@ static void testSoftWrap() {
             if (P - dd < dd) dd = P - dd;
             if (dd < 3.125) close = true;
         }
-    CHECK(nb == 32 && d.pl.lastMultiple() == 4 && v.size() == 1 && (v[0] == 0 || v[0] == 31) && !close,
+    CHECK(nb == 32 && d.pl.lastMultiple() == 4 && v.size() == 1 && (v[0] == 3 || v[0] == 2) && !close,
           "at the wrap: %s (%d bins, x%d)", str(v).c_str(), nb, d.pl.lastMultiple());
 }
 
@@ -1025,7 +1026,42 @@ static void testShortcuts() {
     }
 }
 
+// --- the seam (plan 5.3q) ---
+// A kick every 32 frames, the accent found up to a frame either side of it (kick 2 frames into the 32), or 1 to 2 frames
+// before it (kick 4 in), each cycle reported at frame 3 of the 32. Every kick is predicted once, by one cycle, and the lock
+// counts every one; the kick a frame after the report is the next hit.
+static void testSeam(uint32_t in) {
+    static const float ACCENT[] = {2.9f, 1.6f, 2.7f, 1.5f, 2.1f, 2.8f, 1.5f, 2.9f};
+    Drive d;
+    const Events kick = [in](uint32_t f) { return f >= 32 && f % 32 == in; };
+    const double wait = in > 3 ? in - 3.0 : in + 29.0;   // from the report to the next kick
+    int predicted[40] = {0}, stray = 0, ahead = 0, reports = 0;
+    for (uint32_t n = 4; n < 40; n++) {
+        const uint32_t at = 32 * n + 3;
+        d.run(at, kick, kick);
+        d.cycle(at, 3.0f - (in == 2 ? ACCENT[n % 8] : 1.5f + ACCENT[n % 8] / 2.0f), 32.0f);
+        if (n < 12) continue;   // the fold has its bars
+        float next = -1.0f;
+        reports++;
+        ahead += d.pl.nextHit(at, next) && std::fabs(next - wait) < 1.1;
+        PatternLockSignal::Record r;
+        CHECK(d.pl.record(r), "no record");
+        for (int j = 0; j < r.len; j++) {
+            if (!((r.mask[j >> 3] >> (j & 7)) & 1)) continue;
+            const double t = r.frame - r.backQ / 65536.0 + j * (r.pQ / 65536.0) / r.len, k = std::floor((t - in) / 32.0 + 0.5);
+            if (std::fabs(t - (32.0 * k + in)) > 1.1) stray++;
+            else if (k < 40) predicted[(int)k]++;
+        }
+    }
+    for (int k = 14; k < 40; k++) CHECK(predicted[k] == 1, "a kick %u in: kick %d predicted %d times", (unsigned)in, k, predicted[k]);
+    CHECK(stray == 0 && ahead == reports, "a kick %u in: %d strays; next at %d of %d reports", (unsigned)in, stray, ahead, reports);
+    CHECK(d.pl.hits() == 16 && d.pl.historyLength() == 16 && d.pl.locked(), "a kick %u in: the check, %d of %d", (unsigned)in,
+          d.pl.hits(), d.pl.historyLength());
+}
+
 int main() {
+    testSeam(2);
+    testSeam(4);
     testLockThroughBreaksAndDrops();
     testShare();
     testFill();

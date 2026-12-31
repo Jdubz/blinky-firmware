@@ -170,7 +170,7 @@ class TrackerCycle(NamedTuple):
     period_f: float
     pattern: np.ndarray
     decisions: int = 0
-    bins: np.ndarray | None = None   # the lock's predicted bins, shares of the cycle (--pl-dump); None: not read
+    bins: np.ndarray | None = None   # the lock's predictions, shares of the cycle from its start (--pl-dump); None: not read
 
     @property
     def start(self) -> float:
@@ -215,13 +215,13 @@ def tracker_cycles(sig_path: Path, pl_path: Path | None = None) -> list[TrackerC
     bins = lock_bins(pl_path)
     if [f for f, _ in bins] != [c.frame for c in out]:
         raise ValueError(f"{pl_path}: not the same cycle reports as {sig_path}")
-    return [c._replace(bins=b) for c, (_, b) in zip(out, bins)]
+    return [c._replace(bins=(t - c.start) / c.period_s) for c, (_, t) in zip(out, bins)]
 
 
 def cycle_predictions(cycles: list[TrackerCycle]) -> list[tuple[float, float, np.ndarray]]:
     """T3's predictions (T3 and its horizons come through here): per tracker cycle (start s, period s, the times it
-    predicts), on the harness clock: the chip's own predicted bins (the pattern lock's mask, --pl-dump), bin b of n at
-    b / n of the period after the start. Read, not worked out again from the pattern: the lock folds the bar's bins onto
+    predicts), on the harness clock: the chip's own predicted bins (the pattern lock's mask, --pl-dump), placed by
+    lock_bins. Read, not worked out again from the pattern: the lock folds the bar's bins onto
     the cycle's circle, and a second copy of that rule here counted a beat at a cycle's end twice (2026-12-31)."""
     if any(not isinstance(c, TrackerCycle) or c.bins is None for c in cycles):
         raise TypeError("T3's cycles are the tracker's reports with the lock's bins (tracker_cycles with a --pl-dump)")
@@ -229,12 +229,14 @@ def cycle_predictions(cycles: list[TrackerCycle]) -> list[tuple[float, float, np
 
 
 def lock_bins(pl_path: Path) -> list[tuple[int, np.ndarray]]:
-    """Every line of a --pl-dump: the report's frame and the predicted bins as shares of the cycle."""
+    """Every line of a --pl-dump: the report's frame and the times (s, harness clock) its cycle predicts. Its bins start
+    after the accent (PatternLockSignal::SEAM), so the dump's own start places them, not the tracker's."""
     out = []
     for line in Path(pl_path).read_text().splitlines():
         head, bins = line.split("|")
         h = head.split(",")
-        out.append((int(h[0]), np.array([int(b) for b in bins.split(",") if b], float) / int(h[3])))
+        b = np.array([int(b) for b in bins.split(",") if b], float)
+        out.append((int(h[0]), report_start(int(h[0]), float(h[1])) + b / int(h[3]) * float(h[2]) / FPS_SPECTRAL))
     return out
 
 

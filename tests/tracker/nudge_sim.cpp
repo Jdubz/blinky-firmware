@@ -196,7 +196,7 @@ Track readTrack(const std::string& base, const std::string& corpus, const std::s
     for (size_t c = 0; c < t.recs.size(); c++) {
         const auto& r = t.recs[c];
         for (size_t b = 0; b < r.bins.size(); b++) {
-            const size_t j = n[c] ? static_cast<size_t>(std::lround(static_cast<double>(r.bins[b]) / r.len * n[c]) % n[c]) : 0;   // nudge_rows.h's place of a bin
+            const size_t j = n[c] ? static_cast<size_t>(r.placeOf(r.bins[b], n[c])) : 0;
             (j < t.places[c].size() ? t.places[c][j].own : t.loose[c]).push_back(t.cycles[c].times[b]);
         }
     }

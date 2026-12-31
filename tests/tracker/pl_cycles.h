@@ -43,6 +43,7 @@ namespace plc {
 constexpr double FRAMES_PER_S = PLS_MUTANT == 5 ? 60.0 : 62.5;   // RhythmSignals' spectral frame clock
 constexpr double Q16 = 65536.0;                                   // PatternLockSignal::Q
 constexpr double KICK_EVENT_S = 0.0217;   // tests/tracker/harness_lag.py KICK_EVENT_S: the kick events' known lag
+constexpr int SEAM = 3;                   // PatternLockSignal::SEAM: a cycle's bins start this many frames after its accent
 constexpr int MAX_BINS = 264;             // PatternLockSignal::MAX_BINS
 constexpr int SAMPLES_PER_FRAME = 256;    // a spectral frame at 16 kHz
 
@@ -59,6 +60,12 @@ struct Record {
     // The cycle's start and period, frames on the frame clock (frame f ends at f).
     double startFrames() const { return static_cast<double>(frame) - (PLS_MUTANT == 6 ? 0.0 : backQ / Q16); }
     double periodFrames() const { return pQ / Q16; }
+    // The accent, which the lock's estimate and the nudge's places start from, and a bin's place among them.
+    double accentFrames() const { return startFrames() - SEAM; }
+    int placeOf(long long bin, int places, bool wrap = true) const {
+        const int j = static_cast<int>(std::lround((static_cast<double>(bin) / len * periodFrames() + SEAM) / periodFrames() * places));
+        return wrap ? j % places : j;
+    }
 };
 
 // A mask's bins: ceil(n / 8) bytes of lowercase or uppercase hex, byte i's bit k bin 8 i + k; an empty string for

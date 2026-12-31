@@ -78,14 +78,10 @@ inline std::map<long long, Report> reports(const std::vector<Value>& column, con
     return out;
 }
 
-inline int placeOf(long long bin, int len, int places) {
-    const int j = static_cast<int>(std::lround(static_cast<double>(bin) / len * places));
-    return NC_MUTANT == 3 ? j : j % places;
-}
 // The lock's own answers at each place, from its record. The chip's must be the same.
 inline unsigned ownOf(const plc::Record& r, int places) {
     unsigned m = 0;
-    for (long long b : r.bins) m |= 1u << (placeOf(b, r.len, places) & 31);
+    for (long long b : r.bins) m |= 1u << (r.placeOf(b, places, NC_MUTANT != 3) & 31);
     return m;
 }
 // Is the say the rule's on what the chip reports? Its chance and evidence are rounded: right if either side of them is.
@@ -104,11 +100,11 @@ inline bool sayHolds(const Report& r, const hitnudge::Say& rule) {
 inline std::vector<double> predictions(const plc::Record& r, const Report& n) {
     std::vector<double> out;
     for (long long b : r.bins) {
-        const int j = placeOf(b, r.len, n.places);
+        const int j = r.placeOf(b, n.places, NC_MUTANT != 3);
         if ((j >= n.done && NC_MUTANT != 4) || (j < n.done && ((n.say >> j) & 1u) && NC_MUTANT != 2)) out.push_back(static_cast<double>(b) / r.len * r.periodFrames());
     }
     for (int j = 0; j < n.done; j++)
-        if (((n.say >> j) & 1u) && !((n.own >> j) & 1u)) out.push_back(j * n.width + (NC_MUTANT == 1 ? 0.0 : n.offset[static_cast<size_t>(j)]));
+        if (((n.say >> j) & 1u) && !((n.own >> j) & 1u)) out.push_back(j * n.width - plc::SEAM + (NC_MUTANT == 1 ? 0.0 : n.offset[static_cast<size_t>(j)]));
     std::sort(out.begin(), out.end());
     return out;
 }

@@ -79,6 +79,11 @@ public:
     // The rings: the furthest read is BUFFER + a cycle's back (< MAX_BINS) + 2 frames before the report.
     static constexpr int RING = 1088;
     static constexpr int32_t Q = 65536;           // Q16
+    // A cycle's predictions run from SEAM frames (48 ms) after its accent to SEAM after the next. The accent is found
+    // anew each cycle, a fraction of a frame either way, and hits sit on it: with the seam there, one cycle put a hit
+    // on its last bin and the next on its first (predicted twice), or neither had it. 48 ms is about halfway to the
+    // next 16th.
+    static constexpr int32_t SEAM = PL_MUTANT == 86 ? 0 : 3;   // mutant 86: the seam on the accent
     static constexpr int32_t TOL_Q = 204800;      // 50 ms = 3.125 frames, exactly
     static constexpr int32_t SAME_HIT = 3;        // a kick this close to a stage D event (frames) is the same hit
     static constexpr int32_t LATE = 5;            // stage D's 2 frames of delay + SAME_HIT (the kick evidence takes 4)
@@ -148,7 +153,7 @@ public:
     void onSnare(uint32_t frame) {
         if (inRing(frame)) set(snare_, frame % RING);
     }
-    // A cycle of `periodF` frames began `back` frames before `frame`: the cycle that ended is checked, then the new
+    // A cycle of `periodF` frames began (its accent) `back` frames before `frame`: the cycle that ended is checked, then the new
     // cycle's predicted hits are computed (a, b: MAX_BINS floats each, or nullptr: none).
     // hits: the recent hits, on the same frame clock (HitHistory.h).
     void onCycle(const HitHistory& hits, uint32_t frame, float back, float periodF, float* a, float* b) {
@@ -156,7 +161,8 @@ public:
         // odd while the cycle's state changes (record()); on one task (the inline profile) nothing reads it meanwhile
         __atomic_store_n(&seq_, seq_ + 1u, __ATOMIC_RELAXED);
         __atomic_thread_fence(__ATOMIC_RELEASE);
-        const int32_t backQ = (int32_t)lroundf(back * (float)Q);
+        const int32_t accentQ = (int32_t)lroundf(back * (float)Q);
+        const int32_t backQ = accentQ - SEAM * Q;   // the predictions' start; may lie ahead of `frame`
         const int32_t pQ = (int32_t)lroundf(periodF * (float)Q);
         // the cycle in force becomes the previous one: its bins up to this cycle's start are still to be checked
         if (haveCur_) {
@@ -167,7 +173,7 @@ public:
             prevPQ_ = curPQ_;
             havePrev_ = true;
         }
-        int len = predict(frame, backQ, pQ, periodF, a, b, mask_);
+        int len = predict(frame, accentQ, pQ, periodF, a, b, mask_);
         if (fill_) len = fillGaps(frame, backQ, pQ, periodF, mask_, len);
         curLen_ = len;
         curFrame_ = frame;
@@ -192,15 +198,15 @@ public:
         for (int j = 0; j < curLen_; j++) n += predicted(j) ? 1 : 0;
         return n;
     }
-    // The cycle in force: its start (frames before `cycleFrame()`) and period.
+    // The cycle in force: its predictions' start (frames before `cycleFrame()`; SEAM after the accent) and period.
     uint32_t cycleFrame() const { return curFrame_; }
     float cycleBack() const { return (float)curBackQ_ / (float)Q; }
     float cyclePeriod() const { return curP_; }
     uint32_t cycles() const { return cycles_; }
     uint32_t runSplits() const { return check_.runSplits; }
     // S5's input (plan 4.8; RhythmSignals' Synchrony): the signed offset, in frames, of an event at `frame` from the
-    // nearest predicted bin, over the cycle in force and the one either side of it (each the cycle's bins
-    // shifted a period). False when there is none to place (no cycle, or none of its bins predicted). Causal:
+    // nearest predicted bin, over the cycle before, the cycle in force and the one after (its bins shifted a period; so is
+    // the one before when there was none). False when there is none to place (no cycle, or none of its bins predicted). Causal:
     // the cycle in force when the event is heard, so an event just before a report is placed on the cycle ending.
     // Halfway between two positions the earlier wins (the event is late): of two equally near, the positive offset is
     // kept. The scan isn't in time order across the cycle boundary (bin 0's next-cycle copy comes before the later bins),
@@ -211,14 +217,23 @@ public:
         const int64_t e = (int64_t)(int32_t)(frame - curFrame_) * Q + curBackQ_;
         bool found = false;
         int64_t best = 0;
+        const auto near = [&](int64_t at) {
+            const int64_t d = e - at;
+            const int64_t ad = d < 0 ? -d : d, ab = best < 0 ? -best : best;
+            if (!found || ad < ab || (ad == ab && d > best)) best = d, found = true;
+        };
         for (int j = 0; j < curLen_; j++) {
             if (!bitAt(mask_, (uint32_t)j)) continue;
             const int64_t at = offsetQ(j, curPQ_, curLen_);
-            for (int k = PL_MUTANT == 32 ? 0 : -1; k <= (PL_MUTANT == 32 ? 0 : 1); k++) {   // mutant 32: this cycle only
-                const int64_t d = e - (at + (int64_t)k * curPQ_);
-                const int64_t ad = d < 0 ? -d : d, ab = best < 0 ? -best : best;
-                if (!found || ad < ab || (ad == ab && d > best)) best = d, found = true;
-            }
+            near(at);
+            if (PL_MUTANT == 32) continue;   // mutant 32: this cycle only
+            near(at + curPQ_);
+            if (!havePrev_) near(at - curPQ_);
+        }
+        const int64_t before = previousStart() + curBackQ_;   // from this cycle's start
+        for (int j = 0; havePrev_ && j < check_.prevLen && PL_MUTANT != 32; j++) {
+            const int64_t at = before + offsetQ(j, prevPQ_, check_.prevLen);
+            if (bitAt(check_.prevMask, (uint32_t)j) && at < 0) near(at);
         }
         if (found) offsetFrames = (float)best / (float)Q;
         return found;
@@ -326,11 +341,19 @@ public:
     }
     // The last fold's epochs taken; 0 when it had none.
     int lastEpochs() const { return lastEpochs_; }
-    // Frames from the end of `frame` to the next predicted hit at or after it: the cycle in force's bins, then the
+    // Frames from the end of `frame` to the next predicted hit at or after it: the cycle before's until this one's
+    // start (SEAM frames after the accent, so still ahead at the report), the cycle in force's bins, then the
     // same pattern a period later (plan 6's h = 2 rule). False when nothing is predicted.
     bool nextHit(uint32_t frame, float& frames) const {
         if (!haveCur_) return false;
         const int64_t now = (int64_t)(int32_t)(frame - curFrame_) * Q;
+        for (int j = 0; havePrev_ && j < check_.prevLen && PL_MUTANT != 87; j++) {   // mutant 87: not the cycle before's
+            const int64_t t = previousStart() + offsetQ(j, prevPQ_, check_.prevLen);
+            if (t >= -(int64_t)curBackQ_) break;
+            if (t < now || !bitAt(check_.prevMask, (uint32_t)j)) continue;
+            frames = (float)(t - now) / (float)Q;
+            return true;
+        }
         for (int rep = 0; rep < 3; rep++) {
             for (int j = 0; j < curLen_; j++) {
                 if (!bitAt(mask_, (uint32_t)j)) continue;
@@ -348,6 +371,8 @@ public:
     static int64_t offsetQ(int j, int32_t pQ, int nb) { return (int64_t)j * pQ / nb; }
 
 private:
+    // The previous cycle's start (Q16, relative to the report frame).
+    int64_t previousStart() const { return (int64_t)(int32_t)(prevFrame_ - curFrame_) * Q - prevBackQ_; }
     // The peak rule (the predicted bins): local maxima >= 0.5 of a circular pattern of nb
     // bins, the later of two equal neighbours; none under 3 bins.
     static void peakMask(const float* a, int nb, uint8_t* m) {
@@ -486,7 +511,8 @@ private:
         }
     };
 
-    // The predicted bins for a cycle starting backQ before `at` with period pQ: m gets the mask; returns its length (1
+    // The predicted bins for a cycle whose accent was backQ before `at`, with period pQ: m gets the mask (its bins from
+    // SEAM after the accent); returns its length (1
     // with nothing set when there is no pattern). Not inlined: the listener's deepest path runs through onCycle
     // (tools/check_stack_depth.py), and these locals stay out of its frame.
     __attribute__((noinline)) int predict(uint32_t at, int32_t backQ, int32_t pQ, float periodF, float* a, float* b,
@@ -513,11 +539,12 @@ private:
 #ifdef BLINKY_HOST_HARNESS
         if (estimateHook) estimateHook(a, nbBar);
 #endif
-        // each bar bin before the cycle's own period, on the cycle's nearest bin (the last for one within half a bin
+        // each bar bin of the cycle's own period from the seam (a bin before it is the next bar's), on the cycle's nearest bin (the last for one within half a bin
         // of the end), valued by its highest bar bin (b, free once shape() has read it)
         for (int j = 0; j < nbBar; j++) {
             if (!bitAt(mb, (uint32_t)j)) continue;
-            const int64_t off = offsetQ(j, (int32_t)barQ, nbBar);
+            int64_t off = offsetQ(j, (int32_t)barQ, nbBar) - (int64_t)SEAM * Q;
+            if (off < 0) off += barQ;
             if (off >= pQ && PL_MUTANT != 25) continue;   // mutant 25: the bar's later bins kept (on the last bin)
             int64_t k = (off * nb + pQ / 2) / pQ;
             if (k > nb - 1) k = nb - 1;
@@ -766,12 +793,14 @@ private:
     static constexpr int32_t MAX_SPAN = 16384;   // frames: the stream's reach back from a report (|t| < 2^31 in Q16)
 
     // The check of the predictions against the events heard: the stream carried from one report to the next.
+    static constexpr int LATE_MAX = 3;
+    static_assert(LATE_MAX * TOL_Q >= (LATE + 3) * Q, "every prediction between the check's end and the cycle's");
     struct Check {
         uint8_t prevMask[MASK_BYTES] = {0};   // the previous cycle's bins (checked up to this cycle's start)
         int32_t pendT[2][PEND] = {{0}};       // the open run carried to the next report: events', predictions' times
-        int32_t lateT[2] = {0, 0};            // predictions of the cycle that ended, between the check's end and its own
+        int32_t lateT[LATE_MAX] = {0};        // predictions of the cycle that ended, between the check's end and its own
         uint8_t pendN[2] = {0, 0};
-        uint8_t lateN = 0;                    // at most 2: they are at least 50 ms apart (oneMatchWindow), in 5 frames
+        uint8_t lateN = 0;                    // they are at least 50 ms apart (oneMatchWindow), in LATE + SEAM frames
         uint32_t fed = 0, runSplits = 0;
         uint16_t hist = 0;
         int16_t prevLen = 0;
@@ -986,10 +1015,15 @@ private:
             check_.lateN = 0;
         }
         check_.pendN[0] = check_.pendN[1] = 0;
-        int64_t carried[2];   // the last report's late predictions: before every bin read below
-        const int nCarried = check_.lateN;
-        for (int i = 0; i < nCarried; i++) carried[i] = (int64_t)check_.lateT[i] - (int64_t)gap * Q;
+        int64_t carried[LATE_MAX];   // the last report's late predictions: before every bin read below
+        int nCarried = 0;
+        const int nLate = check_.lateN;
         check_.lateN = 0;
+        for (int i = 0; i < nLate; i++) {
+            const int64_t t = (int64_t)check_.lateT[i] - (int64_t)gap * Q;
+            if (t <= endQ) carried[nCarried++] = t;
+            else if (t < -(int64_t)curBackQ_) check_.lateT[check_.lateN++] = (int32_t)(t - endQ);   // a report within LATE + SEAM frames: later still
+        }
         int iCarried = 0;
         const Reader rd(this, at);
         const float q = chanceLevel(rd, at, late);
@@ -1018,7 +1052,8 @@ private:
                         const int64_t t = s0 + offsetQ(j, pq, mlen);
                         if (stage == 0 && t >= sCur) { j = mlen; break; }   // past its cycle
                         if (t > endQ) {   // not yet: this cycle's bins are read again at the next report, the last's aren't
-                            if (stage == 0 && t <= 0 && check_.lateN < 2 && PL_MUTANT != 22)   // mutant 22: forgotten
+                            // mutant 22: forgotten; 88: those after the report
+                            if (stage == 0 && check_.lateN < LATE_MAX && PL_MUTANT != 22 && (PL_MUTANT != 88 || t <= 0))
                                 check_.lateT[check_.lateN++] = (int32_t)(t - endQ);
                             j++;
                             continue;

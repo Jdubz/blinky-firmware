@@ -4832,6 +4832,19 @@ It must pass on both chips. The owner then decides the default. Dubstep and trap
 1. Of the labelled drums within 50 ms of a cycle's accent, at most 1% are predicted twice, and no larger share is missed than before.
 2. The pattern lock score (PL_f, paired over the reviews) has a 95% interval whose lower end is above -0.01.
 
+**The result (2026-12-31): both hold, the same on both builds.**
+
+| | Seam on the accent | Seam 3 frames after |
+|---|---|---|
+| Drums within 50 ms of an accent (2,018): predicted once | 53.5% | 67.3% |
+| Predicted twice | 9.7% | 0.0% |
+| Missed | 36.8% | 32.7% |
+| Predictions within 50 ms of the one before, in 3,373 cycles | 231 | 1 |
+
+PL_f +0.034 [+0.008, +0.067], up on 15 of 18 (techno-minimal-01 0.414 to 0.633, trance-party 0.411 to 0.614, techno-dub-groove 0.201 to 0.263; the largest loss reggaeton-fuego-lento, 0.172 to 0.160). T3 on the oracle scene is at least 0.9, and its test no longer expects a failure. No chip has run it.
+
+**What is left.** A hit about 3 frames after the accent sits on the new seam and can still be split.
+
 ### 5.4 Loops: each one and why it is safe
 
 | Loop | Path | Type | Why it can't run away | Tested by |

@@ -91,7 +91,7 @@ inline std::vector<Row> rows(const std::vector<plc::Record>& cycles, const std::
     int steady = 0, known = 0;   // known: the candidates decided by the report
     for (size_t c = 0; c < cycles.size(); c++) {
         const plc::Record& r = cycles[c];
-        const double start = r.startFrames(), period = r.periodFrames(), w = placeWidth(period);
+        const double start = r.accentFrames(), period = r.periodFrames(), w = placeWidth(period);
         const int n = static_cast<int>(std::lround(period / w));
         while (known < static_cast<int>(cands.size()) && (cands[known].at <= r.frame || NR_MUTANT == 1)) known++;
         const Lock& lock = locks[c];
@@ -109,11 +109,7 @@ inline std::vector<Row> rows(const std::vector<plc::Record>& cycles, const std::
         mark(mix, inMix);
         mark(stem, inStem);
         // A bin's place wraps: the last half place of a cycle is the next cycle's first beat, as the fold's bins wrap.
-        auto bins = [&](const std::vector<long long>& b, int len, std::vector<int>& at) {
-            for (long long j : b)
-                at[(std::lround(static_cast<double>(j) / len * n) + (NR_MUTANT == 6 ? 1 : 0)) % n] = 1;
-        };
-        bins(r.bins, r.len, pred);
+        for (long long b : r.bins) pred[(r.placeOf(b, n) + (NR_MUTANT == 6 ? 1 : 0)) % n] = 1;
         for (int j = 0; j < n; j++) {
             Row row;
             row.cycle = r.cycle;

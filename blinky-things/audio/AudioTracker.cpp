@@ -1606,7 +1606,8 @@ void AudioTracker::nudgeCycle() {
     hitnudge::Cycle c;
     c.cycle = rec.cycle;
     c.frame = rec.frame;
-    c.start = static_cast<double>(rec.frame) - rec.backQ / 65536.0;
+    c.lead = PatternLockSignal::SEAM;   // the places start at the accent, as the estimate
+    c.start = static_cast<double>(rec.frame) - rec.backQ / 65536.0 - c.lead;
     c.period = rec.pQ / 65536.0;
     c.locked = rec.locked;
     c.evidence = pl.lockEvidence();

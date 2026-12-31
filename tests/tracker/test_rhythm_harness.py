@@ -110,10 +110,8 @@ def test_oracle_on_true_kicks_locks(a1, oracle_run):
     assert t2 >= ceil - 0.05, (t2, ceil)
 
 
-@pytest.mark.xfail(strict=True, reason="the lock predicts each cycle on its own circle: a hit within a bin of the accent "
-                   "lands on the first bin in one cycle and the last in the next, so it is predicted twice or not at all")
 def test_a_hit_on_the_accent_is_predicted_once(oracle_run):
-    """The oracle puts the accent on the kicks: T3 >= 0.9 (plan 4.1 L2; about 0.75 since T3 reads the lock's bins)."""
+    """The oracle puts the accent on the kicks: T3 >= 0.9 (plan 4.1 L2; 0.75 with the seam between cycles on the accent, plan 5.3q)."""
     assert np.nanmean([w["T3"] for w in oracle_run]) >= 0.9
 
 

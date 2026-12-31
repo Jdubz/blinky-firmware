@@ -41,7 +41,8 @@ namespace hitnudge {
 // The cycle, as the lock reports it.
 struct Cycle {
     uint32_t cycle = 0, frame = 0;       // the lock's cycle number and report frame
-    double start = 0.0, period = 0.0;    // frames
+    double start = 0.0, period = 0.0;    // frames; the start is the accent
+    double lead = 0.0;                   // frames from there to the lock's first bin (PatternLockSignal::SEAM)
     bool locked = false;
     float evidence = 0.0f;
     int hits = 0, checked = 0;           // of the last 16 predictions
@@ -106,7 +107,7 @@ public:
         for (int j = 0; j < n; j++) est_[j] = estimateAt(c.estimate, c.nb, c.bar, j * w, w);
         own_ = 0;
         for (int b = 0; b < len; b++)
-            if (predicted(b)) own_ |= 1u << (lround(static_cast<double>(b) / len * n) % n);
+            if (predicted(b)) own_ |= 1u << (lround((static_cast<double>(b) / len * c.period + c.lead) / w) % n);
         // the inputs that are the cycle's
         int i = 0;
         const float head[9] = {c.locked ? 1.0f : 0.0f, changed ? 1.0f : 0.0f, static_cast<float>(steady_), c.evidence,
