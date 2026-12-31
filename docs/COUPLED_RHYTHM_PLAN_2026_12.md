@@ -4907,6 +4907,14 @@ The kick (bass flux) and high-band pickers listen to other signals, so they stay
 
 A step that fails is left out, and the plan says why. A gain isn't required: these remove duplicates.
 
+**The first result (2026-12-31, the same on both builds): steps 1 and 3 pass, step 2 fails.** Step 1 moves nothing. Step 2: drum F -0.017 [-0.026, -0.009], kicks -0.046, snares -0.055 (PL_f unchanged; picks without a score 261 to 7 of about 9,700). Step 3, measured on top of step 2: drum F -0.000 [-0.001, +0.000], PL_f unchanged.
+
+**Why step 2 fails.** With no look-ahead a candidate is the first step over the threshold, often still on the rise. The bias refuses it there, and the hit's real peak, a step or two later, falls in the candidate's gap. Today the second gap counter catches that peak as a pick of its own, without a score.
+
+**Step 2b (designed after that result, before any number of its own).** A refused candidate stays open until the next one: a later step in its gap that is a maximum and clears the biased threshold makes the candidate a pick. The pick is the candidate's: its frame, its time, its score. The vote judges it when its score is known, which can be at once. There is still one picker and one gap.
+
+**Its rule.** Against step 1 on both builds: drum F's and PL_f's intervals have their lower ends above -0.01, and the only picks without a score are from the snare score's first frames (at most one a track). Step 3 is then measured again on top of it. If 2b fails too, today's two gaps stay.
+
 ### 5.4 Loops: each one and why it is safe
 
 | Loop | Path | Type | Why it can't run away | Tested by |
