@@ -1,7 +1,7 @@
 #pragma once
 // 4e: the onset verifier as a vote (docs/COUPLED_RHYTHM_PLAN_2026_12.md 5.3g; ONSET_VERIFIER_DESIGN_2026_12.md 4 and
 // 6). The owner's decision (2026-12-26, R1): a picked onset whose verifier score (SnareScore::pHit, the hit score of
-// the un-biased candidate at its frame: what RhythmSignals::onPick reports as `vp`) is below CUT = 0.1 is dropped.
+// the un-biased candidate at its frame: what RhythmSignals::onPick reports as `vp`) is below CUT is dropped.
 // The rhythm-pattern bias stays beside it, unchanged; the picker's delta is not re-set here (that is later).
 //
 // The vote filters the picker's output only. The picker's own state (its gap, the last onset's frame, the presence
@@ -78,8 +78,8 @@ public:
     // What happened to a pick (or a learnt candidate), for the host's invariants (hook) and the counts.
     enum Event : uint8_t { NOW_UNMATCHED = 0, NOW_WARMUP, NOW_EARLY, HELD, KEPT_LATE, DROPPED, FLUSHED, LEARN, EVENTS };
 
-    static constexpr float CUT = 0.1f;                 // the owner's cut-off, 2026-12-26
-    static constexpr float LOGIT_CUT = -2.19722458f;   // ln(0.1 / 0.9): pHit >= CUT iff the hit logit >= this
+    static constexpr float CUT = 0.15f;                // the owner's cut-off, 2026-12-30, on both chips' verdict (plan 5.3p)
+    static constexpr float LOGIT_CUT = -1.73460106f;   // ln(0.15 / 0.85): pHit >= CUT iff the hit logit >= this
     static constexpr float EARLY_Q = 0.05f;            // EARLY's quantile of the delayed part
     static constexpr float ALPHA = 0.03125f;           // the snare normaliser's rate (SnareCfg ALPHA)
     static constexpr float Q_STEP = 0.25f;             // and its quantile step (SnareCfg Q_STEP)
