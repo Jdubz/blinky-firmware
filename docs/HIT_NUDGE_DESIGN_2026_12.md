@@ -38,6 +38,21 @@
 - **How far to trust it:** it is a second look at the same 18 tracks, the first of which showed what to fix, and the margin over the bar is small. The selection rule was also changed once after its first numbers on the songs (the decision cut was being refitted, which undid the limit; and its margin let "no limit" win). Both versions are in `nudge_sim.cpp`'s header and the history of blinky-firmware#651.
 - **It earns** a build for the ESP32-S3 that reports the model's predictions and changes nothing. The chip decides the rest.
 
+**On the ESP32-S3 itself, reported only (2026-12-30, blinky-firmware#661): PASS, only just.** Live sound, 54 plays of the 18 tracks; the rule committed before any chip ran it (`tests/tracker/nudge_chip.cpp`).
+
+| | Needed | Measured |
+|---|---|---|
+| Cycles without a report; places answered | at most 1 %; 99 % | 5 of 7,090; 99.95 % |
+| Longest place | 7 ms | 4.6 ms |
+| Pattern lock, with the model less without (0.484 to 0.515) | at least +0.030, interval above 0 | **+0.030** [+0.002, +0.058], 13 up, 5 down |
+| The 9 tracks that lock best | above -0.010 | **-0.006** [-0.040, +0.023] |
+
+- **The host foretold it:** the same tracks gain (dubstep +0.17, trap, breakbeat-drive and dnb-energetic +0.08) and the same two lose (dnb-liquid -0.10, techno-minimal-emotion -0.09).
+- **Speed:** as floats read from flash a place took 5.2 ms. In 16 bits from the external RAM it takes 1.9 ms, with no decision changed.
+- **The training sound was not quite the box's:** the measured microphone path was fed a mono mix, but the box plays left and right from two speakers (dubstep's hits: 134 with the mono path, 86 with a side path estimated from recordings, 88 recorded).
+
+**Open, the owner's:** whether it may correct the lock's predictions on the ESP32-S3; whether to measure the two speakers apart, remake the training inputs in stereo and retrain first.
+
 **Owner, 2026-12-29:**
 - The model is one more input to the coupled rhythm plan. It corrects and nudges the tuned logic, and never replaces it.
 - It may see everything the analysis produces, pattern data included, to pick the important moments and reliable hits. Those help pattern tracking and could later tell the LED generators how to react.
