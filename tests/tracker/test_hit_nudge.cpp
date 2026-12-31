@@ -1,5 +1,5 @@
 // blinky-things/audio/HitNudge.h against known answers, with a small network whose output is known. Each must-fail mutant
-// (HN_MUTANT 1, 4, 5, 7, 20-23) has to fail here. nudge_parity.cpp holds the real network to the trainer's.
+// (HN_MUTANT 1, 4, 5, 7, 20-24) has to fail here. nudge_parity.cpp holds the real network to the trainer's.
 // Build and run: .github/workflows/pr-validation.yml, "Hit nudge on the chip".
 #include <cmath>
 #include <cstdio>
@@ -17,28 +17,42 @@ static bool near(double a, double b, double tol = 1e-5) { return std::fabs(a - b
 // The first hidden unit takes one input, the second its negative; the output is (first - 2 x second) + 0.5.
 struct Tiny {
     static constexpr int IN = INPUTS, HIDDEN = 2;
-    static float M[INPUTS], S[INPUTS], W1[2 * INPUTS], B1[2], W2[4], B2[2], W3[2], B3[1];
+    static float M[INPUTS], S[INPUTS], B1[2], B2[2], W3[2], B3[1], P1[2], P2[2];
+    static int16_t W1[2 * INPUTS], W2[4];
     static Say rule;
     static const float* mean() { return M; }
     static const float* spread() { return S; }
-    static const float* w1() { return W1; }
+    static const int16_t* w1() { return W1; }
+    static const float* w1Scale() { return P1; }
     static const float* b1() { return B1; }
-    static const float* w2() { return W2; }
+    static const int16_t* w2() { return W2; }
+    static const float* w2Scale() { return P2; }
     static const float* b2() { return B2; }
     static const float* w3() { return W3; }
     static const float* b3() { return B3; }
     static Say say() { return rule; }
     static void read(int input) {
-        for (float& w : W1) w = 0;
-        W1[input] = 1, W1[INPUTS + input] = -1;
+        for (int16_t& w : W1) w = 0;
+        W1[input] = 32000, W1[INPUTS + input] = -500;   // 1 and -1, at the rows' scales
     }
 };
-float Tiny::M[INPUTS], Tiny::S[INPUTS], Tiny::W1[2 * INPUTS], Tiny::B1[2], Tiny::W2[4] = {1, 0, 0, 1}, Tiny::B2[2], Tiny::W3[2] = {1, -2}, Tiny::B3[1] = {0.5f};
+float Tiny::M[INPUTS], Tiny::S[INPUTS], Tiny::B1[2], Tiny::B2[2], Tiny::W3[2] = {1, -2}, Tiny::B3[1] = {0.5f};
+float Tiny::P1[2] = {1 / 32000.0f, 1 / 500.0f}, Tiny::P2[2] = {0.25f, 0.01f};
+int16_t Tiny::W1[2 * INPUTS], Tiny::W2[4] = {4, 0, 0, 100};
 Say Tiny::rule;
-using Nudge = HitNudgeT<Tiny>;
 namespace hitnudge {
-struct HitNudgeTest { static const float* x(const Nudge& n) { return n.x_; } };
+struct HitNudgeTest { static const float* x(const HitNudgeT<Tiny>& n) { return n.x_; } };
 }
+
+// Loaded at each cycle: the tests change the network between them.
+struct Nudge : HitNudgeT<Tiny> {
+    int16_t room[WEIGHTS];
+    template <class P>
+    void begin(const Cycle& c, int len, P predicted) {
+        load(room);
+        HitNudgeT<Tiny>::begin(c, len, predicted);
+    }
+};
 
 // The inputs' places in the network's list.
 constexpr int PREDICTED = 9 + 2 * SIGNALS, OFF1 = PREDICTED + 1, NEAR0 = OFF1 + 3 * BACK;
@@ -144,6 +158,16 @@ int main() {
     CHECK(two.size() == 8 && two[0][1] == 1 && two[0][2] == 0 && two[1][nearIn(0, 1) + 1] == 0.9f, "a changed period, and the octave");
     CHECK(two[7][nearIn(-4, 0)] == 0 && two[4][nearIn(-3, 1) + 1] == 0.9f, "no estimate; 4 places before");
 
+    // A cycle of two bars reads places after its own report: a hit decided meanwhile isn't read, whenever its place is.
+    Nudge lateHit;
+    heard(lateHit);
+    lateHit.begin(cycle(1, 1024, 1024, 256), 1, [](int) { return false; });
+    lateHit.onCandidate(1024 + 32, 0.8f, 0.5f, 0.0f);   // a bar before place 20
+    for (int j = 0; j < 20; j++) lateHit.step(), lateHit.took(1);
+    lateHit.step();
+    CHECK(HitNudgeTest::x(lateHit)[nearIn(0, 1)] == 1 && HitNudgeTest::x(lateHit)[nearIn(0, 1) + 1] == 0, "a hit decided after the report, read %g",
+          HitNudgeTest::x(lateHit)[nearIn(0, 1) + 1]);
+
     // The next cycle came first: what was done is reported, and the new one starts clean.
     s.begin(cycle(4, 1200, 1200, 128), 1, [](int) { return false; });
     s.step(), s.took(5), s.step(), s.took(9);
@@ -160,6 +184,11 @@ int main() {
     // A cycle no place fits is refused, loudly.
     full.begin(cycle(2, 1700, 1700, 4), 1, [](int) { return false; });
     CHECK(!full.active() && BlinkyAssert::failCount == before + 1, "refused");
+    // Without its weights a cycle ends unreported, loudly.
+    HitNudgeT<Tiny> bare;
+    bare.begin(cycle(1, 1024, 1024, 32), 1, [](int) { return false; });
+    bare.step(), bare.took(1);
+    CHECK(!bare.active() && !bare.report(r) && BlinkyAssert::failCount == before + 2, "no weights");
     if (failures) return std::printf("%d failed\n", failures), 1;
     std::printf("hit_nudge: all checks passed\n");
     return 0;

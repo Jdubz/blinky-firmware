@@ -17,13 +17,16 @@
 //             4 places either side. What isn't known is 0 with a flag beside it.
 //   the say   Say (HitNudgeRule.h): a weighted average of the lock's and the network's opinions.
 //
-// Cost: one place is about 29,000 multiplications, so step() does one place a frame, after the frame's own work. A place
+// Cost: one place is about 29,000 multiplications, so step() does one place a frame, after the frame's own work. Most of its
+// time went into reading the weights: from flash as floats 5.2 ms, more than the cache holds, every place anew. In 16 bits
+// from the external RAM (load()) it is 1.9 ms (measured on the chip, 2026-12-30), with the same decisions. A place
 // is at least 6 frames long, so each is done before it is due, except the first (the cycle has begun when it is reported).
 // Only what was decided by the cycle's report is read, whichever frame a place is computed in.
 //
 // Must-fail mutants (HN_MUTANT; 0 in every real build): 1 a candidate used before it was decided, 4 bars of 8 places,
 // 5 an unknown bar read as silence, 7 the estimate's last bins not wrapped to the first place, 20 the places either side
-// swapped, 21 a neighbour outside the cycle read as heard silence, 22 the hidden layers without their ReLU, 23 the lock's evidence ignored.
+// swapped, 21 a neighbour outside the cycle read as heard silence, 22 the hidden layers without their ReLU, 23 the lock's evidence ignored,
+// 24 every row at the first one's scale.
 
 #include <math.h>
 #include <stdint.h>
@@ -48,7 +51,8 @@ struct Cycle {
     double bar = 0.0;                    // the estimate's circle, frames
 };
 
-// Model: IN, HIDDEN, mean(), spread(), w1(), b1(), w2(), b2(), w3(), b3() (row-major: outputs x inputs) and say().
+// Model: IN, HIDDEN, mean(), spread(), w1(), w1Scale(), b1(), w2(), w2Scale(), b2(), w3(), b3() (row-major: outputs x
+// inputs; w1 and w2 in 16 bits, a scale a row) and say().
 template <class Model>
 class HitNudgeT {
     friend struct HitNudgeTest;
@@ -59,6 +63,16 @@ public:
     // 1088 frames of the 18 reviews' recordings is 163 (PatternLockSignal::CANDS).
     static constexpr int CANDS = 320;
     static_assert(Model::IN == INPUTS, "the network was trained on other inputs");
+    static constexpr size_t WEIGHTS = static_cast<size_t>(Model::HIDDEN) * (INPUTS + Model::HIDDEN);   // of w1 and w2
+
+    // Before the first step: `room` for WEIGHTS values, where w1 and w2 are read from.
+    void load(int16_t* room) {
+        BLINKY_ASSERT(room, "HitNudge: no memory for the weights");
+        if (!room) return;
+        memcpy(room, Model::w1(), static_cast<size_t>(Model::HIDDEN) * INPUTS * sizeof *room);
+        memcpy(room + Model::HIDDEN * INPUTS, Model::w2(), static_cast<size_t>(Model::HIDDEN) * Model::HIDDEN * sizeof *room);
+        weights_ = room;
+    }
 
     // One cycle's answer: places done (all of them unless the next cycle came first), each one's chance in 1 / 65535, where
     // an added prediction would go (1/16 frame from the place), and whether the place is predicted, all told.
@@ -132,6 +146,8 @@ public:
 
     // One place of the cycle in hand. The caller times it: took() after each.
     void step() {
+        BLINKY_ASSERT_ONCE(weights_, "HitNudge: a step before load()");
+        if (!weights_) active_ = false;   // no report, so nothing waits for one
         if (!active_) return;
         const int j = work_.done;
         if (j + NEAR < n_places_) hear(j + NEAR);
@@ -242,24 +258,28 @@ private:
         x_[i++] = v >= 0.0f ? v : 0.0f;
     }
 
-    static float dot(const float* a, const float* b, int n) {
+    template <class W>
+    static float dot(const W* a, const float* b, int n) {
         float s0 = 0.0f, s1 = 0.0f, s2 = 0.0f, s3 = 0.0f;
         int i = 0;
         for (; i + 4 <= n; i += 4) {
-            s0 += a[i] * b[i];
-            s1 += a[i + 1] * b[i + 1];
-            s2 += a[i + 2] * b[i + 2];
-            s3 += a[i + 3] * b[i + 3];
+            s0 += static_cast<float>(a[i]) * b[i];
+            s1 += static_cast<float>(a[i + 1]) * b[i + 1];
+            s2 += static_cast<float>(a[i + 2]) * b[i + 2];
+            s3 += static_cast<float>(a[i + 3]) * b[i + 3];
         }
-        for (; i < n; i++) s0 += a[i] * b[i];
+        for (; i < n; i++) s0 += static_cast<float>(a[i]) * b[i];
         return (s0 + s1) + (s2 + s3);
+    }
+    static void layer(const int16_t* w, const float* scale, const float* bias, const float* in, int n, float* out) {
+        for (int h = 0; h < Model::HIDDEN; h++) out[h] = relu(dot(w + h * n, in, n) * scale[HN_MUTANT == 24 ? 0 : h] + bias[h]);
     }
     static float relu(float v) { return v > 0.0f || HN_MUTANT == 22 ? v : 0.0f; }
     float forward() {
         constexpr int H = Model::HIDDEN;
         for (int i = 0; i < INPUTS; i++) z_[i] = (x_[i] - Model::mean()[i]) / Model::spread()[i];
-        for (int h = 0; h < H; h++) h1_[h] = relu(dot(Model::w1() + h * INPUTS, z_, INPUTS) + Model::b1()[h]);
-        for (int h = 0; h < H; h++) h2_[h] = relu(dot(Model::w2() + h * H, h1_, H) + Model::b2()[h]);
+        layer(weights_, Model::w1Scale(), Model::b1(), z_, INPUTS, h1_);
+        layer(weights_ + H * INPUTS, Model::w2Scale(), Model::b2(), h1_, H, h2_);
         return dot(Model::w3(), h2_, H) + Model::b3()[0];
     }
 
@@ -274,6 +294,7 @@ private:
     }
 
     Candidate cand_[CANDS];
+    const int16_t* weights_ = nullptr;   // w1, then w2
     uint16_t head_ = 0;
     int n_ = 0, known_ = 0;       // candidates kept; those of them known at the report
     double start_ = 0.0, width_ = 0.0, lastPeriod_ = 0.0;

@@ -989,7 +989,7 @@ jobs:
         T="tests/tracker/test_hit_nudge.cpp blinky-things/types/BlinkyAssert.cpp"
         g++ $F -O1 -g -fsanitize=undefined,address -no-pie -fno-sanitize-recover=all $T -o build/test_hit_nudge
         build/test_hit_nudge
-        for m in 1 4 5 7 20 21 22 23; do
+        for m in 1 4 5 7 20 21 22 23 24; do
           g++ $F -O1 -DHN_MUTANT=$m $T -o build/test_hit_nudge_m$m
           if build/test_hit_nudge_m$m > build/hn_mutant_$m.txt; then
             echo "mutant $m passed the tests: they don't catch it"; exit 1

@@ -822,6 +822,7 @@ private:
     RhythmSignals rhythmSignals_;     // coupled-rhythm signals, reported only
 #ifdef BLINKY_PLATFORM_ESP32S3
     HitNudge hitNudge_;               // reported only
+    int16_t* nudgeWeights_ = nullptr;  // its big matrices, in the external RAM
     void nudgeCycle();
 #endif
     uint32_t signalFrame_ = 0;        // their clock: frames of audio (processed + lost to overruns), as the phase

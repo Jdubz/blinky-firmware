@@ -9,6 +9,15 @@
 #include <math.h>
 #include <string.h>
 #include <new>  // std::nothrow (the shadow record's store)
+#ifdef BLINKY_PLATFORM_ESP32S3
+#ifdef BLINKY_HOST_HARNESS
+#include <stdlib.h>
+static void* externalRam(size_t bytes) { return malloc(bytes); }
+#else
+#include <esp_heap_caps.h>
+static void* externalRam(size_t bytes) { return heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM); }
+#endif
+#endif
 
 // Constants moved to AudioTracker public members (v74) for tuning via serial console.
 // Previous hardcoded values: ODF_CONTRAST=2.0, PULSE_THRESHOLD_MULT=2.0,
@@ -51,6 +60,10 @@ AudioTracker::~AudioTracker() {
 
 bool AudioTracker::begin(uint32_t sampleRate) {
     if (!mic_.begin(sampleRate)) return false;
+#ifdef BLINKY_PLATFORM_ESP32S3
+    if (!nudgeWeights_) nudgeWeights_ = static_cast<int16_t*>(externalRam(HitNudge::WEIGHTS * sizeof(int16_t)));   // kept for good
+    hitNudge_.load(nudgeWeights_);
+#endif
     spectral_.begin();
     spectral_.setClock(&time_);  // times the onset STFT for `json info` (#178)
     haveFrameEnd_ = false;
