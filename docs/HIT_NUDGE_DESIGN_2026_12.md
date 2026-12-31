@@ -24,7 +24,19 @@
 - **Most helped:** dubstep 0.29 to 0.48, breakbeat-drive +0.12, trap and garage +0.09. **Most hurt:** techno-minimal-emotion -0.11, dnb-liquid -0.10.
 - **The cap did nothing: a design fault.** At 2 logits a predicted place can always fall below the cut and an empty one can always rise above it, so the capped and uncapped results are identical. What was tested is the model's answer, not a nudge of the lock's.
 - **Seen on the 203 held-out songs:** the say improves F at every level of the lock's certainty. But where the lock is surest its own predictions are right 0.78 of the time, and the places the model adds only 0.56.
-- **Open (owner):** stop here, or correct that fault once: how far the model can move a place would shrink as the lock's evidence grows. It would be chosen on the training side's songs alone, then tested on the 18 one last time by the same rule. A second look at the same 18 is weaker evidence than a first.
+
+**The fault corrected, and the test run once more (owner's go-ahead, 2026-12-30): PASS.** The model's pull on a place is now multiplied by `half / (half + evidence)`, the lock's own evidence (0 to 4.6). `half` = 16 was chosen on the 197 held-out songs by a committed rule; the 18 tracks took no part. The rule for the 18 is the first test's, unchanged.
+
+| | Needed | First | Second |
+|---|---|---|---|
+| Pattern lock, model less lock alone | at least +0.030, interval above 0 | +0.028 [-0.005, +0.061] | **+0.035** [+0.007, +0.064], 14 up, 4 down |
+| The 9 tracks that lock best | above -0.010 | -0.011 | **+0.002** [-0.028, +0.029] |
+| Model less the same rule on the lock's own estimate | interval above 0 | +0.073 | **+0.038** [+0.020, +0.056] |
+
+- **Predictions:** 0.76 of the drums against the lock's 0.66, right 0.898 of the time against 0.880; while locked 0.870 against 0.873.
+- **Most helped:** dubstep 0.29 to 0.47, breakbeat-drive +0.11, trap +0.10, garage +0.09. **Still hurt:** dnb-liquid -0.08, techno-minimal-emotion -0.07, breakbeat-background -0.03.
+- **How far to trust it:** it is a second look at the same 18 tracks, the first of which showed what to fix, and the margin over the bar is small. The selection rule was also changed once after its first numbers on the songs (the decision cut was being refitted, which undid the limit; and its margin let "no limit" win). Both versions are in `nudge_sim.cpp`'s header and the history of blinky-firmware#651.
+- **It earns** a build for the ESP32-S3 that reports the model's predictions and changes nothing. The chip decides the rest.
 
 **Owner, 2026-12-29:**
 - The model is one more input to the coupled rhythm plan. It corrects and nudges the tuned logic, and never replaces it.
