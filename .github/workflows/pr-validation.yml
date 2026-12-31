@@ -88,7 +88,7 @@ jobs:
         # SharedSpectralAnalysis, AdaptiveMic, BlinkyAssert; SerialOut.h since #85), their scripts, the TFLite pin
         # the NN harness builds against, the corpus they replay (and .gitmodules, which decides
         # what its checkout fetches), and this workflow.
-        audio='^(blinky-things/audio/|blinky-things/hal/|blinky-things/inputs/AdaptiveMic\.|blinky-things/inputs/SerialOut\.|blinky-things/types/BlinkyAssert\.|blinky-simulator/include/|tests/tracker/|tests/unit/test_sliding_acf\.cpp$|tests/unit/test_acf_peak_lag\.cpp$|tests/unit/test_bpm_jump\.cpp$|tests/unit/test_phase_clock\.cpp$|tests/unit/test_rhythm_signals\.cpp$|tests/unit/test_s3_source\.cpp$|tests/unit/test_snare_score\.cpp$|tests/unit/test_pattern_lock_signal\.cpp$|tests/unit/test_s1_cycle\.cpp$|tests/unit/test_tatum\.cpp$|tests/unit/test_fold_linear\.cpp$|tests/unit/test_pumping\.cpp$|tests/unit/test_onset_timing\.cpp$|tests/unit/test_onset_peak_level\.cpp$|tests/unit/test_phase_s5\.cpp$|tests/unit/test_tatum_period\.cpp$|tests/unit/test_verifier_vote\.cpp$|tools/gen_snare_weights\.py$|blinky-things/core/audio/|tests/unit/test_audio_bus\.cpp$|tests/unit/test_load_governor\.cpp$|tests/unit/test_pcm_stream\.cpp$|tools/setup_tflite_lib\.sh$|tools/firmware_toolchain\.json$|tools/targets/nrf52840\.json$|corpus$|\.gitmodules$|\.github/workflows/pr-validation\.yml$)'
+        audio='^(blinky-things/audio/|blinky-things/hal/|blinky-things/inputs/AdaptiveMic\.|blinky-things/inputs/SerialOut\.|blinky-things/types/BlinkyAssert\.|blinky-simulator/include/|tests/tracker/|tests/unit/test_sliding_acf\.cpp$|tests/unit/test_acf_peak_lag\.cpp$|tests/unit/test_bpm_jump\.cpp$|tests/unit/test_phase_clock\.cpp$|tests/unit/test_rhythm_signals\.cpp$|tests/unit/test_s3_source\.cpp$|tests/unit/test_snare_score\.cpp$|tests/unit/test_pattern_lock_signal\.cpp$|tests/unit/test_s1_cycle\.cpp$|tests/unit/test_tatum\.cpp$|tests/unit/test_fold_linear\.cpp$|tests/unit/test_pumping\.cpp$|tests/unit/test_onset_timing\.cpp$|tests/unit/test_onset_peak_level\.cpp$|tests/unit/test_phase_s5\.cpp$|tests/unit/test_tatum_period\.cpp$|tests/unit/test_verifier_vote\.cpp$|tests/unit/test_pdm_blocks\.cpp$|tools/gen_snare_weights\.py$|blinky-things/core/audio/|tests/unit/test_audio_bus\.cpp$|tests/unit/test_load_governor\.cpp$|tests/unit/test_pcm_stream\.cpp$|tools/setup_tflite_lib\.sh$|tools/firmware_toolchain\.json$|tools/targets/nrf52840\.json$|corpus$|\.gitmodules$|\.github/workflows/pr-validation\.yml$)'
         # Every file the harness sources include, asked of the compiler (both builds; -MG: the
         # NN build's TFLite headers aren't here), so a new include outside the list above
         # still runs them.
@@ -860,6 +860,20 @@ jobs:
           fi
           echo "mutant $m caught: $(grep -c FAIL build/ps5_mutant_$m.txt) check(s) failed"
         done
+
+    # The nRF52840 microphone's two buffers (blinky-things/hal/hardware/PdmBlocks.h) against a model of the PDM
+    # peripheral, the interrupt served 0-255 samples late: every block whole, in order, one block time after it began.
+    # The mutant (the core library's order: 16 ms late, first samples overwritten) must fail.
+    - name: nRF52840 PDM blocks unit test and mutant (UBSan)
+      run: |
+        g++ -std=c++17 -Wall -Wextra -Werror -O1 -g -fsanitize=undefined -fno-sanitize-recover=all -Iblinky-things \
+          tests/unit/test_pdm_blocks.cpp -o build/test_pdm_blocks
+        build/test_pdm_blocks
+        g++ -std=c++17 -Wall -Wextra -Werror -O1 -DPDM_BLOCKS_MUTANT=1 -Iblinky-things tests/unit/test_pdm_blocks.cpp \
+          -o build/test_pdm_blocks_m1
+        if build/test_pdm_blocks_m1 > build/pdm_mutant.txt; then
+          echo "mutant 1 passed the test: it doesn't catch it"; exit 1
+        fi
 
     # 4e, the onset verifier as a vote (plan 5.3g; blinky-things/audio/VerifierVote.h, AudioTracker::voteFrame, the
     # setting verifiervote, default early): known answers by construction at -O1 and -Ofast on a fake snare score (WAIT's
