@@ -4881,6 +4881,32 @@ If 1 fails, S3 stays and only the event stores merge. Within-track correlations 
 
 **Also removed:** the snare memory study's host switches (`--s3-events`, `--s3-couple-dump`, `--s3-couple-from`) and the restored build (§4.28), which kept the code deleted in #402 alive as a patch. The study is finished (§9); git has them at 3eaf1680.
 
+### 5.3s One picker (designed 2026-12-31, the owner's go-ahead; before any number of it on the reviews)
+
+**The duplication.** Five pickers run every frame, in two copies of one algorithm (Böck et al. 2012), and three of them listen to SuperFlux:
+
+- the onset picker, its threshold raised where the pattern expects no hit (the bias);
+- the un-biased shadow: the same steps without the bias, with its own gap, which gives the snare score its candidates;
+- "music present" (S1-S3's events count for 2 s after an onset): its own history, windows and a fixed threshold of 8, described as "the flux detector's delta". That stopped being true when the detector's delta began to follow the ODF's peaks (7a): it is a stale copy.
+
+The shadow's separate gap has a cost. The bias can refuse a candidate and then take a step within the gap after it, where there is no candidate: that pick has no hit score, so the vote passes it unjudged.
+
+The kick (bass flux) and high-band pickers listen to other signals, so they stay as pickers.
+
+**The change.**
+
+1. One algorithm, `PeakPicker.h`, for the onset, kick and high-band pickers.
+2. One picker on SuperFlux. It finds the candidates without the bias. A candidate is a pick when it also clears the biased threshold. Every pick is then a candidate's, with a score.
+3. Music is present for 2 s after a candidate.
+
+**The rule.** The 18 reviews, both chips' host builds at -50 dB, each step added to the one before, paired over the reviews (95% intervals):
+
+- Step 1 changes no output after the first second.
+- Steps 2 and 3, each: drum F's interval (after the vote) has its lower end above -0.01, and so has the pattern lock score's (PL_f). `rep` and `repS` are reported beside them.
+- Step 3 also: the tracker tests' limits on kick events in noise and on hats alone still hold.
+
+A step that fails is left out, and the plan says why. A gain isn't required: these remove duplicates.
+
 ### 5.4 Loops: each one and why it is safe
 
 | Loop | Path | Type | Why it can't run away | Tested by |
