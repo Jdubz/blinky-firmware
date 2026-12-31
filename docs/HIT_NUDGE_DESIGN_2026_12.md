@@ -1,6 +1,6 @@
 # A small model that nudges the pattern lock's predictions (ESP32-S3): the design (2026-12-29)
 
-**Status: approved by the owner, 2026-12-29. On the ESP32-S3 since 2026-12-30, reported only; its chip test passed, only just (below, with what is open).** The results in order:
+**Status: approved by the owner, 2026-12-29. On the ESP32-S3 since 2026-12-30, reported only. Its chip test passed only just, and repeated with the box playing mono it failed one of the four rules by 0.003, so it stays reported only (below, with what is open).** The results in order:
 
 **First training run, 2026-12-30: NO-GO, by 0.002.** The run only answers section 6 step 0: can a model predict well enough on songs it has not seen?
 
@@ -53,7 +53,39 @@
 - **Speed:** as floats read from flash a place took 5.2 ms. In 16 bits from the external RAM it takes 1.9 ms, with no decision changed.
 - **The training sound was not quite the box's:** the measured microphone path was fed a mono mix, but the box plays left and right from two speakers (dubstep's hits: 134 with the mono path, 86 with a side path estimated from recordings, 88 recorded).
 
-**Open, the owner's:** whether it may correct the lock's predictions on the ESP32-S3; whether to measure the two speakers apart, remake the training inputs in stereo and retrain first.
+**The same test with the box playing mono (2026-12-31, 54 plays of build 00c716af): FAIL, on the last rule.** Both speakers now play the same mono mix (owner, 2026-12-30; blinky_time#666), which is also what the training songs are. Same model, same rule.
+
+| | Needed | Measured |
+|---|---|---|
+| Cycles without a report; places answered | at most 1 %; 99 % | 1 of 7,140; 99.95 % |
+| Longest place | 7 ms | 4.6 ms |
+| Pattern lock, with the model less without (0.494 to 0.528) | at least +0.030, interval above 0 | **+0.034** [+0.002, +0.068], 14 up, 4 down |
+| The 9 tracks that lock best | above -0.010 | **-0.013** [-0.045, +0.016] |
+
+- **The same two tracks as before:** dnb-liquid -0.10 and techno-minimal-emotion -0.09. The other seven of the nine change by -0.013 to +0.016. Dubstep gains 0.23.
+- **What it does there:** it adds predictions at a fixed place of the bar. On dnb-liquid 87 of its 132 wrong additions are at one place, and 85 of those 87 are on a labelled hi-hat. On techno-minimal-emotion 68 of 88 are at one place, 43 on a hi-hat and 26 on a kick the owner removed from the automatic labels. So it predicts something that does repeat; the score counts kicks and snares only.
+- **Its additions and its removals apart:** removing alone gives +0.007 [+0.003, +0.011], and +0.008 on the nine. Adding alone gives +0.026 [-0.005, +0.060], and -0.021 on the nine. The gain and the harm are both in the additions.
+- Added predictions that were right had a heard hit within 50 ms 85 % of the time, wrong ones 43 %.
+
+**Next: train once more, on the sound the box plays (written 2026-12-31, before any row was made).** Not to rescue the result: the first model's songs went through a path 3 dB too quiet (measured from a one-channel sweep, which ffmpeg turned down). Only the path file changes (both speakers, full level). The songs, their split, the network, its training, `half` and the way the cut is chosen stay as they were, so nothing is fitted on the 18 tracks. It is then judged in order, and stops at the first failure:
+1. the held-out songs (`nudge_judge.h`), against the first model on the same rows;
+2. the 18 tracks' mono recordings on the host (`nudge_sim.cpp`'s rule);
+3. the chip (`nudge_chip.cpp`'s rule).
+
+**Result (2026-12-31): the retrained model stops at step 1, by 0.001. It isn't put on the chip.** Same 1,176 training songs; the held-out songs are 202, one fewer than before (its replay trips a rounding check in the harness). Both models scored on the same new rows:
+
+| | Needed | First model | Retrained |
+|---|---|---|---|
+| AUC, held-out songs | at least 0.900 | 0.899 | **0.899** [0.886, 0.911] |
+| Drums predicted, right as often | +0.05 | +0.193 | +0.189 |
+| Pattern lock, the 18 mono recordings on the host | +0.030, interval above 0 | +0.034 [+0.005, +0.066] | +0.037 [+0.010, +0.066] |
+| The 9 tracks that lock best | above -0.010 | -0.000 | +0.005 |
+
+- **The last two rows were run out of order,** in the same command as step 1, and don't count as a pass.
+- The 3 dB made no difference that can be told from noise, and more songs add little: 0.897 with 800, 0.899 with 1,176.
+- dnb-liquid still loses 0.09, techno-minimal-emotion 0.035 (0.06 with the first model).
+
+**Open, the owner's:** whether it may correct the lock's predictions on the ESP32-S3; whether a repeating hi-hat it predicts counts against it.
 
 **Owner, 2026-12-29:**
 - The model is one more input to the coupled rhythm plan. It corrects and nudges the tuned logic, and never replaces it.
@@ -149,7 +181,7 @@ The model file names the firmware commit and input list it was trained for. Chan
 
 - **Approved (owner, 2026-12-29):** this design, and a chip test of a stricter vote (`COUPLED_RHYTHM_PLAN_2026_12.md` §5.3p).
 - **Order:** the data tool is built now. The training inputs are made once the running chip comparison (§5.3n) has picked its winner, since that changes what the lock estimates.
-- **Settled (2026-12-30):** the songs aren't recorded through the test box's microphones; the measured path (above) stands in. The ESP32-S3's passed its rule (`tests/tracker/mic_path.cpp`): hits 0.882 against the real recordings, pattern lock within 0.017.
+- **Settled (2026-12-30):** the songs aren't recorded through the test box's microphones; the measured path (above) stands in. The ESP32-S3's passed its rule (`tests/tracker/mic_path.cpp`): hits 0.882 against the real recordings, pattern lock within 0.017. With the box playing mono (2026-12-31) both chips' pass: hits 0.921 and 0.922, lock -0.009 and -0.010, dubstep 0.92.
 - **Split (2026-12-30):** 1,480 labelled songs: 1,177 train, 100 validate (when to stop, the threshold), 203 held out, whole artists each.
 
 ## Sources
