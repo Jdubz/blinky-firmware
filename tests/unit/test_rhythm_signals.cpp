@@ -60,9 +60,8 @@ struct RhythmSignalsTest {
     static uint16_t beta(const RhythmSignals& r, int i) { return r.beta_[i]; }
     static float trustTarget(const RhythmSignals& r) { return r.trustTarget_; }
     static void decide(RhythmSignals& r, uint32_t f, float g, bool reopen) { r.decide(f, g, reopen, true); }
-    static float kickVote(const RhythmSignals& r, uint32_t now) { return RhythmSignals::ioiPeriod(r.kicks_, nullptr, now); }
-    static void pushKick(RhythmSignals& r, uint32_t f) { r.kicks_.push(f); }
-    static int kicksKept(const RhythmSignals& r) { return r.kicks_.count; }
+    static float kickVote(const RhythmSignals& r, uint32_t now) { return RhythmSignals::ioiPeriod(r.ev_, DrumEvents::KICKS, now); }
+    static void pushKick(RhythmSignals& r, uint32_t f) { r.ev_.onFrame(f), r.ev_.add(DrumEvents::KICK, f); }
     static uint32_t oldestWindowAge(const RhythmSignals& r) {
         const int newest = (r.winHead_ + RhythmSignals::SUP_WIN - 1) % RhythmSignals::SUP_WIN;
         const int oldest = (r.winHead_ + RhythmSignals::SUP_WIN - r.winCount_) % RhythmSignals::SUP_WIN;
@@ -353,7 +352,7 @@ static void testHighBandFiresAtRealScale() {
 
 // S3 sees every kick of the longest cycle it scores (176 frames, 88 bins) at the densest the picker allows (one per 3
 // frames): 58 kicks, each learned as a hit in its own bin. The old 32-event ring kept the newest 32 (frames 24..117
-// learned misses). The rings keep the newest EVENT_RING (96): 8 s at 12 events a second.
+// learned misses). The event log keeps 17.4 s of them.
 static void testS3SeesEveryKickOfALongCycle() {
     RhythmSignals r;
     for (int f = 0; f <= 176; f++) {
@@ -366,10 +365,10 @@ static void testS3SeesEveryKickOfALongCycle() {
           "kicks %u, bins %d, bins that learned a hit %d (want 58)", r.kickEvents(), RhythmSignalsTest::nb(r), hits);
 }
 
-// The kick vote at the ring's edge (plan 4.6): 97 events in 494 frames, all inside 8 s. Intervals: 9 (the oldest),
-// then twenty 7s, twenty 9s and fifty-five 3s (too short to count). Over all 97 the mode is 9 (21 against 20); the
-// ring keeps the newest 96, where 7 and 9 tie and the shorter bin wins: 7. rhythm_ref.ioi_period_frames does the same.
-static void testKickVoteReadsTheNewest96() {
+// The kick vote reads every event in its 8 s, however many (plan 4.6): 97 events in 494 frames. Intervals: 9 (the oldest),
+// then twenty 7s, twenty 9s and fifty-five 3s (too short to count). The mode is 9 (21 against 20); without the oldest
+// event, 7 and 9 tie and the shorter bin would win.
+static void testKickVoteReadsEveryEvent() {
     int gaps[96], n = 0;
     gaps[n++] = 9;
     for (int i = 0; i < 20; i++) { gaps[n++] = 3; gaps[n++] = 7; }
@@ -381,10 +380,9 @@ static void testKickVoteReadsTheNewest96() {
     for (int g : gaps) { f += static_cast<uint32_t>(g); ev[f] = true; }
     RhythmSignals r;
     for (uint32_t k = 0; k <= f; k++) frame(r, k, ev[k]);
-    CHECK(r.kickEvents() == 97 && RhythmSignalsTest::kicksKept(r) == 96, "events %u kept %d", r.kickEvents(),
-          RhythmSignalsTest::kicksKept(r));
+    CHECK(r.kickEvents() == 97, "events %u", r.kickEvents());
     const float v = RhythmSignalsTest::kickVote(r, f);
-    CHECK(v == 7.0f, "kick vote at the ring's edge %f, want 7 (the newest 96; all 97 would give 9)", v);
+    CHECK(v == 9.0f, "kick vote over 97 events %f, want 9 (without the oldest it would be 7)", v);
 }
 
 // The vote's window and interval boundaries (plan 4.6): an event exactly 500 frames (8 s) old is out, one 499 old is
@@ -392,6 +390,7 @@ static void testKickVoteReadsTheNewest96() {
 static float voteOf(const uint32_t* e, int n, uint32_t now) {
     RhythmSignals r;
     for (int i = 0; i < n; i++) RhythmSignalsTest::pushKick(r, e[i]);
+    frame(r, now, false);
     return RhythmSignalsTest::kickVote(r, now);
 }
 
@@ -432,20 +431,17 @@ static void testKickHighVoteAndEvidence() {
     CHECK(ev695 && !ev696, "the gate: 125 frames after the last kick in, 126 out (%d, %d)", ev695 ? 1 : 0, ev696 ? 1 : 0);
 }
 
-// Events are stored mod 65536 and dropped once EVENT_KEEP (32768) frames old, and all of them after a jump that long in
-// the frame clock: no stored age is ambiguous. S1's evidence keeps the last kick's full frame.
-static void testEventsDroppedAt32768() {
+// After a jump in the frame clock no event is left to vote or to be learned, and S1's evidence keeps the last kick's full
+// frame.
+static void testEventsAfterAJump() {
     RhythmSignals r;
-    frame(r, 0, false);
-    frame(r, 30, true);
-    frame(r, 60, true);
-    frame(r, 30 + 32767, false);
-    CHECK(RhythmSignalsTest::kicksKept(r) == 2, "32767 frames old: kept (%d)", RhythmSignalsTest::kicksKept(r));
-    frame(r, 30 + 32768, false);
-    CHECK(RhythmSignalsTest::kicksKept(r) == 1, "32768 frames old: dropped (%d)", RhythmSignalsTest::kicksKept(r));
-    frame(r, 60 + 32768 + 40000, false);
-    CHECK(RhythmSignalsTest::kicksKept(r) == 0 && r.lastKickFrame() == 60, "after a jump: kept %d, last kick %u",
-          RhythmSignalsTest::kicksKept(r), r.lastKickFrame());
+    for (uint32_t f = 0; f <= 300; f++) frame(r, f, f % 30 == 0);
+    CHECK(RhythmSignalsTest::kickVote(r, 300) == 30.0f, "before the jump: %f", RhythmSignalsTest::kickVote(r, 300));
+    // a whole number of the log's spans later: its old bits would sit where the new frames' do
+    const uint32_t later = 300 + 60u * DrumEvents::SPAN;
+    frame(r, later, false);
+    CHECK(RhythmSignalsTest::kickVote(r, later) == 0.0f && r.lastKickFrame() == 300 && !r.hasEvidence(later),
+          "after it: vote %f, last kick %u", RhythmSignalsTest::kickVote(r, later), r.lastKickFrame());
 }
 
 // S3's bin cap (MAX_BINS 88, 32 ms bins): a 176-frame cycle has exactly 88 bins and is scored; 177 frames needs 92
@@ -1134,10 +1130,10 @@ int main() {
     testHighBandFiresAtRealScale();
     testAgreeNeedsKickEvents();
     testS3SeesEveryKickOfALongCycle();
-    testKickVoteReadsTheNewest96();
+    testKickVoteReadsEveryEvent();
     testIoiBoundaries();
     testKickHighVoteAndEvidence();
-    testEventsDroppedAt32768();
+    testEventsAfterAJump();
     testBinCapEdge();
     testLockSupportTimeConstant();
     testS1LocksAtEveryCadence();

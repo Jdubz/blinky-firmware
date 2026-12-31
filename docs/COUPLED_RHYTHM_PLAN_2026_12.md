@@ -2714,7 +2714,7 @@ A new variant is one decorated function, `@feature(name, lag, group, doc)`, retu
 
 *Why.* Stage D's memory forms missed T3s's bar (§7 item 6: chosen T3s 0.299 against the high-band events' 0.231, the mean up but 6 tracks down by more than 0.02). §7 Next item 5 re-judges them by PL. §4.28's first run showed that leave-one-out marginals hide near-duplicates (the fold's marginal is 0 because `fold_H2` and `fold_S1` cover it), so item 8's first step removes whole families.
 
-*How the memory forms are run (one implementation, the C++).* The restored build runs with three host-only switches in `RhythmSignals.h` (`BLINKY_HOST_HARNESS`; the chip's image has none of them):
+*(The restored build and these switches were removed 2026-12-31, §5.3r.)* *How the memory forms are run (one implementation, the C++).* The restored build runs with three host-only switches in `RhythmSignals.h` (`BLINKY_HOST_HARNESS`; the chip's image has none of them):
 - `--s3-events=snare|high`: S3 learns snare D's events (each at its candidate frame, pushed when decided) or the high-band picker's events instead of the kick events. The restored cycle choice and table ride on S3's hits, so they follow. The kick gate is off in these runs, since its evidence is the kick events'.
 - `--s3-couple-from`: S3 feeds the rest of the tracker in two places only, S1's re-open (its repPred collapse) and the snare normaliser's restart (its silence reset). The reference run records both (`--s3-couple-dump`) and the memory run replays them. So S1, the cycles, the kick events and the snare events are the reference run's, and only the memory's events differ. The study checks this on every run: the frame dump, ACF trace, pattern dump, snare, phase and pattern-lock dumps byte for byte, every signals-trace input, S1's outputs, the event totals and the kick evidence. A mismatch stops the study.
 - Snare D's events sit at the candidate lag (16.7 ms). The high-band events and the unions use the kick events' lag, following `K_snare`'s precedent (§4.27), so the snare half of a union is placed 5 ms late.
@@ -4863,6 +4863,23 @@ What rode on S3 was screened and not adopted: the slot cache (4b, §5.3d) and th
 2. Q becomes E / ln 99 if E - Q (today's) meets the same test. If not, Q keeps the fold's peakiness map and takes the lower of that and E / ln 99.
 
 If 1 fails, S3 stays and only the event stores merge. Within-track correlations are reported beside, and decide nothing. The outcome is the lock's own, which favours E over a signal about S3's pattern; that is intended, because the lock's pattern is the one in use.
+
+**The result (2026-12-31): S3 stays; the event stores are one.** 2,789 cycles, the same on both builds:
+
+| At the cycle's start | Pooled correlation with how well the lock then predicts | Mean within a track |
+|---|---|---|
+| S3's `repPred` | 0.485 [0.323, 0.614] | 0.210 |
+| The lock's evidence E | 0.419 [0.293, 0.532] | 0.286 |
+| Q, as today | 0.269 [0.082, 0.424] | -0.001 |
+| The fold's peakiness | -0.113 [-0.229, -0.002] | -0.030 |
+
+- **Condition 1 fails:** E - `repPred` is -0.066 [-0.155, +0.078], under the -0.05 limit. S3 tells good tracks from bad ones better than the lock's own evidence does, so it is not a plain copy of the lock. It stays with its kick gate, 4b and 4d.
+- **Q is the weak one.** E beats it by +0.150 [+0.017, +0.343], and S3's `repPred` alone correlates better than the Q built from it: the peakiness map drags it down. (Q was read just before the cycle's own peakiness reached it.) That belongs to the step that makes one confidence measure; nothing about Q changes here.
+- Looked at afterwards, deciding nothing: the lock's share of hits among its last 16 outcomes does no better than E (0.381).
+
+**The event log as built.** `DrumEvents.h` replaces the 96-event kick and high-band lists, their rejected flags and the lock's two bit rings. Every output and dump is byte-identical to before on the 18 reviews, at -20 and -50 dB, on both chips' host builds. The votes no longer stop at the newest 96 events of their 8 s; no review reaches that. RhythmSignals is 120 B smaller (4,088 B on the host). No chip has run it.
+
+**Also removed:** the snare memory study's host switches (`--s3-events`, `--s3-couple-dump`, `--s3-couple-from`) and the restored build (§4.28), which kept the code deleted in #402 alive as a patch. The study is finished (§9); git has them at 3eaf1680.
 
 ### 5.4 Loops: each one and why it is safe
 

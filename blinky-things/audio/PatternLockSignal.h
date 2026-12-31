@@ -2,10 +2,9 @@
 // The pattern lock signal for the LEDs (docs/COUPLED_RHYTHM_PLAN_2026_12.md 4.27; reported, and its
 // lock state read by the vote's memory, VoteMemory.h).
 //
-// Held by RhythmSignals, which feeds it: every frame (the rings advance), each kick event (its frame's bit set), each
-// rejection by the kick evidence (the event's bit cleared: the kick gate), each snare stage D event, each candidate the
-// snare score decides and scores, and each cycle report (the check of the cycle that ended, then the next cycle's
-// predicted hits).
+// Held by RhythmSignals, which reports each cycle to it (the check of the cycle that ended, then the next cycle's predicted
+// hits) with the two lists it reads: the drum events (DrumEvents.h: the kick events the kick evidence kept, the kick gate,
+// and the snare stage D events) and the scored onset candidates (HitHistory.h).
 //
 // Predicted hits: one rule (plan 5.3n; the owner's choice, 2026-12-30, on the box's chips: PL_f over its bar null
 // 0.43 -> 0.49 on the ESP32-S3 and 0.43 -> 0.48 on the nRF52840 against the rule it replaced, which switched between
@@ -56,6 +55,7 @@
 #include <stdint.h>
 #include <string.h>
 
+#include "DrumEvents.h"
 #include "HitHistory.h"
 
 // Must-fail mutants for the unit tests (tests/unit/test_pattern_lock_signal.cpp, built once per mutant by CI): 0 in
@@ -76,8 +76,7 @@ public:
     static constexpr int MASK_BYTES = (MAX_BINS + 7) / 8;
     static constexpr int EPOCHS = 12;
     static constexpr int BUFFER = 792;            // the fold's reach (frames)
-    // The rings: the furthest read is BUFFER + a cycle's back (< MAX_BINS) + 2 frames before the report.
-    static constexpr int RING = 1088;
+    static_assert(DrumEvents::SPAN >= BUFFER + MAX_BINS + 2, "the event log holds the furthest frame read");
     static constexpr int32_t Q = 65536;           // Q16
     // A cycle's predictions run from SEAM frames (48 ms) after its accent to SEAM after the next. The accent is found
     // anew each cycle, a fraction of a frame either way, and hits sit on it: with the seam there, one cycle put a hit
@@ -106,7 +105,7 @@ public:
     static constexpr int P_UNIT = 255;
     static constexpr float BAR_MIN_F = 93.75f;    // the bar's shortest: 1.5 s at 62.5 frames a second
     PatternLockSignal()
-        : haveFrame_(false), haveCur_(false), havePrev_(false), haveWait_(false), fill_(false) {}
+        : haveCur_(false), havePrev_(false), haveWait_(false), fill_(false) {}
     void reset() { *this = PatternLockSignal(); }
     float lockEvidence() const { return (float)evidence_ / EV_UNIT; }
 
@@ -122,42 +121,12 @@ public:
 #endif
 
     // --- feeding ---
-    // Every frame, before any event of that frame: the ring moves to `frame` (frames it skips are empty).
-    void onFrame(uint32_t frame) {
-        if (!haveFrame_) {
-            haveFrame_ = true;
-            last_ = first_ = frame;
-            return;
-        }
-        if ((int32_t)(frame - last_) <= 0) return;
-        const uint32_t steps = frame - last_;
-        if (steps >= (uint32_t)RING) {
-            memset(kick_, 0, sizeof kick_);
-            memset(snare_, 0, sizeof snare_);
-        } else {
-            for (uint32_t f = last_ + 1; f != frame + 1; f++) {
-                clr(kick_, f % RING);
-                clr(snare_, f % RING);
-            }
-        }
-        last_ = frame;
-    }
-    void onKick(uint32_t frame) {
-        if (inRing(frame)) set(kick_, frame % RING);
-    }
-    // The kick evidence rejected the event at `frame` (decided later): the kick gate leaves it out.
-    void reject(uint32_t frame) {
-        if (PL_MUTANT == 6) return;   // mutant 6: the kick gate ignored
-        if (inRing(frame)) clr(kick_, frame % RING);
-    }
-    void onSnare(uint32_t frame) {
-        if (inRing(frame)) set(snare_, frame % RING);
-    }
     // A cycle of `periodF` frames began (its accent) `back` frames before `frame`: the cycle that ended is checked, then the new
     // cycle's predicted hits are computed (a, b: MAX_BINS floats each, or nullptr: none).
-    // hits: the recent hits, on the same frame clock (HitHistory.h).
-    void onCycle(const HitHistory& hits, uint32_t frame, float back, float periodF, float* a, float* b) {
+    // hits, events: the recent scored hits and the drum events, on the same frame clock (HitHistory.h, DrumEvents.h).
+    void onCycle(const HitHistory& hits, const DrumEvents& events, uint32_t frame, float back, float periodF, float* a, float* b) {
         hits_ = &hits;
+        events_ = &events;
         // odd while the cycle's state changes (record()); on one task (the inline profile) nothing reads it meanwhile
         __atomic_store_n(&seq_, seq_ + 1u, __ATOMIC_RELAXED);
         __atomic_thread_fence(__ATOMIC_RELEASE);
@@ -453,7 +422,6 @@ private:
 
     static bool bitAt(const uint8_t* m, uint32_t i) { return (m[i >> 3] >> (i & 7)) & 1u; }
     static void set(uint8_t* m, uint32_t i) { m[i >> 3] = (uint8_t)(m[i >> 3] | (1u << (i & 7))); }
-    static void clr(uint8_t* m, uint32_t i) { m[i >> 3] = (uint8_t)(m[i >> 3] & ~(1u << (i & 7))); }
     static uint16_t lowMask(int n) { return n >= 16 ? (uint16_t)0xFFFF : (uint16_t)((1u << n) - 1u); }
     static int popcount16(uint16_t x) {
         int n = 0;
@@ -463,44 +431,15 @@ private:
     // floor(x / Q) for any sign
     static int32_t floorQ(int64_t x) { return (int32_t)(x >= 0 ? x / Q : -((-x + Q - 1) / Q)); }
 
-    bool inRing(uint32_t frame) const {
-        return haveFrame_ && (int32_t)(last_ - frame) >= 0 && (last_ - frame) < (uint32_t)RING;
-    }
-
-    // The rings read relative to a report frame `at` (one modulo per cycle, none per read): frame at + rel is in a
-    // ring when rel lies in [minRel, maxRel].
-    struct Reader {
-        const PatternLockSignal* o;
-        int32_t base, minRel, maxRel;
-        Reader(const PatternLockSignal* self, uint32_t at) : o(self) {
-            base = (int32_t)(at % RING);
-            const int32_t ahead = (int32_t)(self->last_ - at);   // >= 0: the ring's newest frame relative to at
-            maxRel = self->haveFrame_ ? ahead : -1;
-            minRel = ahead - (RING - 1);
-        }
-        static bool evAt(const uint8_t* ring, int32_t base, int32_t rel) {
-            int32_t i = base + rel;
-            if (i < 0) i += RING;
-            else if (i >= RING) i -= RING;
-            return bitAt(ring, (uint32_t)i);
-        }
-        // the first gated kick in [rel, last], or INT32_MAX: empty bytes of the ring at a time
+    // The drum events relative to a report's frame, as the check reads them.
+    struct Reader : DrumEvents::Reader {
+        Reader(const DrumEvents& d, uint32_t at) : DrumEvents::Reader(d, at) {}
+        // the first gated kick in [rel, last] (mutant 6: the kick gate ignored)
         int32_t nextKick(int32_t rel, int32_t last) const {
-            if (rel < minRel) rel = minRel;
-            if (last > maxRel) last = maxRel;
-            while (rel <= last) {
-                int32_t i = base + rel;
-                if (i < 0) i += RING;
-                else if (i >= RING) i -= RING;
-                if ((i & 7) == 0 && o->kick_[i >> 3] == 0) rel += PL_MUTANT == 84 ? 16 : 8;   // mutant 84: a byte too far
-                else if (bitAt(o->kick_, (uint32_t)i)) return rel;
-                else rel++;
-            }
-            return INT32_MAX;
+            return next(PL_MUTANT == 6 ? DrumEvents::KICKS : DrumEvents::KEPT_KICKS, rel, last);
         }
-        bool in(int32_t rel) const { return rel >= minRel && rel <= maxRel; }
-        bool kick(int32_t rel) const { return in(rel) && evAt(o->kick_, base, rel); }
-        bool snare(int32_t rel) const { return in(rel) && evAt(o->snare_, base, rel); }
+        bool kick(int32_t rel) const { return PL_MUTANT == 6 ? has(DrumEvents::KICK, rel) : kept(rel); }
+        bool snare(int32_t rel) const { return has(DrumEvents::SNARE, rel); }
         // an event of the check: a stage D event, or a gated kick with none within 3 frames
         bool hit(int32_t rel) const {
             if (snare(rel) && PL_MUTANT != 19) return true;   // mutant 19: checked on the kicks alone
@@ -658,8 +597,8 @@ private:
     // The epochs the fold reads for a cycle starting at s (Q16, relative to `at`) with period pQ: up to EPOCHS starts,
     // newest first, into e0s; each within BUFFER frames and at or after the first frame heard. Returns how many.
     int epochs(uint32_t at, int64_t s, int32_t pQ, int64_t* e0s) {
-        const uint32_t heard = at - first_;
-        const uint32_t since = heard > (uint32_t)(4 * RING) ? (uint32_t)(4 * RING) : heard;
+        const uint32_t heard = at - events_->first();
+        const uint32_t since = heard > (uint32_t)(4 * DrumEvents::SPAN) ? (uint32_t)(4 * DrumEvents::SPAN) : heard;
         int E = 0;
         while (E < EPOCHS) {
             const int64_t e0 = s - (int64_t)(E + 1) * pQ;
@@ -704,7 +643,7 @@ private:
         const float unit = 1.0f / ((float)Q * (float)P_UNIT);
         static const float W[EPOCHS] = {1.0f,        0.81873075f, 0.67032005f, 0.54881164f, 0.44932896f, 0.36787944f,
                                         0.30119421f, 0.24659696f, 0.20189652f, 0.16529889f, 0.13533528f, 0.11080316f};
-        const int32_t ahead = (int32_t)(last_ - at);
+        const int32_t ahead = (int32_t)(events_->last() - at);
         Epoch ep[EPOCHS];
         for (int r = 0; r < E; r++) ep[r] = {(int32_t)e0s[r], candRel(ahead, 0), 0};
         const int32_t step = pQ / nb, part = pQ % nb;   // offsetQ(j) from bin to bin, exactly
@@ -772,7 +711,7 @@ private:
     uint32_t candAge(int k) const {
         return hits_->age(k);
     }
-    uint32_t candFrame(int k) const { return last_ - candAge(k); }
+    uint32_t candFrame(int k) const { return events_->last() - candAge(k); }
     // The first candidate at or after frame rel, by halving: they are in frame order. ahead: the newest frame heard; both
     // relative to the report.
     int firstCand(int32_t ahead, int32_t rel) const {
@@ -935,7 +874,7 @@ private:
     }
     // What a prediction placed at random over the last BUFFER frames before the check's end would have read.
     float chanceLevel(const Reader& rd, uint32_t at, int32_t late) const {
-        const int64_t heard = (int64_t)(int32_t)(at - first_) + 1 - late;
+        const int64_t heard = (int64_t)(int32_t)(at - events_->first()) + 1 - late;
         const int n = heard < BUFFER ? (int)(heard < 0 ? 0 : heard) : BUFFER;
         static_assert(2 * NEAR + 1 <= 8, "the window fits its ring");
         float win[8] = {0.0f};   // the weights of the last 8 frames, frame r at r & 7
@@ -1025,7 +964,7 @@ private:
             else if (t < -(int64_t)curBackQ_) check_.lateT[check_.lateN++] = (int32_t)(t - endQ);   // a report within LATE + SEAM frames: later still
         }
         int iCarried = 0;
-        const Reader rd(this, at);
+        const Reader rd(*events_, at);
         const float q = chanceLevel(rd, at, late);
         if (haveWait_) {   // the last report's waiting prediction (a new stream: too long ago to judge)
             haveWait_ = false;
@@ -1111,14 +1050,11 @@ private:
         check_.haveFed = true;
     }
 
-    // the rings: one bit per frame, slot frame % ring
-    uint8_t kick_[RING / 8] = {0};
-    uint8_t snare_[RING / 8] = {0};
     // the cycle in force: its predicted bins, where it started and its period;
     // the previous cycle's start and period (its bins before this one's start are checked at this cycle's report)
     uint8_t mask_[MASK_BYTES] = {0};
     Check check_;
-    uint32_t last_ = 0, first_ = 0, curFrame_ = 0, prevFrame_ = 0, cycles_ = 0;
+    uint32_t curFrame_ = 0, prevFrame_ = 0, cycles_ = 0;
     uint32_t seq_ = 0;   // the record's sequence count: odd while onCycle runs
     int32_t curBackQ_ = 0, curPQ_ = 0, prevBackQ_ = 0, prevPQ_ = 0;
     float curP_ = 0.0f;
@@ -1126,9 +1062,10 @@ private:
     uint16_t wait_ = 0;       // and the prediction waiting to be judged: its time after SETTLED before its report, / WAIT_UNIT
     int16_t curLen_ = 0;
     uint8_t lastEpochs_ = 0, lastMult_ = 1;
-    const HitHistory* hits_ = nullptr;   // onCycle's, for the call
+    const HitHistory* hits_ = nullptr;     // onCycle's, for the call
+    const DrumEvents* events_ = nullptr;   // and these
     // one byte (R6); set in the constructor: C++11 has no initializers for bit-fields
-    bool haveFrame_ : 1, haveCur_ : 1, havePrev_ : 1;
+    bool haveCur_ : 1, havePrev_ : 1;
     bool haveWait_ : 1;
     bool fill_ : 1;                   // fillGaps (the setting plfill)
 };

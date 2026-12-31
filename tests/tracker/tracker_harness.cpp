@@ -29,15 +29,6 @@
 // --vote-dump=PATH (with --signals-trace): after each tempo decision, frame,evidence,vote: S2's kick+snare vote as
 //   RhythmSignals computes it (kickHighVote: the mode of the merged kick and high-band event intervals, 0 when it
 //   abstains) and its evidence gate (a kick event at most 2 s back). Item 8's vote series (period_whatif) reads it.
-// --s3-events=kicks|high|snare (plan 4.28, the snare memory by PL): the events S3 learns, with the cycle choice and the
-//   table riding on it in the restored build. kicks is the chip's; high the high-band events; snare stage D's events
-//   (RhythmSignals::s3Events). high and snare need --no-kick-gate=1 (the gate's evidence is the kick events').
-// --s3-couple-dump=PATH: S3's couplings to the rest of the tracker, as they happen: "D,frame,reopen" at every decision
-//   (S1's re-open, read from S3) and "R,frame" at every new-track signal (S3's silence reset restarting the snare
-//   score's normaliser). --s3-couple-from=PATH replays such a file on another run: S1 takes the recorded re-open at
-//   each decision and the normaliser restarts at the recorded calls, whatever this run's S3 learns, so its S1 and
-//   snare events stay the reference run's. A decision or a restart frame that doesn't match, or entries left over at
-//   the end, is an error (exit 1). Not both in one run.
 // The pattern lock signal (plan 4.27, RhythmSignals' PatternLockSignal; reported only): the rows end with
 //   pl_lock,pl_hits,pl_n,pl_next,pl_nmask (the lock, the hits among its last n <= 16 outcomes, the frames to the next
 //   predicted hit, nan when none, and the predicted bins of the cycle in force).
@@ -234,8 +225,6 @@ int usage() {
         "  --snare-restarts=PATH  the frame of each new-track signal (the snare normaliser restarts after it)\n"
         "  --no-snare=1  the snare score off (stage D, L4)\n"
         "  --vote-dump=PATH  S2's kick+snare vote at each decision (item 8's vote series; needs --signals-trace)\n"
-        "  --s3-events=kicks|high|snare  the events S3 learns (plan 4.28; high and snare need --no-kick-gate=1)\n"
-        "  --s3-couple-dump=PATH | --s3-couple-from=PATH  record / replay S3's couplings (S1's re-open, restarts)\n"
         "  --pl-dump=PATH\n"
         "  --pl-record=PATH  the pattern lock signal (plan 4.27)\n"
         "  --level-dump=PATH  each frame's rhythm source 2 (its level) beside the mic's (plan 11)\n"
@@ -369,10 +358,8 @@ const AudioTracker* tracker = nullptr;
 bool fullRestart = false;      // a new track signalled this frame: the standalone full score takes it after its step,
 //                                as RhythmSignals' instance does (its step for the frame came before onCycle)
 
-FILE* coupleOut = nullptr;     // --s3-couple-dump: the new-track calls ("R,frame")
 void newTrack() {
     if (restartsOut) std::fprintf(restartsOut, "%u\n", tracker->getSignalFrame());
-    if (coupleOut) std::fprintf(coupleOut, "R,%u\n", tracker->getSignalFrame());
     fullRestart = true;
 }
 
@@ -1108,50 +1095,6 @@ static const char* g_plRecord = nullptr;      // --pl-record=PATH: its cycle rec
 static int g_plFill = -1;                     // --pl-fill=off|on (plan 5.3m; the setting plfill); -1: not given
 static unsigned g_plViolations = 0;           // the pattern lock signal's invariants, checked as the harness runs
 static const char* g_voteDump = nullptr;      // --vote-dump=PATH: S2's kick+snare vote at each decision (item 8)
-static const char* g_s3Events = nullptr;      // --s3-events=kicks|high|snare (plan 4.28)
-static const char* g_s3CoupleDump = nullptr;  // --s3-couple-dump=PATH
-static const char* g_s3CoupleFrom = nullptr;  // --s3-couple-from=PATH
-
-// S3's couplings recorded on one run and replayed on another (--s3-couple-dump / --s3-couple-from; plan 4.28).
-namespace S3Couple {
-FILE* out = nullptr;
-std::vector<std::pair<uint32_t, bool>> reopens;   // the replayed decisions (frame, re-open), in order
-std::vector<uint32_t> restarts;                   // the replayed new-track calls, in order
-size_t nextReopen = 0, nextRestart = 0;
-[[noreturn]] void fail(const char* what, uint32_t frame) {
-    std::fprintf(stderr, "[S3COUPLE] %s at frame %u (decisions replayed %zu of %zu, restarts %zu of %zu)\n", what,
-                 static_cast<unsigned>(frame), nextReopen, reopens.size(), nextRestart, restarts.size());
-    std::exit(1);
-}
-bool record(uint32_t frame, bool reopen) {
-    std::fprintf(out, "D,%u,%d\n", static_cast<unsigned>(frame), reopen ? 1 : 0);
-    return reopen;
-}
-bool replay(uint32_t frame, bool) {
-    if (nextReopen >= reopens.size()) fail("a decision past the replayed ones", frame);
-    if (reopens[nextReopen].first != frame) fail("a decision at another frame than the replayed one", frame);
-    return reopens[nextReopen++].second;
-}
-bool restart(uint32_t frame) {
-    if (nextRestart < restarts.size() && restarts[nextRestart] < frame) fail("a replayed restart's call never came", frame);
-    if (nextRestart < restarts.size() && restarts[nextRestart] == frame) { nextRestart++; return true; }
-    return false;
-}
-bool load(const char* path) {
-    FILE* f = std::fopen(path, "r");
-    if (!f) return false;
-    unsigned frame = 0;
-    int v = 0;
-    char line[128];
-    while (std::fgets(line, sizeof line, f)) {
-        if (std::sscanf(line, "D,%u,%d", &frame, &v) == 2 && line[0] == 'D') reopens.emplace_back(frame, v != 0);
-        else if (std::sscanf(line, "R,%u", &frame) == 1 && line[0] == 'R') restarts.push_back(frame);
-        else { std::fclose(f); std::fprintf(stderr, "[S3COUPLE] unreadable line in %s: %s", path, line); return false; }
-    }
-    std::fclose(f);
-    return true;
-}
-}  // namespace S3Couple
 
 namespace SignalsTrace {
 FILE* out = nullptr;
@@ -1495,18 +1438,6 @@ int main(int rawArgc, char** rawArgv) {
                 g_voteDump = eq + 1;
                 continue;
             }
-            if (std::strncmp(a, "--s3-events=", 12) == 0) {
-                g_s3Events = eq + 1;
-                continue;
-            }
-            if (std::strncmp(a, "--s3-couple-dump=", 17) == 0) {
-                g_s3CoupleDump = eq + 1;
-                continue;
-            }
-            if (std::strncmp(a, "--s3-couple-from=", 17) == 0) {
-                g_s3CoupleFrom = eq + 1;
-                continue;
-            }
             if (std::strncmp(a, "--snare-full-dump=", 18) == 0) {
                 g_snareFullDump = eq + 1;
                 continue;
@@ -1787,45 +1718,6 @@ int main(int rawArgc, char** rawArgv) {
     }
     SnareDump::tracker = &tracker;
     RhythmSignals::newTrackHook = SnareDump::newTrack;
-    if (g_s3Events) {
-        if (std::strcmp(g_s3Events, "kicks") == 0) RhythmSignals::s3Events = RhythmSignals::S3_KICKS;
-        else if (std::strcmp(g_s3Events, "high") == 0) RhythmSignals::s3Events = RhythmSignals::S3_HIGH;
-        else if (std::strcmp(g_s3Events, "snare") == 0) RhythmSignals::s3Events = RhythmSignals::S3_SNARE;
-        else {
-            std::fprintf(stderr, "--s3-events: kicks, high or snare, not %s\n", g_s3Events);
-            return 2;
-        }
-        if (RhythmSignals::s3Events != RhythmSignals::S3_KICKS && !(g_noKickGate > 0)) {
-            std::fprintf(stderr, "--s3-events=%s needs --no-kick-gate=1: the kick gate's evidence is the kick events'\n",
-                         g_s3Events);
-            return 2;
-        }
-        if (RhythmSignals::s3Events == RhythmSignals::S3_SNARE && g_noSnare > 0) {
-            std::fprintf(stderr, "--s3-events=snare needs the snare score (not --no-snare=1)\n");
-            return 2;
-        }
-    }
-    if (g_s3CoupleDump && g_s3CoupleFrom) {
-        std::fprintf(stderr, "--s3-couple-dump and --s3-couple-from: one run records, another replays\n");
-        return 2;
-    }
-    if (g_s3CoupleDump) {
-        S3Couple::out = std::fopen(g_s3CoupleDump, "w");
-        if (!S3Couple::out) {
-            std::fprintf(stderr, "cannot open %s\n", g_s3CoupleDump);
-            return 2;
-        }
-        SnareDump::coupleOut = S3Couple::out;
-        RhythmSignals::reopenHook = S3Couple::record;
-    }
-    if (g_s3CoupleFrom) {
-        if (!S3Couple::load(g_s3CoupleFrom)) {
-            std::fprintf(stderr, "cannot read %s\n", g_s3CoupleFrom);
-            return 2;
-        }
-        RhythmSignals::reopenHook = S3Couple::replay;
-        RhythmSignals::restartReplay = S3Couple::restart;
-    }
     if (g_voteDump) {
         if (!g_signalsTrace) {
             std::fprintf(stderr, "--vote-dump needs --signals-trace (it is written beside the trace's decisions)\n");
@@ -2330,13 +2222,6 @@ int main(int rawArgc, char** rawArgv) {
         std::fprintf(stderr, "[HARNESS] %u slot cache invariant violation(s)\n", SignalsTrace::slotViolations);
         return 1;
     }
-    if (S3Couple::out) closeOut(S3Couple::out);
     if (SignalsTrace::voteOut) closeOut(SignalsTrace::voteOut);
-    if (g_s3CoupleFrom && (S3Couple::nextReopen != S3Couple::reopens.size() ||
-                           S3Couple::nextRestart != S3Couple::restarts.size())) {
-        std::fprintf(stderr, "[S3COUPLE] the run ended with replayed entries left: decisions %zu of %zu, restarts %zu of %zu\n",
-                     S3Couple::nextReopen, S3Couple::reopens.size(), S3Couple::nextRestart, S3Couple::restarts.size());
-        return 1;
-    }
     return 0;
 }

@@ -777,13 +777,31 @@ jobs:
             -fno-sanitize-recover=all -DARDUINO_ARCH_NRF52 -Iblinky-things tests/unit/test_pattern_lock_signal.cpp -o build/test_pattern_lock_signal
           build/test_pattern_lock_signal
         done
-        for m in 2 $(seq 6 9) $(seq 12 16) 18 19 $(seq 21 25) 31 32 $(seq 70 88); do
+        for m in 2 $(seq 6 9) $(seq 12 16) 18 19 $(seq 21 25) 31 32 $(seq 70 83) $(seq 85 88); do
           g++ -std=c++17 -Wall -Wextra -Werror -O1 -DPL_MUTANT=$m -DARDUINO_ARCH_NRF52 -Iblinky-things tests/unit/test_pattern_lock_signal.cpp \
             -o build/test_pattern_lock_signal_m$m
           if build/test_pattern_lock_signal_m$m > build/mutant_$m.txt; then
             echo "mutant $m passed the tests: they don't catch it"; exit 1
           fi
           echo "mutant $m caught: $(grep -c FAIL build/mutant_$m.txt) check(s) failed"
+        done
+
+    # The one log of drum events (blinky-things/audio/DrumEvents.h): every reader's answers against a plain list of the same
+    # events, over the ring's and the 32-bit clock's wraps, then each must-fail mutant (DE_MUTANT 1-6).
+    - name: Drum event log unit tests and mutants (UBSan; -O1 and -Ofast)
+      run: |
+        for opt in -O1 -Ofast; do
+          g++ -std=c++17 -Wall -Wextra -Werror $opt -g -fsanitize=undefined,float-cast-overflow,float-divide-by-zero \
+            -fno-sanitize-recover=all -Iblinky-things tests/unit/test_drum_events.cpp -o build/test_drum_events
+          build/test_drum_events
+        done
+        for m in $(seq 1 6); do
+          g++ -std=c++17 -Wall -Wextra -Werror -O1 -DDE_MUTANT=$m -Iblinky-things tests/unit/test_drum_events.cpp \
+            -o build/test_drum_events_m$m
+          if build/test_drum_events_m$m > build/de_mutant_$m.txt; then
+            echo "mutant $m passed the tests: they don't catch it"; exit 1
+          fi
+          echo "mutant $m caught: $(grep -c FAIL build/de_mutant_$m.txt) check(s) failed"
         done
 
     # 4b, the slot cache of S3's posteriors (plan 5.3d; blinky-things/audio/SlotCache.h, RhythmSignals' own behind a
@@ -1075,25 +1093,6 @@ jobs:
           echo "mutant $m caught: $(grep -c FAIL build/opl_mutant_$m.txt) check(s) failed"
         done
 
-    # RhythmSignals' host-only switches for the snare memory by PL (plan 4.28; -DBLINKY_HOST_HARNESS, as the harness
-    # builds): the events S3 learns, the replayed S1 re-open and snare restarts; each must-fail mutant (RS_HOST_MUTANT
-    # 1-4) must fail them.
-    - name: RhythmSignals host switches and mutants (UBSan; -O1 and -Ofast)
-      run: |
-        for opt in -O1 -Ofast; do
-          g++ -std=c++17 -Wall -Wextra -Werror $opt -g -fsanitize=undefined,float-cast-overflow,float-divide-by-zero \
-            -fno-sanitize-recover=all -DBLINKY_HOST_HARNESS -DARDUINO_ARCH_NRF52 -Iblinky-things tests/unit/test_s3_source.cpp -o build/test_s3_source
-          build/test_s3_source
-        done
-        for m in 1 2 3 4; do
-          g++ -std=c++17 -Wall -Wextra -Werror -O1 -DBLINKY_HOST_HARNESS -DRS_HOST_MUTANT=$m -DARDUINO_ARCH_NRF52 -Iblinky-things \
-            tests/unit/test_s3_source.cpp -o build/test_s3_source_m$m
-          if build/test_s3_source_m$m > build/s3_mutant_$m.txt; then
-            echo "mutant $m passed the tests: they don't catch it"; exit 1
-          fi
-          echo "mutant $m caught: $(grep -c FAIL build/s3_mutant_$m.txt) check(s) failed"
-        done
-
     # An onset's time is when its audio arrived, however late update() ran (AudioTracker::getUpdateOnsetHeardAgeMs and
     # getUpdateOnsetUs): the same hits with updates on time and up to 46 ms late, against the mic's own delivery times.
     - name: Onset heard time (UBSan)
@@ -1174,20 +1173,15 @@ jobs:
         done
         build/acf_gate --harness build/tracker_harness --ffmpeg "$FFMPEG"
 
-    # The restored build (plan 4.28): the cycle choice and the pattern-sequence table back from their own C++ (removed
-    # in #402), host harness only. test_s3_source_harness.py reads it (its S3 must be the plain build's).
-    - name: Build the restored harness
-      run: tests/tracker/build_restored_harness.sh build/tracker_harness_restored
-
     # The whole folder in one run (the Python gates of tests/tracker/PYTHON_GATES.txt), and the job waits for the
     # longest test once rather than once per step. Tests of complete reviews skip on a corpus pin without them; a test
     # skipped because a harness isn't set fails the step.
-    - name: Tracker tests (tests/tracker, with the harness and the restored build)
+    - name: Tracker tests (tests/tracker, with the harness)
       run: |
         set -o pipefail
-        TRACKER_HARNESS=build/tracker_harness TRACKER_RESTORED_HARNESS=build/tracker_harness_restored \
+        TRACKER_HARNESS=build/tracker_harness \
           python -m pytest -q -rsfE --durations=15 tests/tracker | tee pytest.txt
-        if grep -E '^SKIPPED.*TRACKER_(RESTORED_)?HARNESS' pytest.txt; then
+        if grep -E '^SKIPPED.*TRACKER_HARNESS' pytest.txt; then
           echo "::error::tests skipped for want of a harness"; exit 1
         fi
 

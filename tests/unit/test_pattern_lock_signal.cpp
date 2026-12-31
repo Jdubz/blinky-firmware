@@ -80,10 +80,14 @@ typedef std::function<bool(uint32_t)> Events;
 // The lock with the recent hits it folds (HitHistory.h; AudioTracker's in the firmware), on the same frames.
 struct Lock : PatternLockSignal {
     HitHistory heard;
+    DrumEvents drums;   // RhythmSignals' in the firmware
     void onFrame(uint32_t f);
     void onCandidate(uint32_t f, float p) { heard.push(f, p); }
+    void onKick(uint32_t f) { drums.add(DrumEvents::KICK, f); }
+    void reject(uint32_t f) { drums.add(DrumEvents::REJECTED, f); }
+    void onSnare(uint32_t f) { drums.add(DrumEvents::SNARE, f); }
     void onCycle(uint32_t frame, float back, float period, float* a, float* b) {
-        PatternLockSignal::onCycle(heard, frame, back, period, a, b);
+        PatternLockSignal::onCycle(heard, drums, frame, back, period, a, b);
     }
 };
 
@@ -128,13 +132,13 @@ static std::string str(const std::vector<int>& v) {
 struct PatternLockSignalTest {
     // the evidence rules' chance level at the newest frame, as a check on both kinds of event reads it
     static float chance(const PatternLockSignal& pl) {
-        return pl.chanceLevel(PatternLockSignal::Reader(&pl, pl.last_), pl.last_, PatternLockSignal::LATE);
+        return pl.chanceLevel(PatternLockSignal::Reader(*pl.events_, pl.events_->last()), pl.events_->last(), PatternLockSignal::LATE);
     }
     // the same from its definition: at each of the last frames, the largest weight within NEAR of it
     static float chanceByFrame(const PatternLockSignal& pl) {
         const int32_t late = PatternLockSignal::LATE, near = PatternLockSignal::NEAR;
-        const PatternLockSignal::Reader rd(&pl, pl.last_);
-        const int64_t heard = (int64_t)(int32_t)(pl.last_ - pl.first_) + 1 - late;
+        const PatternLockSignal::Reader rd(*pl.events_, pl.events_->last());
+        const int64_t heard = (int64_t)(int32_t)(pl.events_->last() - pl.events_->first()) + 1 - late;
         const int n = heard < PatternLockSignal::BUFFER ? (int)heard : PatternLockSignal::BUFFER;
         float sum = 0.0f;
         for (int32_t c = -late - n + 1; c <= -late; c++) {
@@ -156,14 +160,14 @@ struct PatternLockSignalTest {
         int64_t e0[S::EPOCHS];
         for (int r = 0; r < E; r++) e0[r] = -(int64_t)(r + 1) * pQ - 12345;
         float a[S::MAX_BINS], b[S::MAX_BINS], worst = 0.0f;
-        pl.foldBins(pl.last_, e0, E, nb, pQ, a, b);
+        pl.foldBins(pl.events_->last(), e0, E, nb, pQ, a, b);
         for (int j = 0; j < nb; j++) {
             std::vector<double> v, w;
             for (int r = 0; r < E; r++) {
                 const double pos = (double)(e0[r] + S::offsetQ(j, pQ, nb)) / S::Q;
                 double x = 0.0;
                 for (int k = 0; k < pl.hits_->size(); k++) {
-                    const double d = std::fabs((double)(int32_t)(pl.candFrame(k) - pl.last_) - pos);
+                    const double d = std::fabs((double)(int32_t)(pl.candFrame(k) - pl.events_->last()) - pos);
                     if (d < 1.0) x += (1.0 - d) * candP(pl, k) / S::P_UNIT;
                 }
                 v.push_back(x);
@@ -206,7 +210,7 @@ struct PatternLockSignalTest {
         for (int j = 0; j < nb; j++) differ += S::bitAt(m, (uint32_t)j) != (std::find(want.begin(), want.end(), j) != want.end());
         return differ;
     }
-    static void read(PatternLockSignal& pl, const HitHistory& h) { pl.hits_ = &h; }
+    static void read(PatternLockSignal& pl, const HitHistory& h, const DrumEvents& d) { pl.hits_ = &h, pl.events_ = &d; }
     static void setSeq(PatternLockSignal& pl, uint32_t s) { pl.seq_ = s; }
     static uint32_t seq(const PatternLockSignal& pl) { return pl.seq_; }
     // candidate k (0 the oldest): its frame and p in 1/P_UNIT
@@ -260,16 +264,16 @@ struct PatternLockSignalTest {
 static void testSize() {
     std::printf("sizeof(PatternLockSignal) = %zu, sizeof(RhythmSignals) = %zu\n", sizeof(PatternLockSignal),
                 sizeof(RhythmSignals));
-    // the rings 2 x 136 B, the mask, the check with its open run, 160 candidates of 3 B
-    CHECK(sizeof(PatternLockSignal) <= 976, "PatternLockSignal %zu B over its 976 B share", sizeof(PatternLockSignal));
+    // the mask and the check with its open run
+    CHECK(sizeof(PatternLockSignal) <= 320, "PatternLockSignal %zu B over its 320 B share", sizeof(PatternLockSignal));
     CHECK(sizeof(RhythmSignals) <= 5120, "RhythmSignals %zu B over R6 (5 KB, owner 2026-12-24)",
           sizeof(RhythmSignals));
 }
 
 void Lock::onFrame(uint32_t f) {
-    PatternLockSignal::onFrame(f);
+    drums.onFrame(f);
     heard.onFrame(f);
-    PatternLockSignalTest::read(*this, heard);
+    PatternLockSignalTest::read(*this, heard, drums);
 }
 
 // --- 2 ---

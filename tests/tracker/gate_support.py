@@ -995,16 +995,6 @@ def same_bytes(a: Path, b: Path) -> bool:
     return Path(a).read_bytes() == Path(b).read_bytes()
 
 
-def base_args(d: Path) -> tuple[list[str], dict]:
-    """The S3 switches' base harness options with their dump paths under d, and those paths by name: S2's vote per
-    decision and S3's couplings to S1 and the snare score (--s3-couple-from replays them)."""
-    p = {"s3": d / "s3dump.csv", "snare": d / "snare.csv", "phase_trace": d / "phase.csv", "pl": d / "pl.csv",
-         "vote": d / "vote.csv", "couple": d / "couple.txt", "pump": d / "pump.csv"}
-    return ([f"--s3-dump={p['s3']}", f"--snare-dump={p['snare']}", f"--phase-trace={p['phase_trace']}",
-             f"--pl-dump={p['pl']}", "--frame-features-exact=1", f"--vote-dump={p['vote']}",
-             f"--s3-couple-dump={p['couple']}", f"--pumping-dump={p['pump']}"], p)
-
-
 # --- the phase trace -----------------------------------------------------------------------------------------------------
 
 
