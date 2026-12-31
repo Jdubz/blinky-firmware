@@ -2,6 +2,11 @@
 
 **Status: approved by the owner, 2026-12-29. On the ESP32-S3 since 2026-12-30, reported only. Its chip test passed only just, and repeated with the box playing mono it failed one of the four rules by 0.003. With repeating hi-hats no longer counted against it (owner, 2026-12-31) that run passes. It stays reported only until the owner decides (below).** The results in order:
 
+**Correcting the lock, the chip test (owner's go-ahead, 2026-12-31).** The device's next announced hit follows the model; nothing else on the chip changes, so one run holds both sides and the comparison needs no second build. The rule was committed before any chip ran it (`tests/tracker/nudge_chip.cpp`): the reporting build's five parts, but scored on the hits as they were announced in time, not on each cycle as if all its answers had been there from the start. Drum F and repeat consistency can't differ, since the hits are the same; frame timing is the pull request's hardware test.
+
+- **Rehearsed on the reporting build's mono run,** the corrected hits worked out from its reports: +0.042 [+0.014, +0.074], 14 up, 4 down; the 9 that lock best +0.010; over its additions moved +0.080. Dubstep 0.357 to 0.581. Hurt: techno-minimal-emotion -0.064, dnb-liquid -0.015, techno-minimal-01 -0.009, breakbeat-background -0.002. Coming in time costs it nothing.
+- **On the chip, live:** running.
+
 **First training run, 2026-12-30: NO-GO, by 0.002.** The run only answers section 6 step 0: can a model predict well enough on songs it has not seen?
 
 | On the held-out songs (197 that count, 101 artists) | Needed | Network (29,473 weights) | Lock alone |

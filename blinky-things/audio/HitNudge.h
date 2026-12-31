@@ -1,7 +1,9 @@
 #pragma once
 // The hit nudge (docs/HIT_NUDGE_DESIGN_2026_12.md): a small network's chance of a drum at each 16th place of the pattern
-// lock's coming cycle, and what it makes of the lock's predictions. ESP32-S3 only. REPORTED ONLY: nothing reads it but
-// the debug stream; the lock, the vote and the LEDs don't know it is there.
+// lock's coming cycle, and what it makes of the lock's predictions. ESP32-S3 only. It corrects the next hit the device
+// announces (nextHit(), the stream's "pln"), each place from the frame it is computed in; until then, and at a place already
+// past, the lock's own prediction stands. The lock goes on judging its own predictions: a corrected one is never its evidence, so
+// the lock, the vote and the hits are the same with and without it.
 //
 // The training rows (tests/tracker/nudge_rows.h) and the simulation (nudge_apply.h) use its geometry, search and
 // rule (HitNudgeRule.h), so what was trained and what was tested is what runs. The inputs' order is the trainer's (blinky_time
@@ -16,6 +18,8 @@
 //   inputs    the cycle's and the lock's state, the place's own history, and the lock's estimate and hit scores at the
 //             4 places either side. What isn't known is 0 with a flag beside it.
 //   the say   Say (HitNudgeRule.h): a weighted average of the lock's and the network's opinions.
+//   announced a copy of the lock's predicted bins: a place the say drops loses its bins, one it adds gets the bin nearest
+//             to where its hits were heard (Announced). Beyond the cycle the same bins are read a period later, as the lock's are.
 //
 // Cost: one place is about 29,000 multiplications, so step() does one place a frame, after the frame's own work. Most of its
 // time went into reading the weights: from flash as floats 5.2 ms, more than the cache holds, every place anew. In 16 bits
@@ -26,7 +30,8 @@
 // Must-fail mutants (HN_MUTANT; 0 in every real build): 1 a candidate used before it was decided, 4 bars of 8 places,
 // 5 an unknown bar read as silence, 7 the estimate's last bins not wrapped to the first place, 20 the places either side
 // swapped, 21 a neighbour outside the cycle read as heard silence, 22 the hidden layers without their ReLU, 23 the lock's evidence ignored,
-// 24 every row at the first one's scale.
+// 24 every row at the first one's scale, 25 a dropped place keeps its bins, 26 an added bin at the place itself, 27 the next
+// cycle starts with the last one's bins, 28 a cycle without a pattern can't be added to.
 
 #include <math.h>
 #include <stdint.h>
@@ -34,6 +39,7 @@
 
 #include "../types/BlinkyAssert.h"
 #include "HitNudgeRule.h"
+#include "PatternLockSignal.h"
 
 namespace hitnudge {
 
@@ -49,6 +55,41 @@ struct Cycle {
     const float* estimate = nullptr;     // read during begin() only; nb 0: the cycle had none
     int nb = 0;
     double bar = 0.0;                    // the estimate's circle, frames
+};
+
+// The predicted bins of the cycle in force, as announced. Used by the chip and by the study of its run (tests/tracker/nudge_chip.h).
+struct Announced {
+    uint8_t mask[PatternLockSignal::MASK_BYTES] = {0};
+    int len = 0;
+    uint32_t frame = 0;
+    int32_t backQ = 0, pQ = 0;
+
+    // The lock's own. A cycle without a pattern has one bin, unset: it gets a bin a frame, as any other, to add to.
+    void start(const PatternLockSignal::Record& r) {
+        frame = r.frame, backQ = r.backQ, pQ = r.pQ;
+        len = r.len;
+        if (HN_MUTANT != 27) memcpy(mask, r.mask, sizeof mask);
+        if (len < 3 && HN_MUTANT != 28) {
+            memset(mask, 0, sizeof mask);
+            len = r.pQ / PatternLockSignal::Q;
+            if (len > PatternLockSignal::MAX_BINS) len = PatternLockSignal::MAX_BINS;
+        }
+    }
+    static int placeOf(int bin, int len, int places) { return static_cast<int>(lround(static_cast<double>(bin) / len * places)) % places; }
+    // The say at place j of n, each `width` frames; own: the lock predicted it; offset: frames from the place.
+    void correct(int j, int n, double width, bool own, bool say, double offset) {
+        if (own == say || len < 3) return;
+        if (!say) {
+            if (HN_MUTANT == 25) return;
+            for (int b = 0; b < len; b++)
+                if (placeOf(b, len, n) == j) mask[b >> 3] = static_cast<uint8_t>(mask[b >> 3] & ~(1u << (b & 7)));
+            return;
+        }
+        const double at = j * width + (HN_MUTANT == 26 ? 0.0 : offset);
+        const int b = static_cast<int>((lround(at * PatternLockSignal::Q / pQ * len) + len) % len);
+        mask[b >> 3] = static_cast<uint8_t>(mask[b >> 3] | (1u << (b & 7)));
+    }
+    bool next(uint32_t now, float& frames) const { return PatternLockSignal::nextOf(mask, len, frame, backQ, pQ, now, frames); }
 };
 
 // Model: IN, HIDDEN, mean(), spread(), w1(), w1Scale(), b1(), w2(), w2Scale(), b2(), w3(), b3() (row-major: outputs x
@@ -98,9 +139,9 @@ public:
         n_++;
     }
 
-    // A cycle was reported. predicted(j): the lock's own answer at bin j of len.
-    template <class Predicted>
-    void begin(const Cycle& c, int len, Predicted predicted) {
+    // A cycle was reported: rec is the lock's record of it, c the rest of what the network reads.
+    void begin(const Cycle& c, const PatternLockSignal::Record& rec) {
+        change([&] { said_.start(rec); });
         if (active_) publish();   // the next cycle came first (a tempo jump): what was done of the last one
         active_ = false;
         const double w = placeWidth(c.period);
@@ -117,8 +158,8 @@ public:
         known_ = HN_MUTANT == 1 ? CANDS : n_;
         for (int j = 0; j < n; j++) est_[j] = estimateAt(c.estimate, c.nb, c.bar, j * w, w);
         own_ = 0;
-        for (int b = 0; b < len; b++)
-            if (predicted(b)) own_ |= 1u << (lround(static_cast<double>(b) / len * n) % n);
+        for (int b = 0; b < rec.len; b++)
+            if ((rec.mask[b >> 3] >> (b & 7)) & 1) own_ |= 1u << Announced::placeOf(b, rec.len, n);
         // the inputs that are the cycle's
         int i = 0;
         const float head[9] = {c.locked ? 1.0f : 0.0f, changed ? 1.0f : 0.0f, static_cast<float>(steady_), c.evidence,
@@ -158,7 +199,10 @@ public:
         chance_[j] = static_cast<float>(chance);
         work_.chance[j] = static_cast<uint16_t>(lround(chance * 65535.0));
         work_.offset[j] = static_cast<int8_t>(lround(offsetOf(heard_[j % KEEP], BACK) * 16.0));   // within half a place: 6 frames
-        if (Model::say().predicts((own_ >> j) & 1u, chance, evidence_)) work_.say |= 1u << j;
+        const bool own = (own_ >> j) & 1u, say = Model::say().predicts(own, chance, evidence_);
+        if (say) work_.say |= 1u << j;
+        // the offset as reported (1/16 frame), so a study of the report has the chip's bin
+        if (own != say) change([&] { said_.correct(j, n_places_, width_, own, say, work_.offset[j] / 16.0); });
         work_.done++;
     }
     void took(uint32_t us) {
@@ -179,6 +223,19 @@ public:
             memcpy(static_cast<void*>(&r), &done_, sizeof r);
             __atomic_thread_fence(__ATOMIC_ACQUIRE);
             if (__atomic_load_n(&seq_, __ATOMIC_RELAXED) == s0) return true;
+        }
+        return false;
+    }
+    // Frames from the end of `frame` to the next hit announced, as PatternLockSignal::nextHit. False with none, or while the
+    // bins are being changed (the stream runs on the other core): the lock's live() says the same then.
+    bool nextHit(uint32_t frame, float& frames) const {
+        for (int attempt = 0; attempt < 3; attempt++) {
+            const uint32_t s0 = __atomic_load_n(&saidSeq_, __ATOMIC_ACQUIRE);
+            if (s0 & 1u) continue;
+            Announced a;
+            memcpy(static_cast<void*>(&a), &said_, sizeof a);
+            __atomic_thread_fence(__ATOMIC_ACQUIRE);
+            if (__atomic_load_n(&saidSeq_, __ATOMIC_RELAXED) == s0) return a.next(frame, frames);
         }
         return false;
     }
@@ -283,6 +340,13 @@ private:
         return dot(Model::w3(), h2_, H) + Model::b3()[0];
     }
 
+    template <class Do>
+    void change(Do what) {   // of the announced bins, odd while it runs
+        __atomic_store_n(&saidSeq_, saidSeq_ + 1u, __ATOMIC_RELAXED);
+        __atomic_thread_fence(__ATOMIC_RELEASE);
+        what();
+        __atomic_store_n(&saidSeq_, saidSeq_ + 1u, __ATOMIC_RELEASE);
+    }
     void publish() {
         __atomic_store_n(&seq_, seq_ + 1u, __ATOMIC_RELAXED);
         __atomic_thread_fence(__ATOMIC_RELEASE);
@@ -306,7 +370,8 @@ private:
     Heard heard_[KEEP][BACK];
     float x_[INPUTS] = {0.0f}, z_[INPUTS] = {0.0f}, h1_[Model::HIDDEN] = {0.0f}, h2_[Model::HIDDEN] = {0.0f};
     Report work_, done_;
-    uint32_t seq_ = 0;
+    Announced said_;
+    uint32_t seq_ = 0, saidSeq_ = 0;
 };
 
 }  // namespace hitnudge

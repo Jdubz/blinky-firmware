@@ -266,7 +266,7 @@ public:
             out.print(F(",\"voteMemory\":"));   // its memory (VoteMemory.h): the setting votememory
             out.print(a.voteMemory);
 #ifdef BLINKY_PLATFORM_ESP32S3
-            // The hit nudge (HitNudge.h, reported only): its network, one place's time a frame (mean, max us, 5 s), its bytes.
+            // The hit nudge (HitNudge.h): its network, one place's time a frame (mean, max us, 5 s), its bytes.
             out.print(F(",\"nudgeModel\":\""));
             out.print(HitNudgeModel::ID);
             out.print(F("\",\"nudgeUs\":"));

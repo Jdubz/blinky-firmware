@@ -2335,7 +2335,12 @@ int main(int rawArgc, char** rawArgv) {
         const auto rsv = [](bool have, float x) { return have ? static_cast<double>(x) : NAN; };
         const PatternLockSignal& pl = rs.patternLock();
         float next = 0.0f;
+        // the next hit as the device announces it (the stream's "pln")
+#ifdef BLINKY_PLATFORM_ESP32S3
+        const bool haveNext = tracker.getHitNudge().nextHit(tracker.getSignalFrame(), next);
+#else
         const bool haveNext = pl.nextHit(tracker.getSignalFrame(), next);
+#endif
         if (haveNext && !(next >= 0.0f && next <= 3.0f * pl.cyclePeriod() + 1.0f)) {
             std::fprintf(stderr, "pattern lock invariant: next hit %g frames ahead, period %g\n", next,
                          pl.cyclePeriod());

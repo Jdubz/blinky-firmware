@@ -1,10 +1,11 @@
 #pragma once
 // The hit nudge's reports as an ESP32-S3 streamed them ("nud", blinky-things/audio/HitNudge.h write()), read, checked and
-// applied to the same run's lock cycles. Used by nudge_chip.cpp; known answers and must-fail mutants (NC_MUTANT 1-6, 0 in
+// applied to the same run's lock cycles. Used by nudge_chip.cpp; known answers and must-fail mutants (NC_MUTANT 1-9, 0 in
 // every real build): test_nudge_chip.cpp. Malformed input throws.
 //   1 an added prediction at the place itself, 2 the lock's kept answers dropped where the say drops nothing,
 //   3 the bins of a place not wrapped, 4 a place the chip didn't finish taken as empty,
-//   5 a moved addition on a place the lock predicts, 6 the additions not moved.
+//   5 a moved addition on a place the lock predicts, 6 the additions not moved,
+//   7 a correction in force before its place was computed, 8 a withdrawn hit kept, 9 a hit said on two lines counted twice.
 #include <algorithm>
 #include <cmath>
 #include <map>
@@ -13,7 +14,7 @@
 #include <utility>
 #include <vector>
 
-#include "../../blinky-things/audio/HitNudgeRule.h"
+#include "../../blinky-things/audio/HitNudge.h"
 #include "blinky_scoring/json.h"
 #include "pl_cycles.h"
 
@@ -129,5 +130,69 @@ Report moved(Report n, Rng& rng) {
         open.erase(open.begin() + static_cast<long>(i));
     }
     return n;
+}
+
+// ---- what was announced in time ----
+// A stream line: the frame it was read at, and the frame of the next hit it names (sf + pln).
+struct Line { long long frame = 0; double at = 0; bool has = false; };
+
+// The hits that came as announced, frames: a line's next hit counts once its time has passed with no line withdrawing it.
+inline std::vector<double> came(const std::vector<Line>& lines) {
+    std::vector<double> out;
+    for (size_t i = 0; i + 1 < lines.size(); i++) {
+        const Line &l = lines[i], &n = lines[i + 1];
+        if (!l.has) continue;
+        const bool due = static_cast<double>(n.frame) >= l.at - 0.06;   // pln has one decimal
+        if (!due && !(NC_MUTANT == 8 && (!n.has || std::fabs(n.at - l.at) > 0.5))) continue;
+        if (!out.empty() && l.at - out.back() < 0.6 && NC_MUTANT != 9) continue;   // bins are a frame apart
+        out.push_back(l.at);
+    }
+    return out;
+}
+inline PatternLockSignal::Record chipRecord(const plc::Record& r) {
+    PatternLockSignal::Record o = {};
+    o.cycle = static_cast<uint32_t>(r.cycle), o.frame = static_cast<uint32_t>(r.frame);
+    o.backQ = static_cast<int32_t>(r.backQ), o.pQ = static_cast<int32_t>(r.pQ), o.len = static_cast<int16_t>(r.len);
+    for (long long b : r.bins) o.mask[b >> 3] = static_cast<uint8_t>(o.mask[b >> 3] | (1u << (b & 7)));
+    return o;
+}
+// The lines the firmware's rule (hitnudge::Announced) gives at the same frames: place j is corrected from frame report + j
+// on, one a frame. says: the reports to correct with; none: the lock's own hits. cycles in order.
+inline std::vector<Line> announced(const std::vector<plc::Record>& cycles, const std::map<long long, Report>& says, const std::vector<Line>& at) {
+    std::vector<Line> out;
+    hitnudge::Announced a;
+    size_t c = 0;           // cycles begun
+    int done = 0;
+    const Report* r = nullptr;
+    for (const Line& l : at) {
+        Line x;
+        x.frame = l.frame;
+        auto correct = [&](long long until) {
+            for (; r && done < r->done && (cycles[c - 1].frame + done <= until || NC_MUTANT == 7); done++)
+                a.correct(done, r->places, r->width, (r->own >> done) & 1u, (r->say >> done) & 1u, r->offset[static_cast<size_t>(done)]);
+        };
+        while (c < cycles.size() && cycles[c].frame <= l.frame) {
+            a.start(chipRecord(cycles[c]));
+            const auto it = says.find(cycles[c].cycle);
+            r = it != says.end() && it->second.frame == cycles[c].frame ? &it->second : nullptr;
+            c++, done = 0;
+        }
+        correct(l.frame);
+        float next = 0;
+        x.has = c > 0 && a.next(static_cast<uint32_t>(l.frame), next);
+        x.at = static_cast<double>(l.frame) + static_cast<double>(next);
+        out.push_back(x);
+    }
+    return out;
+}
+// The share of two lists' hits that pair within 0.2 frame: 2 x pairs / all.
+inline double alike(const std::vector<double>& a, const std::vector<double>& b) {
+    size_t i = 0, j = 0, n = 0;
+    while (i < a.size() && j < b.size()) {
+        const double d = a[i] - b[j];
+        if (std::fabs(d) <= 0.2) n++, i++, j++;
+        else (d < 0 ? i : j)++;
+    }
+    return a.empty() && b.empty() ? 1 : 2.0 * static_cast<double>(n) / static_cast<double>(a.size() + b.size());
 }
 }  // namespace nchip

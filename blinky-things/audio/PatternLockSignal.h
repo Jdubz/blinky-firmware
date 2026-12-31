@@ -391,12 +391,15 @@ public:
     // Frames from the end of `frame` to the next predicted hit at or after it: the cycle in force's bins, then the
     // same pattern a period later (plan 6's h = 2 rule). False when nothing is predicted.
     bool nextHit(uint32_t frame, float& frames) const {
-        if (!haveCur_) return false;
-        const int64_t now = (int64_t)(int32_t)(frame - curFrame_) * Q;
+        return haveCur_ && nextOf(mask_, curLen_, curFrame_, curBackQ_, curPQ_, frame, frames);
+    }
+    // The same for any mask of len bins over a cycle reported at cycleFrame (HitNudge.h corrects a copy of this one's).
+    static bool nextOf(const uint8_t* mask, int len, uint32_t cycleFrame, int32_t backQ, int32_t pQ, uint32_t frame, float& frames) {
+        const int64_t now = (int64_t)(int32_t)(frame - cycleFrame) * Q;
         for (int rep = 0; rep < 3; rep++) {
-            for (int j = 0; j < curLen_; j++) {
-                if (!bitAt(mask_, (uint32_t)j)) continue;
-                const int64_t t = (int64_t)(-curBackQ_) + (int64_t)rep * curPQ_ + offsetQ(j, curPQ_, curLen_);
+            for (int j = 0; j < len; j++) {
+                if (!bitAt(mask, (uint32_t)j)) continue;
+                const int64_t t = (int64_t)(-backQ) + (int64_t)rep * pQ + offsetQ(j, pQ, len);
                 if (t >= now) {
                     frames = (float)(t - now) / (float)Q;
                     return true;

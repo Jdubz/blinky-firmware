@@ -1679,7 +1679,7 @@ void AudioTracker::signalsCycle(float period, uint32_t laterAccents) {
 }
 
 #ifdef BLINKY_PLATFORM_ESP32S3
-// The hit nudge (HitNudge.h), reported only: the cycle just reported, as the training rows read it (nudge_rows.h).
+// The hit nudge (HitNudge.h): the cycle just reported, as the training rows read it (nudge_rows.h).
 void AudioTracker::nudgeCycle() {
     const RhythmSignals& r = rhythmSignals_;
     const PatternLockSignal& pl = r.patternLock();
@@ -1704,7 +1704,7 @@ void AudioTracker::nudgeCycle() {
     c.bar = static_cast<double>(bar);
     c.estimate = scratchRaw_;
     c.nb = pl.lastEpochs() >= 2 ? static_cast<int>(bar) : 0;
-    hitNudge_.begin(c, rec.len, [&rec](int b) { return (rec.mask[b / 8] >> (b % 8)) & 1; });
+    hitNudge_.begin(c, rec);
 }
 #endif
 
