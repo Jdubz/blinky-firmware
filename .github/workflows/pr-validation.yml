@@ -907,6 +907,28 @@ jobs:
           echo "mutant $m caught: $(grep -c FAIL build/tp_mutant_$m.txt) check(s) failed"
         done
 
+    # The chip's microphone path (tests/tracker/mic_path.h): made-up rooms with known filters, delays, clock drift, noise and
+    # distortion, each must-fail mutant (MICP_MUTANT 1-7) at once, and the tool compiled.
+    - name: Microphone path, tests and mutants (mic_path.h, mic_path.cpp)
+      run: |
+        F="-std=c++17 -Wall -Wextra -Werror -Wno-psabi -Icorpus/cpp -Itests/tracker"
+        g++ $F -O2 tests/tracker/mic_path.cpp -o build/mic_path
+        for m in 0 1 2 3 4 5 6 7; do
+          g++ $F -O2 -DMICP_MUTANT=$m tests/tracker/test_mic_path.cpp -o build/test_mic_path_m$m &
+        done
+        wait
+        for m in 1 2 3 4 5 6 7; do
+          mkdir -p build/micp$m/build
+          (cd build/micp$m && if ../test_mic_path_m$m > out.txt; then echo passed > verdict; else echo caught > verdict; fi) &
+        done
+        build/test_mic_path_m0
+        wait
+        for m in 1 2 3 4 5 6 7; do
+          if [ "$(cat build/micp$m/verdict)" != caught ] || ! grep -q "check(s) FAILED" build/micp$m/out.txt; then
+            echo "mutant $m passed the tests, or crashed: they don't catch it"; exit 1
+          fi
+        done
+
     # The host studies' cycle placement and statistics (pl_cycles.h, study_stats.h) against known answers at -O0, -O2 and
     # under UBSan + ASan, every must-fail mutant (PLS_MUTANT 1-7, 12, 13: the lag's sign, bins at j P / (n + 1), BH
     # without the sort, the bootstrap unpaired, the 60 fps clock, back ignored, a one-sided p, the fold from the signal's
