@@ -2,6 +2,7 @@
 // replayed on the ESP32-S3's microphone recordings of the 18 reviewed tracks (docs/HIT_NUDGE_DESIGN_2026_12.md section 6).
 //
 //   nudge_sim rows  HARNESS NUDGE_DATA CORPUS REC OUT TRACK TRIM FIRMWARE   one replay: OUT/<track>@<trim>.{csv,plr,at}
+//   nudge_sim choose SONGS ROWS SCORES                                      nudge_apply.h's half, on the songs alone
 //   nudge_sim judge SONGS ROWS SCORES CORPUS OUT TESTSCORES                 the verdict
 //
 // REC holds <track>-esp32s3.{wav,json}, the box's recordings (never published). TRIM: samples dropped from a recording's
@@ -16,15 +17,30 @@
 //      gave 0.055.)
 //   2. Tracks that lock well aren't hurt: over the 9 with the best lock today, the mean change is above -0.01.
 //   3. It takes the model: the gain over the same rule fed only the lock's own estimate has its interval above 0.
+// The first test (2026-12-30, 67ca65f7) failed 1 and 2: +0.028 [-0.005, +0.061] and -0.011. Its limit on the nudge, 2
+// logits, was wider than the way from either prior to the cut, so it never bound and the model decided every place.
+// The owner asked for that to be fixed and the test run once more. The model's weight now falls as the lock's evidence
+// grows (nudge_apply.h). The rule above stands, word for word, for the second and last test. It is weaker evidence than a
+// first: the first's losers, tracks that lock well, are why this fault was looked for.
+//
+// Choosing the half (written before any number of it; the 18 tracks play no part). Each run's cut is fitted on the
+// validation songs; the choice is made on the held songs, which neither the model nor the cut has seen. It is the
+// largest half on the grid (the most say for the model) with
+//   a. in the lock's locked cycles, the share of predictions right no more than 0.01 below the lock's own (nudge_judge's
+//      margin; this is where the first test's model was less right than the lock), and
+//   b. over all cycles, at least 0.05 more of the drums predicted (nudge_judge's), its 95% interval over songs above 0.
+// None: the model ends there, and the 18 aren't run.
+//
 // A miss ends this model. A pass earns a report-only build on the chip, nothing more: these tracks also fitted pHit, and
-// the predictions are corrected after the fact. Reported, not judged: the weighted sum, the network without the cap, each
-// track, and the shares of drums predicted and of predictions right.
+// the predictions are corrected after the fact. Reported, not judged: the weighted sum, the network with
+// its word final (the first test), each track, and the shares of drums predicted and of predictions right.
 //
 // Build: g++ -std=c++17 -O2 -pthread -DBLINKY_HOST_HARNESS -DARDUINO_ARCH_NRF52 -DBLINKY_PLATFORM_NRF52840 -Iblinky-simulator/include -Iblinky-things -Icorpus/cpp -Itests/tracker tests/tracker/nudge_sim.cpp -o build/nudge_sim
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
+#include <limits>
 #include <optional>
 
 #include "blinky_scoring/labels.h"
@@ -47,6 +63,10 @@ using judge::split;
 const char* const CHIP = "esp32s3";
 constexpr int PREDICTOR = 4;        // PatternLockSignal::PREDICTOR
 constexpr double TOL_S = 0.05;
+constexpr double ALWAYS = std::numeric_limits<double>::infinity();   // no half: the model's word is final
+constexpr double HALVES[] = {ALWAYS, 16, 8, 4, 2, 1, 0.5};           // nats; the lock's evidence ends at 4.6
+constexpr double HALF = 0;                                           // `choose`'s answer; 0: not chosen yet
+constexpr double SONG_RIGHT_MIN = -0.01, SONG_AHEAD_MIN = 0.05;
 constexpr double GAIN_MIN = 0.03, HARM_MAX = 0.01;
 constexpr size_t WELL_LOCKED = 9;
 
@@ -149,7 +169,7 @@ Track readTrack(const std::string& base, const std::string& corpus, const std::s
         if (it == head.end()) throw std::runtime_error(base + ".csv: no column " + n);
         return static_cast<size_t>(it - head.begin());
     };
-    const size_t cycle = col("cycle"), place = col("place"), places = col("places"), when = col("at"), est = col("estimate"), p1 = col("p1"), off1 = col("off1"), p2 = col("p2");
+    const size_t cycle = col("cycle"), place = col("place"), places = col("places"), when = col("at"), est = col("estimate"), evidence = col("evidence"), p1 = col("p1"), off1 = col("off1"), p2 = col("p2");
     std::vector<int> n(t.recs.size(), 0);
     for (size_t i = 0; std::getline(f, line); i++) {
         const auto v = split(line);
@@ -157,6 +177,7 @@ Track readTrack(const std::string& base, const std::string& corpus, const std::s
         if (c >= t.recs.size() || static_cast<size_t>(number(v.at(place), base)) != t.places[c].size()) throw std::runtime_error(base + ": a place out of order");
         nudge::Place p;
         p.at = number(v[when], base) / plc::FRAMES_PER_S - plc::KICK_EVENT_S + t.shift;
+        p.evidence = number(v[evidence], base);
         for (size_t k = 0; k < 8; k++) p.back.push_back({number(v[p1 + k * (p2 - p1)], base), number(v[off1 + k * (p2 - p1)], base) / plc::FRAMES_PER_S});
         n[c] = static_cast<int>(number(v[places], base));
         t.places[c].push_back(p), t.row[c].push_back(i), t.estimate.push_back(number(v[est], base));
@@ -219,7 +240,72 @@ std::string line(const char* name, const pls::Summary& s) {
     return b;
 }
 
+std::vector<nudge::Seen> seenOf(const judge::Song& s, const std::vector<double>& chance) {
+    std::vector<nudge::Seen> v;
+    for (size_t i = 0; i < s.size(); i++) v.push_back({s[i].predicted != 0, s[i].label != 0, chance.at(i), s[i].evidence});
+    return v;
+}
+std::string runFile(const std::string& model, int songs, int seed) {
+    return "/" + model + "-" + std::to_string(songs) + "-" + std::to_string(seed) + ".csv";
+}
+int mostSongs(const std::string& dir) {   // a run's file: <model>-<songs>-<seed>.csv
+    int most = 0;
+    for (const auto& e : fs::directory_iterator(dir))
+        if (e.path().extension() == ".csv") most = std::max(most, static_cast<int>(number(split(e.path().stem().string(), '-').at(1), e.path().string())));
+    return most;
+}
+
+int choose(char** a) {
+    const auto songs = judge::readSongs(a[2]);
+    const std::string rowsDir = a[3], scoresDir = a[4];
+    std::string made;
+    std::map<std::string, judge::Rows> all;
+    for (const auto& [song, info] : songs)
+        if (info.part != "train") all[song] = judge::readRows(rowsDir + "/" + song + ".csv", song, made);
+    std::vector<judge::Run> runs;
+    for (int seed = 0; seed < 3; seed++) runs.push_back(judge::readRun(scoresDir + runFile("net", mostSongs(scoresDir), seed), all));
+    std::printf("%-6s %8s %8s  %-28s %8s %8s  %-28s\n", "half", "right", "lock's", "locked cycles: change", "ahead", "lock's", "all cycles: change");
+    double chosen = 0;
+    for (double half : HALVES) {
+        std::map<std::string, double> right, lockRight, ahead, lockAhead;   // the runs' mean, song by song
+        for (const auto& run : runs) {
+            std::vector<nudge::Seen> v;
+            for (const auto& [song, r] : all)
+                if (songs.at(song).part == "val") for (const auto& s : seenOf(r.places, run.score.at(song))) v.push_back(s);
+            const nudge::Say say = nudge::fit(v, half);
+            for (const auto& [song, r] : all) {
+                if (songs.at(song).part != "held") continue;
+                double n[2] = {0, 0}, y[2] = {0, 0}, drums = 0, hit[2] = {0, 0};   // 0 the lock's, 1 with the say
+                const auto seen = seenOf(r.places, run.score.at(song));
+                for (size_t i = 0; i < seen.size(); i++) {
+                    const bool says[2] = {seen[i].predicted, say.predicts(seen[i].predicted, seen[i].chance, seen[i].evidence)};
+                    drums += seen[i].drum;
+                    for (int k = 0; k < 2; k++)
+                        if (says[k]) {
+                            hit[k] += seen[i].drum;
+                            if (r.places[i].locked) n[k]++, y[k] += seen[i].drum;
+                        }
+                }
+                if (drums < judge::MIN_EACH) continue;
+                ahead[song] += hit[1] / drums / 3, lockAhead[song] += hit[0] / drums / 3;
+                if (n[0] >= judge::MIN_EACH && n[1] > 0) right[song] += y[1] / n[1] / 3, lockRight[song] += y[0] / n[0] / 3;
+            }
+        }
+        auto values = [](const std::map<std::string, double>& m) { std::vector<double> v; for (const auto& [k, x] : m) v.push_back(x); return v; };
+        const auto R = values(right), LR = values(lockRight), A = values(ahead), LA = values(lockAhead);
+        const auto r = pls::summarize(R, LR), h = pls::summarize(A, LA);
+        const bool ok = r.mean >= SONG_RIGHT_MIN && h.mean >= SONG_AHEAD_MIN && h.lo > 0;
+        std::printf("%-6g %8.3f %8.3f  %+.3f [%+.3f, %+.3f] n %-4zu %8.3f %8.3f  %+.3f [%+.3f, %+.3f] n %zu%s\n", half, pls::mean(R), pls::mean(LR), r.mean, r.lo, r.hi, R.size(),
+                    pls::mean(A), pls::mean(LA), h.mean, h.lo, h.hi, A.size(), ok ? "  passes" : "");
+        if (ok && chosen == 0) chosen = half;
+    }
+    if (chosen == 0) return std::printf("none passes: the model ends here\n"), 3;
+    std::printf("the half: %g\n", chosen);
+    return 0;
+}
+
 int verdict(char** a) {
+    if (!(HALF > 0)) throw std::runtime_error("the half isn't chosen yet: run choose");
     const auto songs = judge::readSongs(a[2]);
     const std::string rowsDir = a[3], scoresDir = a[4], corpus = a[5], out = a[6], testDir = a[7];
     std::string made, madeTest;
@@ -252,8 +338,8 @@ int verdict(char** a) {
     ByEstimate by;
     for (const auto& [song, r] : val) for (const auto& p : r.places) by.add(p.estimate, p.label);
     std::vector<nudge::Seen> seen;
-    for (const auto& [song, r] : val) for (const auto& p : r.places) seen.push_back({p.predicted != 0, p.label != 0, by.at(p.estimate)});
-    const nudge::Say own = nudge::fit(seen);
+    for (const auto& [song, r] : val) for (const auto& p : r.places) seen.push_back({p.predicted != 0, p.label != 0, by.at(p.estimate), p.evidence});
+    const nudge::Say own = nudge::fit(seen, HALF);
     std::printf("the lock on the validation songs: a predicted place is a drum %.3f of the time, an empty one %.3f\n", 1 / (1 + std::exp(-own.yes)), 1 / (1 + std::exp(-own.no)));
     for (const auto& [t, names] : replays)
         for (const auto& n : names) {
@@ -262,24 +348,16 @@ int verdict(char** a) {
             add("estimate", t, withSay(tracks.at(n), own, chance), 1.0 / 3);
         }
 
-    int most = 0;
-    std::vector<judge::Run> runs;
-    for (const auto& e : fs::directory_iterator(scoresDir))
-        if (e.path().extension() == ".csv") {
-            // the file's name is the run's: <model>-<songs>-<seed>
-            const auto v = split(e.path().stem().string(), '-');
-            most = std::max(most, static_cast<int>(number(v.at(1), e.path().string())));
-        }
+    const int most = mostSongs(scoresDir);
     for (const char* model : {"net", "sum"})
         for (int seed = 0; seed < 3; seed++) {
-            const std::string file = "/" + std::string(model) + "-" + std::to_string(most) + "-" + std::to_string(seed) + ".csv";
+            const std::string file = runFile(model, most, seed);
             const judge::Run r = judge::readRun(scoresDir + file, all), q = judge::readRun(testDir + file, test);
             seen.clear();
-            for (const auto& [song, rows] : val)
-                for (size_t i = 0; i < rows.places.size(); i++) seen.push_back({rows.places[i].predicted != 0, rows.places[i].label != 0, r.score.at(song)[i]});
-            for (double cap : {nudge::CAP, 1e9}) {
-                const nudge::Say say = nudge::fit(seen, cap);
-                const std::string arm = std::string(model) + (cap > 100 ? ", no cap" : "");
+            for (const auto& [song, rows] : val) for (const auto& s : seenOf(rows.places, r.score.at(song))) seen.push_back(s);
+            for (double half : {HALF, ALWAYS}) {
+                const nudge::Say say = nudge::fit(seen, half);
+                const std::string arm = std::string(model) + (half == ALWAYS ? ", final" : "");
                 std::printf("%s, run %d: the cut is a chance of %.3f\n", arm.c_str(), seed, 1 / (1 + std::exp(-say.cut)));
                 for (const auto& [t, names] : replays) for (const auto& n : names) add(arm, t, withSay(tracks.at(n), say, q.score.at(n)), 1.0 / 9);
             }
@@ -293,9 +371,9 @@ int verdict(char** a) {
         for (size_t i = 0; i < n; i++) v.push_back(arms[arm][order[i]].*m);
         return v;
     };
-    std::printf("\n%-28s %6s %6s %6s %6s %6s\n", "pattern lock, best first", "lock", "est.", "net", "no cap", "sum");
+    std::printf("\n%-28s %6s %6s %6s %6s %6s\n", "pattern lock, best first", "lock", "est.", "net", "final", "sum");
     for (const auto& t : order)
-        std::printf("%-28s %6.3f %6.3f %6.3f %6.3f %6.3f\n", t.c_str(), arms["lock"][t].pl, arms["estimate"][t].pl, arms["net"][t].pl, arms["net, no cap"][t].pl, arms["sum"][t].pl);
+        std::printf("%-28s %6.3f %6.3f %6.3f %6.3f %6.3f\n", t.c_str(), arms["lock"][t].pl, arms["estimate"][t].pl, arms["net"][t].pl, arms["net, final"][t].pl, arms["sum"][t].pl);
     std::printf("\n%-14s %8s %8s %8s %14s %14s\n", "mean over 18", "PL", "right", "ahead", "locked: right", "ahead");
     for (const auto& [arm, c] : arms)
         std::printf("%-14s %8.3f %8.3f %8.3f %14.3f %14.3f\n", arm.c_str(), pls::mean(of(arm, 18, &Cell::pl)), pls::mean(of(arm, 18, &Cell::right)), pls::mean(of(arm, 18, &Cell::ahead)),
@@ -305,7 +383,7 @@ int verdict(char** a) {
     const auto gain = pls::summarize(N, L), over = pls::summarize(N, E), well = pls::summarize(of("net", WELL_LOCKED, &Cell::pl), of("lock", WELL_LOCKED, &Cell::pl));
     std::printf("%s\n%s\n%s\n", line("1. the network less the lock", gain).c_str(), line("2. the same, the 9 that lock best", well).c_str(), line("3. the network less the estimate's rule", over).c_str());
     std::printf("%s\n%s\n%s\n", line("the estimate's rule less the lock", pls::summarize(E, L)).c_str(), line("the sum less the lock", pls::summarize(of("sum", 18, &Cell::pl), L)).c_str(),
-                line("the network without the cap less the lock", pls::summarize(of("net, no cap", 18, &Cell::pl), L)).c_str());
+                line("the network, its word final, less the lock", pls::summarize(of("net, final", 18, &Cell::pl), L)).c_str());
     const bool one = gain.mean >= GAIN_MIN && gain.lo > 0, two = well.mean > -HARM_MAX, three = over.lo > 0;
     std::printf("1 %s, 2 %s, 3 %s: %s\n", one ? "passes" : "FAILS", two ? "passes" : "FAILS", three ? "passes" : "FAILS", one && two && three ? "PASS" : "FAIL");
     return one && two && three ? 0 : 3;
@@ -316,8 +394,9 @@ int main(int argc, char** argv) {
     try {
         const std::string what = argc > 1 ? argv[1] : "";
         if (what == "rows" && argc == 10) return makeRows(argv);
+        if (what == "choose" && argc == 5) return choose(argv);
         if (what == "judge" && argc == 8) return verdict(argv);
-        throw std::runtime_error("rows HARNESS NUDGE_DATA CORPUS REC OUT TRACK TRIM FIRMWARE | judge SONGS ROWS SCORES CORPUS OUT TESTSCORES");
+        throw std::runtime_error("rows HARNESS NUDGE_DATA CORPUS REC OUT TRACK TRIM FIRMWARE | choose SONGS ROWS SCORES | judge SONGS ROWS SCORES CORPUS OUT TESTSCORES");
     } catch (const std::exception& e) {
         std::fprintf(stderr, "nudge_sim: %s\n", e.what());
         return 1;

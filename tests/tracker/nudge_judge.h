@@ -47,6 +47,7 @@ struct Place {
     double estimate = -1;  // the lock's own estimate
     double score = 0;      // the model's
     bool locked = false;   // the lock's state; reported beside, no part of the rule
+    double evidence = 0;   // the lock's, for nudge_apply.h
 };
 using Song = std::vector<Place>;
 

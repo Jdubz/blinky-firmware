@@ -4,9 +4,12 @@
 // test_nudge_apply.cpp.
 //
 // One place of a cycle. The lock has predicted a hit there or not, and is right about each at a known rate: that rate,
-// as a logit, is the prior. The model's own chance of a drum moves it by at most CAP logits either way (as the simulated
-// opinions of section 2 did), and the place is predicted when the result reaches the cut. A model that isn't sure says
-// the prior itself, and the lock's answer stands. The lock's evidence never sees any of this.
+// as a logit, is the prior. The model's own chance of a drum moves it part of the way, and the place is predicted when
+// the result reaches the cut: a weighted average of the two opinions' logits (logarithmic pooling: Genest and Zidek 1986,
+// Statistical Science 1(1), 114-135), the model's weight HALF / (HALF + evidence). The evidence is the lock's own (nats,
+// 0 or more): with none the model's word stands, at HALF it moves the answer half way, and the surer the lock, the surer
+// the model must be to change it. A model that isn't sure says the prior itself, and the lock's answer stands. The lock's
+// evidence never sees any of this.
 //
 // The two rates and the cut are measured on the validation songs: the cut gives the largest F of the predictions against
 // the corrected labels, over all their places pooled. It must lie between the two priors, or "not sure" would change an
@@ -26,8 +29,6 @@
 
 namespace nudge {
 
-constexpr double CAP = 2.0;   // logits
-
 inline double logit(double p) {
     if (!(p >= 0.0 && p <= 1.0)) throw std::runtime_error("a chance outside 0 to 1");
     p = std::min(1.0 - 1e-6, std::max(1e-6, p));
@@ -35,29 +36,33 @@ inline double logit(double p) {
 }
 
 struct Say {
-    double yes = 0, no = 0, cut = 0, cap = CAP;   // logits: the priors of a predicted and of an empty place, the cut
-    double at(bool predicted, double chance) const {
-        const double prior = predicted ? yes : no, d = logit(chance) - prior;
-        if (NA_MUTANT == 1) return prior + d;   // mutant 1: no cap
-        return prior + std::min(cap, std::max(-cap, d));
+    double yes = 0, no = 0, cut = 0;   // logits: the priors of a predicted and of an empty place, the cut
+    double half = 0;                   // the evidence that halves the model's weight; infinite: always its word
+    double weight(double evidence) const {
+        if (!(evidence >= 0.0) || !(half > 0.0)) throw std::runtime_error("no evidence, or no half");
+        return NA_MUTANT == 1 ? 1.0 : 1.0 / (1.0 + evidence / half);   // mutant 1: the lock's evidence ignored
     }
-    bool predicts(bool predicted, double chance) const { return at(predicted, chance) >= cut; }
+    double at(bool predicted, double chance, double evidence) const {
+        const double prior = predicted ? yes : no;
+        return prior + weight(evidence) * (logit(chance) - prior);
+    }
+    bool predicts(bool predicted, double chance, double evidence) const { return at(predicted, chance, evidence) >= cut; }
 };
 
 struct Seen {
     bool predicted = false, drum = false;
-    double chance = 0;
+    double chance = 0, evidence = 0;
 };
 
-inline Say fit(const std::vector<Seen>& places, double cap = CAP) {
+inline Say fit(const std::vector<Seen>& places, double half) {
     double n[2] = {0, 0}, drums[2] = {0, 0};
     for (const Seen& s : places) n[s.predicted]++, drums[s.predicted] += s.drum;
     if (!n[0] || !n[1]) throw std::runtime_error("no predicted or no empty place to measure the lock on");
     Say out;
-    out.cap = cap, out.yes = logit(drums[1] / n[1]), out.no = logit(drums[0] / n[0]);
+    out.half = half, out.yes = logit(drums[1] / n[1]), out.no = logit(drums[0] / n[0]);
     std::vector<std::pair<double, bool>> v;
     v.reserve(places.size());
-    for (const Seen& s : places) v.emplace_back(out.at(s.predicted, s.chance), s.drum);
+    for (const Seen& s : places) v.emplace_back(out.at(s.predicted, s.chance, s.evidence), s.drum);
     std::sort(v.begin(), v.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
     double said = 0, right = 0, best = -1;
     for (size_t i = 0; i < v.size();) {
@@ -79,7 +84,7 @@ inline double timeOf(double at, const std::vector<Heard>& back) {
 }
 
 struct Place {
-    double at = 0, chance = 0;
+    double at = 0, chance = 0, evidence = 0;
     std::vector<double> own;     // the lock's predictions here, their times
     std::vector<Heard> back;
 };
@@ -87,7 +92,7 @@ struct Place {
 inline std::vector<double> predictions(const Say& s, const std::vector<Place>& places) {
     std::vector<double> out;
     for (const Place& p : places) {
-        if (!s.predicts(!p.own.empty(), p.chance)) {
+        if (!s.predicts(!p.own.empty(), p.chance, p.evidence)) {
             if (NA_MUTANT == 4) out.insert(out.end(), p.own.begin(), p.own.end());   // mutant 4: nothing is ever dropped
         } else if (p.own.empty()) {
             if (NA_MUTANT != 5) out.push_back(timeOf(p.at, p.back));   // mutant 5: nothing is ever added
