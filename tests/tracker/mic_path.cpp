@@ -17,7 +17,10 @@
 //      the mean pattern lock within 0.03 of the recording's. The tracks only judge it; nothing is tuned on them.
 //      Result (2026-12-30): both plays pass 1 on both chips. ESP32-S3: hits 0.882, lock +0.017: passes, so training songs
 //      go through its path. nRF52840: hits 0.871, lock +0.056: fails (its 12-26 recordings had the driver's wrong
-//      samples), and the model isn't for it. Loud bass moves the rest by 0.2 dB: not why dubstep matches badly.
+//      samples), and the model isn't for it. Loud bass moves the rest by 0.2 dB: not why dubstep matches badly. It was
+//      the box playing stereo. It plays mono since blinky_time#666, and the path from both speakers at full level
+//      against mono recordings (2026-12-31) passes on both chips: ESP32-S3 hits 0.921, lock -0.009; nRF52840 0.922,
+//      -0.010; dubstep 0.92 on both. Recordings from before that aren't comparable.
 //   3. a miss is traced (the room moved since, distortion, level), never tuned away.
 // The distortion, level and bass rows are reported, not judged: they say what a linear path can't copy (the first
 // study's filter failed on dubstep, and loud bass is the suspect: a real effect if the bass row moves by over 1 dB).
