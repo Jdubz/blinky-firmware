@@ -22,7 +22,7 @@ And: "be very careful about building carefully and testing thoroughly to guarant
 - `COUPLED_RHYTHM_LITERATURE_2026_12.md`: the verified literature.
 - `COUPLED_RHYTHM_RESEARCH_2026_12.md`: the summary.
 - `ONSET_VERIFIER_DESIGN_2026_12.md`: the verifier, a shadow signal that joins this scheme.
-- `HIT_NUDGE_DESIGN_2026_12.md`: a small ESP32-S3 model as one more input, a capped nudge on the pattern lock's predictions, with the simulations behind it (approved 2026-12-29; nothing trained yet).
+- `HIT_NUDGE_DESIGN_2026_12.md`: a small ESP32-S3 model as one more input, a nudge on the pattern lock's predictions, with the simulations, the training and the chip test behind it (on the ESP32-S3 since 2026-12-30, reported only).
 - `PATTERN_RECOGNITION_RESEARCH_2026_12.md` and `PATTERN_RECOGNITION_LITERATURE_2026_12.md`: signals beyond kicks, snares and bass energy, ranked, with the measurements that decide them (§4.13–4.23).
 
 **What done looks like:**

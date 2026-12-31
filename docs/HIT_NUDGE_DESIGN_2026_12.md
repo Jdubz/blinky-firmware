@@ -90,7 +90,7 @@ The real rhythm code ran on both chips' microphone recordings of the 18 tracks, 
 ## 2b. What it does
 
 At the start of each cycle it looks at every 16th place in the coming cycle and gives one number: how likely is a drum here?
-- **It nudges the lock's own estimate for that place** by a capped amount. The lock's rule then predicts as it does today. Tempo, picker, vote and evidence stay as they are.
+- **It nudges the lock's own estimate for that place** by less the more evidence the lock has: `half / (half + evidence)`. The lock's rule then predicts as it does today. Tempo, picker, vote and evidence stay as they are.
 - **"Not sure" means no shift.** That is an ordinary output of the one code path, not a fallback. A missing or mismatched model is a build failure.
 - **For the LEDs, later:** they'd get more of the coming hits ahead of time, each with a confidence, so an effect can build towards a hit instead of reacting after it. No LED work is part of this.
 
