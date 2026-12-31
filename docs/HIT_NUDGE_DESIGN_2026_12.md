@@ -72,6 +72,19 @@
 2. the 18 tracks' mono recordings on the host (`nudge_sim.cpp`'s rule);
 3. the chip (`nudge_chip.cpp`'s rule).
 
+**Result (2026-12-31): the retrained model stops at step 1, by 0.001. It isn't put on the chip.** Same 1,176 training songs; the held-out songs are 202, one fewer than before (its replay trips a rounding check in the harness). Both models scored on the same new rows:
+
+| | Needed | First model | Retrained |
+|---|---|---|---|
+| AUC, held-out songs | at least 0.900 | 0.899 | **0.899** [0.886, 0.911] |
+| Drums predicted, right as often | +0.05 | +0.193 | +0.189 |
+| Pattern lock, the 18 mono recordings on the host | +0.030, interval above 0 | +0.034 [+0.005, +0.066] | +0.037 [+0.010, +0.066] |
+| The 9 tracks that lock best | above -0.010 | -0.000 | +0.005 |
+
+- **The last two rows were run out of order,** in the same command as step 1, and don't count as a pass.
+- The 3 dB made no difference that can be told from noise, and more songs add little: 0.897 with 800, 0.899 with 1,176.
+- dnb-liquid still loses 0.09, techno-minimal-emotion 0.035 (0.06 with the first model).
+
 **Open, the owner's:** whether it may correct the lock's predictions on the ESP32-S3; whether a repeating hi-hat it predicts counts against it.
 
 **Owner, 2026-12-29:**
