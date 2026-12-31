@@ -266,6 +266,17 @@ public:
             out.print(F(",\"voteMemory\":"));   // its memory (VoteMemory.h): the setting votememory
             out.print(a.voteMemory);
         }
+#ifdef BLINKY_PLATFORM_ESP32S3
+        // The hit nudge (HitNudge.h, reported only): its network, one place's time a frame (mean, max us, 5 s), its bytes.
+        out.print(F(",\"nudgeModel\":\""));
+        out.print(HitNudgeModel::ID);
+        out.print(F("\",\"nudgeUs\":"));
+        out.print(a.getNudgeUs());
+        out.print(F(",\"nudgeMaxUs\":"));
+        out.print(a.getNudgeMaxUs());
+        out.print(F(",\"nudgeBytes\":"));
+        out.print(static_cast<uint32_t>(sizeof(AudioTracker::HitNudge)));
+#endif
         // The debug stream lines' cost to the task that writes them (core/diag/StreamCost.h): mean / max us per
         // line written over the last closed 5 s window of lines, fine cost clock. streamNn: `stream nn`'s line, on
         // the audio listener's task, in its step but in no tracker timer above; stream: `stream on`'s line, on

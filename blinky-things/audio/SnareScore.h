@@ -147,6 +147,11 @@ public:
     // The hit score's p of the last decided, scored candidate (the same features and z values under the hit weights,
     // C::hitWRaw / hitWZ / HIT_BIAS: any labelled kick or snare; plan §9, 2026-12-14). The pattern lock folds it.
     float pHit() const { return pHit_; }
+#ifdef BLINKY_PLATFORM_ESP32S3
+    // The same candidate's share of low energy and its strength, its spectral flux against the track's own (HitNudge.h).
+    float hitLow() const { return hitLow_; }
+    float hitStrength() const { return hitStrength_; }
+#endif
     bool lastEvent() const { return lastEvent_; }
     bool lastScored() const { return lastScored_; }  // the last decided candidate had z values (past the warm-up)
     uint32_t lastFrame() const { return lastN_; }    // its candidate frame (the caller's clock)
@@ -261,6 +266,11 @@ private:
     // state is the candidate's.
     float terms(uint8_t f, float x, bool anchor, float& h) {
         float t = 0.0f;
+#ifdef BLINKY_PLATFORM_ESP32S3
+        static_assert(C::zIdx(SnareFeat::FLUX) >= 0 && (C::rawIdx(SnareFeat::LOW_SHARE) >= 0 || C::zIdx(SnareFeat::LOW_SHARE) >= 0),
+                      "the hit nudge reads two features this score doesn't measure");
+        if (f == SnareFeat::LOW_SHARE) pend_.low = x;
+#endif
         const int r = C::rawIdx(f), j = C::zIdx(f);
         if (r >= 0) {
             t += C::wRaw(r) * x;
@@ -268,6 +278,9 @@ private:
         }
         if (j >= 0) {
             const float z = zOf(j, x);
+#ifdef BLINKY_PLATFORM_ESP32S3
+            if (f == SnareFeat::FLUX) pend_.strength = z;
+#endif
 #ifdef BLINKY_HOST_HARNESS
             debug.z[f] = z;
 #endif
@@ -398,6 +411,10 @@ private:
             const float hc = h > 30.0f ? 30.0f : (h < -30.0f ? -30.0f : h);
             pHit_ = 1.0f / (1.0f + exp2Fast(-hc * 1.44269504f));
             hitLate_ = h - pend_.hitLogit;
+#ifdef BLINKY_PLATFORM_ESP32S3
+            hitLow_ = pend_.low;   // kept here: the same step may start the next candidate
+            hitStrength_ = pend_.strength;
+#endif
             lastEvent_ = l >= C::LOGIT_TAU;
             hasP_ = true;
             scored_++;
@@ -437,10 +454,16 @@ private:
         float mAll = 0.0f, mNoise = 0.0f, mBody = 0.0f, dNoise1 = 0.0f;
         uint8_t stage = 0;
         bool anchor = false, scored = false;
+#ifdef BLINKY_PLATFORM_ESP32S3
+        float low = 0.0f, strength = 0.0f;
+#endif
     } pend_;
     bool pending_ = false;
     // outputs
     float p_ = 0.0f, logit_ = 0.0f, pHit_ = 0.0f, hitLate_ = 0.0f;
+#ifdef BLINKY_PLATFORM_ESP32S3
+    float hitLow_ = 0.0f, hitStrength_ = 0.0f;
+#endif
     bool hasP_ = false, lastEvent_ = false, lastScored_ = false;
     bool restart_ = false;   // newTrack() was called: the normaliser restarts at the next candidate (fills padding)
     uint32_t lastN_ = 0, decided_ = 0, scored_ = 0, events_ = 0, dropped_ = 0;

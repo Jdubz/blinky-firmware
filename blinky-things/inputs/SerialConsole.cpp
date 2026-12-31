@@ -729,7 +729,7 @@ bool SerialConsole::handleStreamCommand(const char* cmd) {
     if (strcmp(cmd, "stream on") == 0) {
         streamEnabled_ = true;
         streamPcm_ = false;
-        plRecordSent_ = false;
+        resendRecords();
         out_.println(F("OK"));
         return true;
     }
@@ -744,7 +744,7 @@ bool SerialConsole::handleStreamCommand(const char* cmd) {
 
     if (strcmp(cmd, "stream debug") == 0) {
         streamEnabled_ = true;
-        plRecordSent_ = false;
+        resendRecords();
         streamDebug_ = true;
         streamPcm_ = false;
         out_.println(F("OK debug"));
@@ -785,7 +785,7 @@ bool SerialConsole::handleStreamCommand(const char* cmd) {
 
     if (strcmp(cmd, "stream fast") == 0) {
         streamEnabled_ = true;
-        plRecordSent_ = false;
+        resendRecords();
         streamFast_ = true;
         streamPcm_ = false;
         out_.println(F("OK fast"));
@@ -2143,20 +2143,32 @@ void SerialConsole::streamTick() {
                     line.print(lv.predicted);
                     line.print(F(",\"sf\":"));
                     line.print(sf);
+                    struct ToLine {
+                        LineBuffer& l;
+                        void put(char c) { l.write(static_cast<uint8_t>(c)); }
+                    } toLine = {line};
                     PatternLockSignal::Record rec;
                     // false before the first report, or while the audio core is inside a report: the next line sends it
                     if (pl.record(rec) &&
                         (!plRecordSent_ || rec.cycle != plRecordCycle_ || rec.frame != plRecordFrame_)) {
-                        struct ToLine {
-                            LineBuffer& l;
-                            void put(char c) { l.write(static_cast<uint8_t>(c)); }
-                        } toLine = {line};
                         line.print(F(",\"plr\":"));
                         PatternLockSignal::writeRecord(rec, toLine);
                         plRecordCycle_ = rec.cycle;
                         plRecordFrame_ = rec.frame;
                         plRecordSent_ = true;
                     }
+#ifdef BLINKY_PLATFORM_ESP32S3
+                    // The hit nudge's report ("nud", HitNudge.h; reported only), once a cycle, when its places are done.
+                    AudioTracker::HitNudge::Report nud;
+                    if (audioCtrl_->getHitNudge().report(nud) &&
+                        (!nudgeSent_ || nud.cycle != nudgeCycle_ || nud.frame != nudgeFrame_)) {
+                        line.print(F(",\"nud\":"));
+                        AudioTracker::HitNudge::write(nud, toLine);
+                        nudgeCycle_ = nud.cycle;
+                        nudgeFrame_ = nud.frame;
+                        nudgeSent_ = true;
+                    }
+#endif
                 }
                 line.print(F(",\"sl\":{\"id\":"));
                 line.print(audioCtrl_->getActiveSlotId());
