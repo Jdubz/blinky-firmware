@@ -4933,6 +4933,27 @@ A step that fails is left out, and the plan says why. A gain isn't required: the
 
 Step 3's other condition holds: the tracker tests pass, noise and hats alone included. RhythmSignals 4,088 to 3,992 B, AudioTracker 60,008 to 59,968 B. Not run on a chip.
 
+### 5.3t One confidence, and the chip run of the single tracker (designed 2026-12-31, the owner's go-ahead; before any number of either)
+
+**The duplication.** Four values say how far to trust the pattern:
+
+- the pattern lock's evidence E over ln 99 (`plpConfidence`): the onset bias reads it;
+- the ACF peak's height, smoothed (`periodicityStrength`): the LEDs' `rhythmStrength`;
+- the trust Q, from the fold's peakiness and S3's `repPred`: reported, and the beat gate with `beatgatetrust` on (off);
+- the fold's peakiness: Q's input, reported.
+
+§5.3r's condition 2 is met: E orders the cycles better than Q (+0.150 [+0.017, +0.343]).
+
+**The change.** E / ln 99 is the only confidence. Q, its fitted maps, the peakiness, `beatTrust`, `beatGate` and `beatgatetrust` go, and with them the two host-only switches that read Q and were not adopted (4b's slot cache, 4d's bias). The LEDs' `rhythmStrength` becomes E / ln 99 x presence if the rule below allows it. S1's lock support, S2's agreement and S3's `repPred` measure the period and the kick memory, not the pattern in use: they stay, reported. The parked nudge model gets "not measured" for Q and peakiness, a value it was trained with; it is to be retrained anyway.
+
+**The rule.** §5.3r's measurement, on this branch's build, both chips' host builds:
+
+1. `rhythmStrength` reads E if E - `periodicityStrength` has a 95% interval whose lower end is above -0.05. Otherwise it stays as it is and the plan says so.
+2. Reported beside it, deciding nothing: how often Water's gate (0.3) and Fire's (0.5) are open under each, and how well the lock predicts while they are.
+3. Hits, the lock and every other output are byte-identical to the branch before. The chip run below then holds for this step too.
+
+**The chip run** (#670 to #674 at a3703370, the box, mono, 18 reviews x 2 plays, both chips) against the 2026-12-31 run of 00c716af (3 plays; the same firmware as staging's before this stack). Paired over the tracks, each chip: drum F and PL_f may not lose by more than 0.01 on the mean, nor have an interval wholly below 0. No late LED frame, no audio overrun, no `[ASSERT]`. `rep`, `repS`, kick and snare recall are reported.
+
 ### 5.4 Loops: each one and why it is safe
 
 | Loop | Path | Type | Why it can't run away | Tested by |
