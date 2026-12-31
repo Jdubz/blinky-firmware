@@ -121,6 +121,11 @@ public:
     bool fill() const { return fill_; }
     // The bar the predictor folds on for a tracker cycle of periodF frames.
     static float barF(float periodF) { return periodF * (float)barMultiple(periodF); }
+#ifdef BLINKY_HOST_HARNESS
+    // The bar's estimate the peak rule reads (nb bins in 0-1, bin j at j / nb of the bar from the cycle's start), when a
+    // cycle has one: the host harness's --nudge-dump.
+    static inline void (*estimateHook)(const float* a, int nb) = nullptr;
+#endif
 
     // --- feeding ---
     // Every frame, before any event of that frame: the ring moves to `frame` (frames it skips are empty).
@@ -566,6 +571,9 @@ private:
         uint8_t mb[MASK_BYTES];
         memset(mb, 0, MASK_BYTES);
         shape(a, b, nbBar, (int32_t)barQ, mb);
+#ifdef BLINKY_HOST_HARNESS
+        if (estimateHook) estimateHook(a, nbBar);
+#endif
         // each bar bin before the cycle's own period, on the cycle's nearest bin (the last for one within half a bin
         // of the end), valued by its highest bar bin (b, free once shape() has read it)
         for (int j = 0; j < nbBar; j++) {

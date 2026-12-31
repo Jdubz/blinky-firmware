@@ -929,6 +929,56 @@ jobs:
           fi
         done
 
+    # The hit nudge model's training rows (docs/HIT_NUDGE_DESIGN_2026_12.md; tests/tracker/nudge_rows.h): known answers
+    # by construction under UBSan + ASan, each must-fail mutant (NR_MUTANT 1-9), the harness's dump read back by the tool.
+    - name: Hit nudge training rows, tests and mutants (nudge_rows.h, nudge_data.cpp)
+      run: |
+        F="-std=c++17 -Wall -Wextra -Werror -Wno-psabi -Icorpus/cpp -Itests/tracker"
+        g++ $F -O1 -g -fsanitize=undefined,address -no-pie -fno-sanitize-recover=all tests/tracker/test_nudge_rows.cpp \
+          -o build/test_nudge_rows
+        build/test_nudge_rows
+        for m in 1 2 3 4 5 6 7 8 9; do
+          g++ $F -O1 -DNR_MUTANT=$m tests/tracker/test_nudge_rows.cpp -o build/test_nudge_rows_m$m
+          if build/test_nudge_rows_m$m > build/nr_mutant_$m.txt; then
+            echo "mutant $m passed the tests: they don't catch it"; exit 1
+          fi
+        done
+        g++ $F -O2 -DBLINKY_HOST_HARNESS -DARDUINO_ARCH_NRF52 -DBLINKY_PLATFORM_NRF52840 -Iblinky-simulator/include \
+          tests/tracker/nudge_data.cpp -o build/nudge_data
+
+    # The hit nudge model's go or no-go (tests/tracker/nudge_judge.h, the rule written before any training): known answers,
+    # each must-fail mutant (NJ_MUTANT 1-6), and the program compiled.
+    - name: Hit nudge verdict, tests and mutants (nudge_judge.h, nudge_judge.cpp)
+      run: |
+        F="-std=c++17 -Wall -Wextra -Werror -Wno-psabi -Icorpus/cpp -Itests/tracker"
+        g++ $F -O1 -g -fsanitize=undefined,address -no-pie -fno-sanitize-recover=all tests/tracker/test_nudge_judge.cpp \
+          -o build/test_nudge_judge
+        build/test_nudge_judge
+        for m in 1 2 3 4 5 6; do
+          g++ $F -O1 -DNJ_MUTANT=$m tests/tracker/test_nudge_judge.cpp -o build/test_nudge_judge_m$m
+          if build/test_nudge_judge_m$m > build/nj_mutant_$m.txt; then
+            echo "mutant $m passed the tests: they don't catch it"; exit 1
+          fi
+        done
+        g++ $F -O2 tests/tracker/nudge_judge.cpp -o build/nudge_judge
+
+    # The hit nudge model's say on the lock's predictions, and its simulation on the recordings (tests/tracker/nudge_apply.h,
+    # nudge_sim.cpp; the recordings aren't here, so the simulation is only built): known answers, then each must-fail mutant (NA_MUTANT 1-5).
+    - name: Hit nudge say, tests and mutants (nudge_apply.h, nudge_sim.cpp)
+      run: |
+        F="-std=c++17 -Wall -Wextra -Werror -Wno-psabi -Icorpus/cpp -Itests/tracker"
+        g++ $F -O1 -g -fsanitize=undefined,address -no-pie -fno-sanitize-recover=all tests/tracker/test_nudge_apply.cpp \
+          -o build/test_nudge_apply
+        build/test_nudge_apply
+        for m in $(seq 1 5); do
+          g++ $F -O1 -DNA_MUTANT=$m tests/tracker/test_nudge_apply.cpp -o build/test_nudge_apply_m$m
+          if build/test_nudge_apply_m$m > build/na_mutant_$m.txt 2>&1; then
+            echo "mutant $m passed the tests: they don't catch it"; exit 1
+          fi
+        done
+        g++ $F -O2 -pthread -DBLINKY_HOST_HARNESS -DARDUINO_ARCH_NRF52 -DBLINKY_PLATFORM_NRF52840 \
+          -Iblinky-simulator/include -Iblinky-things tests/tracker/nudge_sim.cpp -o build/nudge_sim
+
     # The host studies' cycle placement and statistics (pl_cycles.h, study_stats.h) against known answers at -O0, -O2 and
     # under UBSan + ASan, every must-fail mutant (PLS_MUTANT 1-7, 12, 13: the lag's sign, bins at j P / (n + 1), BH
     # without the sort, the bootstrap unpaired, the 60 fps clock, back ignored, a one-sided p, the fold from the signal's
