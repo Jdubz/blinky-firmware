@@ -9,9 +9,8 @@
 // Output: CSV, one row per simulated loop iteration:
 //   t_ms,phase,plp_pulse,pulse,onset,beat_count,bpm,period_f,rhythm,frames,level,energy,
 //   plp_conf,plp_value,act   (pattern-bias inputs and picker activation, #340)
-//   periodicity,acf_peak,reliability,nn_agree,source,slot,accent_phase,pattern_len
+//   periodicity,acf_peak,source,accent_phase,pattern_len
 //            (the tracker's confidences and their context, coupled-rhythm plan phase 1)
-//   ..., slot_resets   (the last column: slot-cache resets on a tempo jump so far, plan 11)
 // --pattern-dump=PATH: at each phase wrap, t_ms,period_f,len and the accent-aligned pattern (len values).
 // --s3-dump=PATH: at each RhythmSignals cycle call (plan 4.7, S3's section memory), after it:
 //   frame,back,period,s3_active,nb,s3_cycle|S3's alpha (nb Q8 ints);S3's beta (nb Q8 ints): the exact counts.
@@ -427,10 +426,9 @@ void stepFull() {
 // ---- The phase filter's inputs (--phase-trace=PATH, plan 4.17) ----
 // What a second phase estimate beside today's reads of the tracker, in the order it happens, on RhythmSignals' clock:
 //   D,frame,target,periodF,jump      each applied decision (after today's phase correction)
-//   A,frame,bin0,rotated,n,p0..      each PLP analysis that wrote the pattern (bin0: the frame where bin 0 sits)
-//   S,frame,n,p0..                   each slot check (it may blend a cached pattern in)
+//   A,frame,bin0,frames,n,p0..       each cycle's pattern (bin0: the frame where bin 0 sits; frames: what it covers)
 //   F,frame,phase,periodF,kicks      the end of every spectral frame: today's phase and period, the kick events so far
-// D and A lines of a frame come before its F line; S lines after the F line of the update's last frame.
+// D and A lines of a frame come before its F line.
 namespace PhaseTrace {
 FILE* out = nullptr;
 const AudioTracker* tracker = nullptr;
@@ -1865,11 +1863,11 @@ int main(int rawArgc, char** rawArgv) {
     FILE* out = std::fopen(argv[2], "w");
     if (!out) { std::perror(argv[2]); return 1; }
     std::fprintf(out, "t_ms,phase,plp_pulse,pulse,onset,beat_count,bpm,period_f,rhythm,frames,level,energy,"
-                      "plp_conf,plp_value,act,periodicity,acf_peak,reliability,nn_agree,"
-                      "source,slot,accent_phase,pattern_len,plp_phase,"
+                      "plp_conf,plp_value,act,periodicity,acf_peak,"
+                      "source,accent_phase,pattern_len,plp_phase,"
                       "lock_period,lock_support,agree,agree_lock,rep_pred,rep_n,peakiness,beat_trust,beat_gate,"
                       "kick_conf_share,kick_p_db,snare_decided,snare_events,snare_p,"
-                      "slot_resets,pl_lock,pl_hits,pl_n,pl_next,pl_nmask,sync,sync_dph,ver_p,tatum,tatum_ok,agree_t,duck,pump,onsets\n");
+                      "pl_lock,pl_hits,pl_n,pl_next,pl_nmask,sync,sync_dph,ver_p,tatum,tatum_ok,agree_t,duck,pump,onsets\n");
 
     HostTime time;
     HostPdm pdm;
@@ -2343,8 +2341,8 @@ int main(int rawArgc, char** rawArgv) {
         }
         uint32_t frames = tracker.getSpectral().getFrameCount();
         std::fprintf(out, "%.3f,%.5f,%.4f,%.4f,%.4f,%u,%.2f,%.3f,%.4f,%u,%.4f,%.4f,%.4f,%.4f,%.4f,"
-                          "%.4f,%.4f,%.4f,%.4f,%d,%d,%.4f,%d,%.5f,%.3f,%.4f,%.4f,%.4f,%.4f,%.3f,%.4f,%.4f,%.4f,"
-                          "%.4f,%.4f,%u,%u,%.4f,%u,%d,%d,%d,%.3f,%d,%.5f,%.4f,%.5f,%.5f,%.0f,%.4f,%.4f,%.0f,%s\n",
+                          "%.4f,%.4f,%d,%.4f,%d,%.5f,%.3f,%.4f,%.4f,%.4f,%.4f,%.3f,%.4f,%.4f,%.4f,"
+                          "%.4f,%.4f,%u,%u,%.4f,%d,%d,%d,%.3f,%d,%.5f,%.4f,%.5f,%.5f,%.0f,%.4f,%.4f,%.0f,%s\n",
                      time.us / 1000.0, c.phase, c.plpPulse, c.pulse,
                      c.onset, tracker.getBeatCount(),  // delivered (gated) onset, as generators see it
                      tracker.getCurrentBpm(), tracker.getPlpPeriodF(), c.rhythmStrength,
@@ -2353,9 +2351,8 @@ int main(int rawArgc, char** rawArgv) {
                      // pattern at the current phase (bias = 1 + onsetPatternBias * conf * (1 - value)
                      // above conf 0.3), and the picker's activation (#340).
                      tracker.getPlpConfidence(), tracker.getPlpPulseValue(), tracker.getOnsetActivation(),
-                     tracker.getPeriodicityStrength(), tracker.getAcfPeakStrength(), tracker.getPlpReliability(),
-                     tracker.getPlpNNAgreement(), tracker.getPlpBestSource(),
-                     tracker.getActiveSlotId(), tracker.getPlpAccentPhase(), tracker.getPlpPatternLen(),
+                     tracker.getPeriodicityStrength(), tracker.getAcfPeakStrength(), tracker.getPlpBestSource(),
+                     tracker.getPlpAccentPhase(), tracker.getPlpPatternLen(),
                      tracker.getPlpPhase(),
                      rsv(rs.lockPeriod() > 0.0f, rs.lockPeriod()), rsv(rs.hasLockSupport(), rs.lockSupport()),
                      rsv(rs.hasAgree(), rs.agree()), rsv(rs.hasAgreeLock(), rs.agreeLock()),
@@ -2364,7 +2361,7 @@ int main(int rawArgc, char** rawArgv) {
                      rsv(rs.kickEvidence().hasConf(), rs.kickEvidence().conf()),
                      rsv(rs.kickEvidence().hasLast(), rs.kickEvidence().lastPDb()),
                      rs.snare().decided(), rs.snare().events(), rsv(rs.snare().hasP(), rs.snare().p()),
-                     static_cast<unsigned>(tracker.getSlotResetCount()), pl.locked() ? 1 : 0, pl.hits(),
+                     pl.locked() ? 1 : 0, pl.hits(),
                      pl.historyLength(), rsv(haveNext, next), pl.predictedCount(),
                      rsv(rs.hasSync(), rs.sync()), rsv(rs.hasSync(), rs.syncPhaseMs()),
                      rsv(rs.hasVerify(), rs.verifyP()), rsv(rs.hasTatum(), rs.tatum()),

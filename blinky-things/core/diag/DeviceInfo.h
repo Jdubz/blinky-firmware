@@ -165,8 +165,8 @@ public:
             out.print(a.getSpectral().getOnsetUs());
             out.print(F(",\"onsetMaxUs\":"));
             out.print(a.getSpectral().getOnsetMaxUs());
-            // Tempo analysis cost, mean and max over the last closed 5 s window. acf / plp: one
-            // decision's ACF work and its PLP (every acfPeriodMs, spread over that cycle's
+            // Tempo analysis cost, mean and max over the last closed 5 s window. acf: one
+            // decision's ACF work (every acfPeriodMs, spread over that cycle's
             // frames). acfSlice: all tempo work in one spectral frame, i.e. what one loop
             // iteration carries (compare maxFrameMs). acfStage: per stage, in AcfStage order
             // [linearize, pass1, sync, pass2, refine, accent, update]; update is per frame
@@ -175,10 +175,6 @@ public:
             out.print(a.getAcfUs());
             out.print(F(",\"acfMaxUs\":"));
             out.print(a.getAcfMaxUs());
-            out.print(F(",\"plpUs\":"));
-            out.print(a.getPlpUs());
-            out.print(F(",\"plpMaxUs\":"));
-            out.print(a.getPlpMaxUs());
             out.print(F(",\"acfSliceUs\":"));
             out.print(a.getAcfSliceUs());
             out.print(F(",\"acfSliceMaxUs\":"));

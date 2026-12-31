@@ -147,7 +147,9 @@ public:
     //   default 7 -> 8 (its ODF has another scale). Same layout: the bump
     //   only makes stored settings take the new default.
     // Version 101: fluxDelta (a fixed 8) becomes fluxPeakWeight (OnsetPeakLevel.h); same layout, another meaning
-    static const uint8_t SETTINGS_VERSION = 101;
+    // Version 102: one pattern tracker. StoredTrackerParams drops plpActivation, plpConfAlpha, plpNovGain, plpSignalFloor,
+    //   plpVarianceSens and the pattern slots' five.
+    static const uint8_t SETTINGS_VERSION = 102;
 
     // Fields ordered by size to minimize padding (floats, uint16, uint8/int8)
     struct StoredFireParams {
@@ -244,11 +246,6 @@ public:
         float activationThreshold;
 
         // PLP (Predominant Local Pulse) — v79, replaces PLL
-        float plpActivation;
-        float plpConfAlpha;
-        float plpNovGain;
-        float plpSignalFloor;       // v81
-        float plpVarianceSens;      // v92: epoch-fold variance suppression
         float plpDecayRate;         // v93: epoch-fold recency decay
 
         // Spectral flux contrast
@@ -273,13 +270,6 @@ public:
         float bassFluxWeight;
         float midFluxWeight;
         float highFluxWeight;
-
-        // Pattern slot cache (v82, replaces v77 pattern memory)
-        float slotSwitchThreshold;
-        float slotNewThreshold;
-        float slotUpdateRate;
-        float slotSaveMinConf;
-        float slotSeedBlend;
     };
 
     struct ConfigData {
@@ -313,8 +303,8 @@ public:
     static_assert(sizeof(StoredMicParams) == 8,
         "StoredMicParams size changed! Increment SETTINGS_VERSION and update assertion. (8 bytes = 2 floats — v98 removes noiseGate)");
     // (StoredMusicParams static_assert removed v76 — struct deleted)
-    static_assert(sizeof(StoredTrackerParams) == 104,
-        "StoredTrackerParams size changed! Increment SETTINGS_VERSION and update assertion. (104 bytes = 23 floats + 1 uint16 + padding — v99 SuperFlux picker)");
+    static_assert(sizeof(StoredTrackerParams) == 64,
+        "StoredTrackerParams size changed! Increment SETTINGS_VERSION and update assertion. (64 bytes = 15 floats + 1 uint16 + padding)");
     // (StoredBandFluxParams static_assert removed v67 — struct removed)
     static_assert(sizeof(StoredDeviceConfig) <= 160,
         "StoredDeviceConfig size changed! Increment DEVICE_VERSION and update assertion. (Limit: 160 bytes)");

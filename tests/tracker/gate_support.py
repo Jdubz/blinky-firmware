@@ -138,7 +138,7 @@ OFFSET_SEARCH_S = np.arange(-0.100, 0.1001, 0.004)   # the cross-check's grid (t
 NULL_DRAWS = 20
 
 
-ROW_SIGNALS = ["plp_conf", "rhythm", "periodicity", "acf_peak", "reliability", "nn_agree"]  # beatStability retired (phase 1)
+ROW_SIGNALS = ["plp_conf", "rhythm", "periodicity", "acf_peak"]  # beatStability retired (phase 1)
 
 
 # The firmware's coupled-rhythm signals (plan phase 3), when the harness writes them.
@@ -217,14 +217,20 @@ def tracker_cycles(sig_path: Path) -> list[TrackerCycle]:
 def cycle_predictions(cycles: list[TrackerCycle]) -> list[tuple[float, float, np.ndarray]]:
     """The one placement of a T3 prediction (T3 and its horizons come through here): per tracker cycle (start s,
     period s, the times it predicts in its own cycle), on the harness clock. A cycle predicts its own pattern's peaks
-    (local maxima >= PEAK_MIN) at bin / bins of the cycle from its start."""
+    (local maxima >= PEAK_MIN) at bin / bins of what it covers, the bar from the cycle's start: a whole number of
+    cycles, of which the first is this one's."""
     if any(not isinstance(c, TrackerCycle) for c in cycles):
         raise TypeError("T3's cycles are the tracker's reports (tracker_cycles), not pattern-dump wraps")
-    return [(c.start, c.period_s, place(c.start, c.period_s, peaks(c.pattern), len(c.pattern))) for c in cycles]
+    out = []
+    for c in cycles:
+        bar_s = max(1, round(len(c.pattern) / c.period_f)) * c.period_s
+        at = place(c.start, bar_s, peaks(c.pattern), len(c.pattern))
+        out.append((c.start, c.period_s, at[at < c.start + c.period_s]))
+    return out
 
 
 def place(start: float, period_s: float, bins, nb: int) -> np.ndarray:
-    """Predicted bins of a cycle as times: bin b of nb sits b / nb of the period after the start (bin 0 = the start,
+    """Predicted bins as times: bin b of nb sits b / nb of the period they cover after the start (bin 0 = the start,
     the accent). The one placement every T3 uses (cycle_predictions)."""
     return start + np.asarray(bins, float) / max(1, nb) * period_s
 
@@ -489,7 +495,6 @@ def score_windows(rows: np.ndarray, cycles: list[TrackerCycle], kicks: np.ndarra
         lock_ok[np.isfinite(lp)] = hit[np.isfinite(lp)]
     per = rows["periodicity"]
     sig_rows["presence"] = np.where(per > 1e-6, rows["rhythm"] / np.maximum(per, 1e-6), np.nan)
-    sig_rows["slot_active"] = (rows["slot"] >= 0).astype(float)
     pat_t = np.array([c[0] - lag for c in placed]) if placed else np.zeros(0)
     pat_peaky = np.array([1.0 - float(c.pattern.mean()) if len(c.pattern) else np.nan for c in cycles])
 
@@ -985,7 +990,7 @@ def base_args(d: Path) -> tuple[list[str], dict]:
 
 def read_phase_trace(path: Path) -> list[tuple]:
     """--phase-trace lines in order: ("F", frame, phase, periodF, kicks), ("D", frame, target, periodF, jump),
-    ("A", frame, bin0, rotated, pattern), ("S", frame, pattern)."""
+    ("A", frame, bin0, frames, pattern)."""
     out = []
     for line in Path(path).read_text().splitlines():
         v = line.split(",")
@@ -996,10 +1001,7 @@ def read_phase_trace(path: Path) -> list[tuple]:
             out.append(("D", f, float(v[2]), float(v[3]), float(v[4]) != 0.0))
         elif k == "A":
             n = int(v[4])
-            out.append(("A", f, float(v[2]), float(v[3]) != 0.0, np.array(v[5:5 + n], float)))
-        elif k == "S":
-            n = int(v[2])
-            out.append(("S", f, np.array(v[3:3 + n], float)))
+            out.append(("A", f, float(v[2]), float(v[3]), np.array(v[5:5 + n], float)))
         else:
             raise ValueError(f"unknown phase-trace line: {line[:40]}")
     return out
@@ -1009,32 +1011,25 @@ def read_phase_trace(path: Path) -> list[tuple]:
 
 
 def pattern_check(run: Run, phase: list) -> dict:
-    """At each of today's cycle calls (frame f), the phase trace's pattern then (its last A or S line stamped before f)
-    against the signals trace's P call before the C call (before the first analysis, the tracker's initial pattern: all
-    zeros): {"cycles", "mismatches", "first"}."""
-    k = 0
-    timeline = [(r[1], r[4] if r[0] == "A" else r[2]) for r in phase if r[0] in ("A", "S")]
-    cur = None             # before the first analysis the tracker holds its initial pattern, all zeros (no peaks)
-    want, prev = [], None
+    """The phase trace's patterns (its A lines, in order) against the signals trace's: each P call and the C call of the
+    same cycle. An A line is right when its pattern is the P call's, its bin 0 the cycle's start (frame - back) and its
+    frames a whole number of the cycle's periods: {"cycles", "patterns", "mismatches", "first"}."""
+    want, prev, cycles = [], None, 0
     for kind, ins, _ in run.trace:
-        if kind == "P":
-            prev = np.asarray(ins, float)
-        elif kind == "C":
-            want.append((int(ins[0]), prev if prev is not None else np.zeros(0)))
-            prev = None
-        else:
-            prev = None
-    bad, first = 0, None
-    for f, p in want:
-        while k < len(timeline) and timeline[k][0] < f:
-            cur = timeline[k][1]
-            k += 1
-        same = (not np.any(p)) if cur is None else (len(cur) == len(p) and np.array_equal(np.float32(cur), np.float32(p)))
-        if not same:
+        if kind == "C":
+            cycles += 1
+            if prev is not None:
+                want.append((ins[0] - ins[1], ins[2], prev))
+        prev = np.asarray(ins, float) if kind == "P" else None
+    got = [r for r in phase if r[0] == "A"]
+    bad, first = abs(len(want) - len(got)), None
+    for (start, period, p), (_, f, bin0, frames, q) in zip(want, got):
+        n = round(frames / period)
+        if not (len(p) == len(q) and np.array_equal(np.float32(p), np.float32(q)) and abs(bin0 - start) < 1e-3
+                and n >= 1 and abs(frames - n * period) < 1e-2):
             bad += 1
-            if first is None:
-                first = f
-    return {"cycles": len(want), "mismatches": bad, "first": first}
+            first = f if first is None else first
+    return {"cycles": cycles, "patterns": len(got), "mismatches": bad, "first": first}
 
 
 # --- the hi-hat grid's harness runs (--tatum-filter) ---------------------------------------------------------------------

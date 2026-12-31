@@ -2,8 +2,6 @@
 #include "../types/BlinkyAssert.h"
 #include "../types/FiniteBits.h"
 #include "HostCostHook.h"
-#include "BpmJump.h"
-#include "SeedTemplates.h"
 #include "FoldLinear.h"
 #include "PatternBias.h"
 #include <math.h>
@@ -24,10 +22,6 @@ static void* externalRam(size_t bytes) { return heap_caps_malloc(bytes, MALLOC_C
 // PULSE_MIN_LEVEL=0.03, PULSE_ONSET_FLOOR=0.1
 
 static constexpr float TWO_PI_F = 6.28318530718f;
-
-// Cold-start template bank (SeedTemplates.h): used ONLY for 1-bar seeding
-// during cold start, not for runtime matching or caching.
-static_assert(SLOT_BINS == SEED_TEMPLATE_BINS, "SLOT_BINS must match SEED_TEMPLATE_BINS for cosine similarity");
 
 static inline float clampf(float v, float lo, float hi) {
     if (v < lo) return lo;
@@ -87,7 +81,6 @@ bool AudioTracker::begin(uint32_t sampleRate) {
     // instant triggers on first update (nowMs >> 0 would fire immediately)
     uint32_t now = time_.millis();
     onsetDensityWindowStart_ = now;
-    resetSlots();
 
     return true;
 }
@@ -111,20 +104,6 @@ void AudioTracker::end() {
 
 int AudioTracker::getHwGain() const {
     return mic_.getHwGain();
-}
-
-void AudioTracker::resetSlots() {
-    for (int i = 0; i < SLOT_COUNT; i++) {
-        memset(slots_[i].bins, 0, sizeof(slots_[i].bins));
-        slots_[i].confidence = 0.0f;
-        slots_[i].totalBars = 0;
-        slots_[i].age = 0;
-        slots_[i].valid = false;
-        slots_[i].seeded = false;
-    }
-    memset(currentDigest_, 0, sizeof(currentDigest_));
-    activeSlot_ = -1;
-    lastSlotCheckBeat_ = 0;
 }
 
 uint32_t AudioTracker::discardSetupBacklog() {
@@ -276,25 +255,7 @@ const AudioControl& AudioTracker::update(float dt) {
     // song as fast or faster (2.1-12.0 s vs 2.7-12.3 s). When music stops,
     // rhythm confidence falls as the analysis buffers fill with room noise.
 
-    // Smoothed normalized level for PLP confidence gating (~1 s EMA). A
-    // single instantaneous sample often lands in the sidechain dip between
-    // kicks and reads ~0, repeatedly collapsing confidence.
-    {
-        float a = 1.0f - expf(-dt / 1.0f);
-        levelEnv_ += a * (mic_.getLevel() - levelEnv_);
-    }
-
-    // 4. Pattern slot cache: check every bar (4 beats)
-    if ((beatCount_ & 3) == 0 && beatCount_ != lastSlotCheckBeat_) {
-        lastSlotCheckBeat_ = beatCount_;
-        if (plpConfidence_ > 0.1f) {
-#ifdef BLINKY_HOST_HARNESS
-            if (phaseTraceHook_) phaseTraceHook_(phaseTraceCtx_, 'S', signalFrame_, nullptr, 0, plpPattern_, plpPatternLen_);
-#endif
-        }
-    }
-
-    // 5. Output synthesis
+    // 4. Output synthesis
     synthesizeOutputs(dt, nowMs);
 
     if (framesThisUpdate_ > 0) updateCost_.add(costUs(costNow() - updateStartTicks_), time_.millis());
@@ -410,7 +371,7 @@ void AudioTracker::processFrame(bool mayRunExpensive, float elapsedFrames) {
     addOssSample(bassContrast);
     pushRhythmSample(0, bassContrast);
 
-    // Bass energy (PLP dual-source AND energy synthesis). Mel bands 0-5
+    // Bass energy (an ACF source and energy synthesis). Mel bands 0-5
     // cover the bass region (mel band indices, not FFT bins).
     const float* mel = spectral_.getBassMelBands();  // member array, never null
     cachedBassEnergy_ = 0.0f;
@@ -449,7 +410,7 @@ void AudioTracker::processFrame(bool mayRunExpensive, float elapsedFrames) {
     // (its frame's end, where S5 places it too).
     if (rhythmSignals_.kickEvents() != kicksBefore) phaseS5Event();
 
-    // --- ACF period detection + PLP pattern analysis, cadence in frames ---
+    // --- ACF period detection, cadence in frames ---
     // Warmup: 100 frames (1.6 s); ACF_MAX_LAG (80) is the hard minimum.
     // A decision starts every acfPeriodFrames and is spread over that cycle
     // (runAcfJob), so no single frame carries the whole analysis.
@@ -475,8 +436,7 @@ void AudioTracker::processFrame(bool mayRunExpensive, float elapsedFrames) {
         const int pending = acfTable_[0].pending();
         if (pending > 0) {
             const uint32_t tu = costNow();
-            // Up to 3 per frame, 1 in the frame that runs PLP (the heaviest
-            // step), all before a snapshot.
+            // Up to 3 per frame, all before a snapshot.
             const int n = startDecision ? -1 : 3;
             for (int src = 0; src < 3; src++) acfTable_[src].applyPending(n);
             acfTablesChanged();
@@ -585,11 +545,11 @@ void AudioTracker::acfTablesChanged() {
 }
 
 // Copy a circular buffer's last `count` samples, oldest first (two runs, no
-// modulo per element; also into out2 if given), and return their float sum
+// modulo per element), and return their float sum
 // in that order: the same sum the mean-subtraction loop used to take. One
 // pass, and not a plain copy, so it is not turned into a memcpy call
 // (newlib-nano's is the size-optimized byte loop).
-static float linearizeRing(const float* ring, int size, int writeIdx, int count, float* out, float* out2) {
+static float linearizeRing(const float* ring, int size, int writeIdx, int count, float* out) {
     const int start = (writeIdx - count + size) % size;
     const int first = (size - start < count) ? size - start : count;
     float sum = 0.0f;
@@ -597,13 +557,11 @@ static float linearizeRing(const float* ring, int size, int writeIdx, int count,
     for (int i = 0; i < first; i++) {
         const float v = src[i];
         out[i] = v;
-        if (out2) out2[i] = v;
         sum += v;
     }
     for (int i = first; i < count; i++) {
         const float v = ring[i - first];
         out[i] = v;
-        if (out2) out2[i] = v;
         sum += v;
     }
     return sum;
@@ -615,38 +573,35 @@ void AudioTracker::runAcfJob(bool finishAll) {
     //   k = 0        snapshot + pass 1 + candidates (acfSnapshot, already run)
     //   k = 1..G     pass 2, a third of the candidates each (at P >= 6)
     //   k = G + 1    refinement + accent fold: the decision is applied
-    //   k = G + 2    PLP
     // Each slot is clamped to P - 1, so a decision always finishes inside its
     // own cycle (P = 1 runs everything in the snapshot frame, as before).
     // The table is held at the snapshot until the decision is applied, then
     // catches up (processFrame). Typical device cost per frame at P = 6
     // (14 candidates): ~1.6 ms at k = 0 (catch-up, linearize, pass 1,
-    // syncopation), ~0.8 ms at k = 1..3, ~1.1 ms at k = 4, PLP (1-2 ms) at
-    // k = 5; the whole decision was 17-19.5 ms in one frame before.
+    // syncopation), ~0.8 ms at k = 1..3, ~1.1 ms at k = 4; the whole decision was
+    // 17-19.5 ms in one frame before.
     const int k = finishAll ? 1 << 20 : acfJobOffset_;
     const int last = acfJobPeriodFrames_ - 1;
     auto slot = [last](int s) { return s < last ? s : last; };
-    if (!acfJobDecided_) {
-        for (int g = 0; g < acfJobGroups_; g++) {
-            if (slot(1 + g) > k) break;
-            const int groupEnd = (acfNumCands_ * (g + 1)) / acfJobGroups_;
-            if (groupEnd > acfNextCand_) {
-                const uint32_t t0 = costNow();
-                acfScoreCandidates(groupEnd);
-                const uint32_t dt = costNow() - t0;
-                acfJobPass2Ticks_ += dt;
-                acfJobTicks_ += dt;
-            }
+    for (int g = 0; g < acfJobGroups_; g++) {
+        if (slot(1 + g) > k) break;
+        const int groupEnd = (acfNumCands_ * (g + 1)) / acfJobGroups_;
+        if (groupEnd > acfNextCand_) {
+            const uint32_t t0 = costNow();
+            acfScoreCandidates(groupEnd);
+            const uint32_t dt = costNow() - t0;
+            acfJobPass2Ticks_ += dt;
+            acfJobTicks_ += dt;
         }
-        if (slot(acfJobGroups_ + 1) <= k) {
-            const uint32_t nowMs = time_.millis();
-            acfStageCost_[ACF_STAGE_PASS2].add(costUs(acfJobPass2Ticks_), nowMs);
-            acfDecide();
-            acfJobActive_ = false;
-            const uint32_t acfUs = costUs(acfJobTicks_);
-            acfCost_.add(acfUs, time_.millis());
-            lastAcfDurationMs_ = acfUs / 1000;  // Profile: ACF only ([FPS] log)
-        }
+    }
+    if (slot(acfJobGroups_ + 1) <= k) {
+        const uint32_t nowMs = time_.millis();
+        acfStageCost_[ACF_STAGE_PASS2].add(costUs(acfJobPass2Ticks_), nowMs);
+        acfDecide();
+        acfJobActive_ = false;
+        const uint32_t acfUs = costUs(acfJobTicks_);
+        acfCost_.add(acfUs, time_.millis());
+        lastAcfDurationMs_ = acfUs / 1000;  // Profile: ACF only ([FPS] log)
     }
     acfJobOffset_++;
 }
@@ -695,15 +650,14 @@ void AudioTracker::acfSnapshot(int periodFrames) {
     acfSnapCount_[1] = bassCount_;
     acfSnapCount_[2] = nnCount_;
 
-    // Linearize all source circular buffers into class members. The raw
-    // OSS copy (epochFoldLinear_) is the PLP epoch-fold source.
+    // Linearize all source circular buffers into class members.
     float sums[3];
-    sums[0] = linearizeRing(ossBuffer_, OSS_BUFFER_SIZE, ossWriteIdx_, ossCount_, ossLinear_, nullptr);
-    sums[1] = linearizeRing(bassBuffer_, BASS_BUFFER_SIZE, bassWriteIdx_, bassCount_, bassLinear_, nullptr);
-    sums[2] = linearizeRing(nnOnsetBuffer_, NN_BUFFER_SIZE, nnWriteIdx_, nnCount_, nnLinear_, nullptr);
+    sums[0] = linearizeRing(ossBuffer_, OSS_BUFFER_SIZE, ossWriteIdx_, ossCount_, ossLinear_);
+    sums[1] = linearizeRing(bassBuffer_, BASS_BUFFER_SIZE, bassWriteIdx_, bassCount_, bassLinear_);
+    sums[2] = linearizeRing(nnOnsetBuffer_, NN_BUFFER_SIZE, nnWriteIdx_, nnCount_, nnLinear_);
 
     // Mean-subtract each source IN-PLACE (removes DC for clean epoch folds).
-    // NOTE: pass 2, the accent fold and updatePlpAnalysis() read these.
+    // NOTE: pass 2 and the accent fold read these.
     float* sources[3] = { ossLinear_, bassLinear_, nnLinear_ };
     const int* sourceCounts = acfSnapCount_;
     for (int src = 0; src < 3; src++) {
@@ -1044,7 +998,6 @@ void AudioTracker::acfSnapshot(int periodFrames) {
 #endif
 
     acfJobActive_ = true;
-    acfJobDecided_ = false;
     acfJobOffset_ = 0;
     acfJobPeriodFrames_ = periodFrames;
     int groups = periodFrames - 3;
@@ -1575,13 +1528,6 @@ void AudioTracker::acfDecide() {
     newBpm = clampf(newBpm, bpmMin, bpmMax);
     bpm_ = bpm_ * tempoSmoothing + newBpm * (1.0f - tempoSmoothing);
 
-    // Invalidate pattern slots on a tempo jump (BpmJump.h)
-    if (prevBpm_ > 0.0f && BpmJump::resetsSlots(prevBpm_, newBpm, tempoSmoothing)) {
-        resetSlots();
-        slotResets_++;
-    }
-    prevBpm_ = bpm_;
-
     const uint32_t tEnd = costNow();
     const uint32_t nowMs = time_.millis();
     acfStageCost_[ACF_STAGE_REFINE].add(costUs(tAccent - tRefine), nowMs);
@@ -1590,7 +1536,7 @@ void AudioTracker::acfDecide() {
 }
 
 // ============================================================================
-// PLP (Predominant Local Pulse) — Dual-Source Pattern Extraction
+// Cycles: the phase clock, the rhythm signals' cycle and its pattern
 // ============================================================================
 
 void AudioTracker::addBassSample(float bassEnergy) {
@@ -1622,7 +1568,7 @@ void AudioTracker::signalsCycle(float period, uint32_t laterAccents) {
     if (!rhythmSignalsEnabled) return;
     const uint32_t xRs = time_.costExceptions();
     const uint32_t tRs = time_.costTicks();
-    // The pattern lock's fold borrows updatePlpAnalysis' buffers: never in use across calls (all on this task).
+    // The pattern lock's fold uses the tracker's scratch: never in use across calls (all on this task).
     // cppcheck-suppress knownConditionTrueFalse  // equal today; the assert guards a later change
     static_assert(PatternLockSignal::MAX_BINS <= MAX_PATTERN_LEN, "the pattern lock's fold fits the scratch buffers");
     // and the tracker's pattern fits the pattern lock's reference mask (its predicted bins at this report)
@@ -1740,7 +1686,7 @@ float AudioTracker::acfEpochWeight(int k) {
 }
 
 // The pattern of the cycle that begins: the pattern lock's (PatternLockSignal::predict), read before the next analysis
-// overwrites the scratch it was folded in. The only pattern there is: the LEDs' pulse, the picker's bias, the slots, the
+// overwrites the scratch it was folded in. The only pattern there is: the LEDs' pulse, the picker's bias, the
 // trust and the predictions all come from it.
 void AudioTracker::takePattern() {
     const PatternLockSignal& pl = rhythmSignals_.patternLock();
@@ -1751,6 +1697,13 @@ void AudioTracker::takePattern() {
     plpPatternLen_ = static_cast<int>(PatternLockSignal::barF(pl.cyclePeriod()));
     memcpy(plpPattern_, scratchRaw_, plpPatternLen_ * sizeof(float));
     plpConfidence_ = pl.lockEvidence() / PatternLockSignal::LOCK_A;
+#ifdef BLINKY_HOST_HARNESS
+    if (phaseTraceHook_) {
+        const double v[2] = {static_cast<double>(lastCycleFrame_) - static_cast<double>(lastCycleBack_),
+                             static_cast<double>(PatternLockSignal::barF(pl.cyclePeriod()))};
+        phaseTraceHook_(phaseTraceCtx_, 'A', signalFrame_, v, 2, plpPattern_, plpPatternLen_);
+    }
+#endif
 }
 
 void AudioTracker::countBeat() {
@@ -1947,7 +1900,7 @@ float AudioTracker::pickOnset(const OnsetEvidence& ev, const OnsetDetectorParams
     }
 
     // --- Shared gate, as a delta multiplier ---
-    // Rhythm-pattern bias: while the PLP pattern is confident, raise the
+    // Rhythm-pattern bias: while the pattern is confident, raise the
     // threshold at positions where it predicts no hit. Soft (scaled by
     // confidence and pattern level), never a hard gate; onsetPatternBias 0
     // turns it off. One value per spectral frame (the PLP phase steps per
@@ -2072,154 +2025,6 @@ float AudioTracker::pickOnset(const OnsetEvidence& ev, const OnsetDetectorParams
     pickerMean_ = bestMean;
 
     return pulseStrength;
-}
-
-// ============================================================================
-// Pattern Slot Cache (v82): PLP pattern caching for instant section recall
-// ============================================================================
-
-void AudioTracker::resamplePattern(const float* src, int srcLen, float* dst, int dstLen) {
-    if (srcLen <= 0) { memset(dst, 0, dstLen * sizeof(float)); return; }
-    for (int i = 0; i < dstLen; i++) {
-        float srcPos = static_cast<float>(i) / dstLen * srcLen;
-        int idx0 = static_cast<int>(srcPos) % srcLen;
-        float frac = srcPos - floorf(srcPos);
-        int idx1 = (idx0 + 1) % srcLen;
-        dst[i] = src[idx0] * (1.0f - frac) + src[idx1] * frac;
-    }
-}
-
-float AudioTracker::cosineSimilarity(const float* a, const float* b, int len) {
-    float dot = 0.0f, normA = 0.0f, normB = 0.0f;
-    for (int i = 0; i < len; i++) {
-        dot += a[i] * b[i];
-        normA += a[i] * a[i];
-        normB += b[i] * b[i];
-    }
-    float denom = sqrtf(normA) * sqrtf(normB);
-    return (denom > 1e-10f) ? dot / denom : 0.0f;
-}
-
-int AudioTracker::allocateSlot() {
-    // Find first invalid slot
-    for (int i = 0; i < SLOT_COUNT; i++) {
-        if (!slots_[i].valid) return i;
-    }
-    // All valid — evict oldest (highest age)
-    int oldest = 0;
-    for (int i = 1; i < SLOT_COUNT; i++) {
-        if (slots_[i].age > slots_[oldest].age) oldest = i;
-    }
-    // Clear the evicted slot
-    memset(slots_[oldest].bins, 0, sizeof(slots_[oldest].bins));
-    slots_[oldest].valid = false;
-    slots_[oldest].totalBars = 0;
-    slots_[oldest].confidence = 0.0f;
-    slots_[oldest].seeded = false;
-    return oldest;
-}
-
-void AudioTracker::checkPatternSlots() {
-    if (plpPatternLen_ < 2) return;
-
-    // 1. Resample current PLP pattern to 16-bin digest
-    resamplePattern(plpPattern_, plpPatternLen_, currentDigest_, SLOT_BINS);
-
-    // 2. Compare against all valid slots
-    int bestSlot = -1;
-    float bestSim = 0.0f;
-    for (int i = 0; i < SLOT_COUNT; i++) {
-        if (!slots_[i].valid) continue;
-        float sim = cosineSimilarity(currentDigest_, slots_[i].bins, SLOT_BINS);
-        if (sim > bestSim) {
-            bestSim = sim;
-            bestSlot = i;
-        }
-    }
-
-    // 3. Decision logic
-    if (bestSlot >= 0 && bestSlot != activeSlot_ && bestSim > slotSwitchThreshold) {
-        // INSTANT RECALL: previously-seen section returned
-        activeSlot_ = bestSlot;
-        // Refresh LRU ages
-        for (int i = 0; i < SLOT_COUNT; i++) {
-            if (slots_[i].valid && i != activeSlot_ && slots_[i].age < UINT8_MAX) slots_[i].age++;
-        }
-        slots_[activeSlot_].age = 0;
-        // Blend cached pattern into PLP (slotSeedBlend controls mix ratio)
-        float* tempPattern = scratchFold_;  // member scratch: keeps 1 KB off the loop stack
-        resamplePattern(slots_[activeSlot_].bins, SLOT_BINS, tempPattern, plpPatternLen_);
-        for (int j = 0; j < plpPatternLen_; j++) {
-            plpPattern_[j] = tempPattern[j] * slotSeedBlend + plpPattern_[j] * (1.0f - slotSeedBlend);
-        }
-        // Confidence boost
-        plpConfidence_ = fmaxf(plpConfidence_, slots_[activeSlot_].confidence * 0.8f);
-
-    } else if (bestSlot == activeSlot_ && bestSim > slotNewThreshold && plpConfidence_ > slotSaveMinConf) {
-        // REINFORCE active slot with current PLP pattern
-        for (int i = 0; i < SLOT_BINS; i++) {
-            slots_[activeSlot_].bins[i] =
-                slots_[activeSlot_].bins[i] * (1.0f - slotUpdateRate) +
-                currentDigest_[i] * slotUpdateRate;
-        }
-        slots_[activeSlot_].totalBars++;
-        slots_[activeSlot_].confidence = plpConfidence_;
-        slots_[activeSlot_].age = 0;  // Keep active slot fresh for LRU
-
-    } else if (bestSim < slotNewThreshold && plpConfidence_ > slotSaveMinConf) {
-        // NEW SECTION: allocate a new slot
-        int newSlot = allocateSlot();
-        memcpy(slots_[newSlot].bins, currentDigest_, sizeof(currentDigest_));
-        slots_[newSlot].confidence = plpConfidence_;
-        slots_[newSlot].totalBars = 1;
-        slots_[newSlot].valid = true;
-        slots_[newSlot].age = 0;
-        slots_[newSlot].seeded = false;
-        // Age all other slots
-        for (int i = 0; i < SLOT_COUNT; i++) {
-            if (i != newSlot && slots_[i].valid && slots_[i].age < UINT8_MAX) slots_[i].age++;
-        }
-        activeSlot_ = newSlot;
-
-    } else if (activeSlot_ < 0 && plpConfidence_ > slotSaveMinConf) {
-        // FIRST SLOT: no active slot yet, create one
-        activeSlot_ = 0;
-        memcpy(slots_[0].bins, currentDigest_, sizeof(currentDigest_));
-        slots_[0].confidence = plpConfidence_;
-        slots_[0].totalBars = 1;
-        slots_[0].valid = true;
-        slots_[0].age = 0;
-        slots_[0].seeded = false;
-    }
-
-    // 4. Template seeding for new/young slots (one-shot, reuses SEED_TEMPLATES)
-    if (activeSlot_ >= 0 && slots_[activeSlot_].valid && !slots_[activeSlot_].seeded &&
-        slots_[activeSlot_].totalBars >= 1 && slots_[activeSlot_].totalBars <= 3) {
-        float bestTemplateSim = 0.0f;
-        int bestTemplate = -1;
-        for (int t = 0; t < NUM_SEED_TEMPLATES; t++) {
-            float sim = cosineSimilarity(slots_[activeSlot_].bins, SEED_TEMPLATES[t], SLOT_BINS);
-            if (sim > bestTemplateSim) {
-                bestTemplateSim = sim;
-                bestTemplate = t;
-            }
-        }
-        if (bestTemplate >= 0 && bestTemplateSim > 0.50f) {
-            // Blend template into slot (use slotSeedBlend for consistency with recall path)
-            float seedBlend = slotSeedBlend;
-            for (int i = 0; i < SLOT_BINS; i++) {
-                slots_[activeSlot_].bins[i] =
-                    (1.0f - seedBlend) * slots_[activeSlot_].bins[i] + seedBlend * SEED_TEMPLATES[bestTemplate][i];
-            }
-            // Also seed PLP pattern
-            float* tempPattern = scratchFold_;  // member scratch: keeps 1 KB off the loop stack
-            resamplePattern(slots_[activeSlot_].bins, SLOT_BINS, tempPattern, plpPatternLen_);
-            for (int j = 0; j < plpPatternLen_; j++) {
-                plpPattern_[j] = tempPattern[j] * seedBlend + plpPattern_[j] * (1.0f - seedBlend);
-            }
-        }
-        slots_[activeSlot_].seeded = true;  // One-shot: don't re-seed this slot
-    }
 }
 
 // ============================================================================

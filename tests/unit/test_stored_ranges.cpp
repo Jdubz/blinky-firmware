@@ -24,9 +24,7 @@ struct Data {
     struct { float peakTau, releaseTau; } mic;
     struct {
         float bpmMin, bpmMax, tempoSmoothing, activationThreshold, pulseOnsetFloor, odfContrast, fluxPeakWeight, odfPeakHoldDecay,
-            energyMicWeight, energyMelWeight, energyOdfWeight, plpConfAlpha, plpNovGain, plpSignalFloor, plpVarianceSens,
-            plpDecayRate, bassFluxWeight, midFluxWeight, highFluxWeight, acfPeriodMs, slotSwitchThreshold, slotNewThreshold,
-            slotUpdateRate, slotSaveMinConf, slotSeedBlend;
+            energyMicWeight, energyMelWeight, energyOdfWeight, plpDecayRate, bassFluxWeight, midFluxWeight, highFluxWeight, acfPeriodMs;
     } tracker;
 };
 constexpr int N = sizeof(Data) / sizeof(float);

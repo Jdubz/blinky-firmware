@@ -496,7 +496,6 @@ int main(int argc, char** argv) {
             jsonNum(stream, "plpc", tracker.getPlpConfidence(), 3);
             jsonNum(stream, "aph", tracker.getPlpAccentPhase(), 3);
             std::fprintf(stream, ",\"src\":%d", tracker.getPlpBestSource());
-            jsonNum(stream, "rel", tracker.getPlpReliability(), 3);
             const float vals[8] = {rs.lockPeriod(), rs.lockSupport(), rs.agree(), rs.agreeLock(),
                                    rs.repPred(), rs.repN(), rs.peakiness(), rs.trust()};
             const bool have[8] = {rs.lockPeriod() > 0.0f, rs.hasLockSupport(), rs.hasAgree(), rs.hasAgreeLock(),
