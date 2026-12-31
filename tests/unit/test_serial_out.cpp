@@ -10,13 +10,15 @@
  *   - nor in the middle of a long stream line already draining (the box's cut lines);
  *   - nor repeated false readings through 3 s of streaming;
  *   - bytes still leaving HWCDC's ring keep the port from counting as gone;
- *   - a real disconnect (flag down, host not reading): no write ever waits, the port counts as
+ *   - a real disconnect (flag down, host not reading): no write that fits ever waits, the port counts as
  *     gone after the hold, and every byte and line written after it is counted as dropped;
  *     a reconnect delivers again;
  *   - no host since boot: discarded and not counted, as before;
  *   - a host that keeps the port but stops reading still stalls once, as before (#120);
  *   - a false reading while a writer waits for room in a full ring loses nothing: the writer
  *     keeps waiting (bounded by STALL_MS) instead of dropping the rest of its write;
+ *   - nor does one as a write starts on a full ring: it waits the same way (a reply longer than
+ *     the ring lost its middle, 2026-12-30); unplugged there, it waits the gate's hold, once;
  *   - flush() keeps waiting for HWCDC's ring to empty through a false reading;
  *   - the sout task's pinning: a writer on the other core never reads HWCDC::isConnected()
  *     (with the latch down it sets WR_DONE, UsbLinkGate.h), and acts on the gate's state;
@@ -416,6 +418,54 @@ static void testFalseReadingWhileWaitingForRoom() {
            o.droppedBytes(), o.disconnects(), o.stalls());
 }
 
+static void testFalseReadingAsAWriteStartsOnAFullRing() {
+    std::printf("a false reading as writes start on a full ring loses nothing (a reply longer than the ring)\n");
+    // The box's S3, 2026-12-30: `json settings` (16.9 KB, one line in small writes) keeps the ring full; the flag read
+    // down for milliseconds and every write that started meanwhile was dropped, 1447 bytes out of the line's middle.
+    reset();
+    SerialOut& o = SerialOutTest::fresh();
+    std::string sent = line(0, 50);
+    put(o, sent);
+    pump(5);
+    fake::takePerMs = 64;
+    const uint32_t t0 = fake::now;
+    fake::flag = [t0](uint32_t t) { return (t - t0) % 60 < 40 || t >= t0 + 400; };   // down 20 ms in every 60
+    for (int i = 0; i < 1700; i++) {
+        const std::string part = "part" + std::to_string(i % 1000 + 1000) + ",";
+        put(o, part);
+        sent += part;
+    }
+    put(o, "\r\n");
+    sent += "\r\n";
+    pump(600);
+    EXPECT(sent.size() > SerialOut::RING_SIZE, "the reply fits the ring (the case tests nothing)");
+    EXPECT(o.waits() >= 1 && o.flaps() >= 1, "waits %u, flaps %u: never full, or never down", o.waits(), o.flaps());
+    EXPECT(fake::received == sent, "received %zu of %zu bytes", fake::received.size(), sent.size());
+    EXPECT(o.droppedBytes() == 0 && o.disconnects() == 0 && o.stalls() == 0, "dropped %u, disconnects %u, stalls %u",
+           o.droppedBytes(), o.disconnects(), o.stalls());
+}
+
+static void testUnpluggedWithAFullRingWaitsOnce() {
+    std::printf("unplugged in the middle of a reply longer than the ring: one wait, the gate's hold at most\n");
+    reset();
+    SerialOut& o = SerialOutTest::fresh();
+    put(o, line(0, 50));
+    pump(5);
+    fake::flag = [](uint32_t) { return false; };
+    fake::hostReads = false;
+    const uint32_t t0 = fake::now;
+    size_t sent = 0;
+    for (int i = 0; i < 2000; i++) {
+        put(o, "part1234,");
+        sent += 9;
+    }
+    const uint32_t took = fake::now - t0;
+    pump(20);
+    EXPECT(took >= 250 && took <= 280, "the writer was held %u ms, want 250-280", took);
+    EXPECT(o.disconnects() == 1 && o.stalls() == 0, "disconnects %u, stalls %u", o.disconnects(), o.stalls());
+    EXPECT(o.droppedBytes() == sent, "dropped %u bytes, want %zu", o.droppedBytes(), sent);
+}
+
 static void testFlushThroughFalseReading() {
     std::printf("flush() keeps waiting for HWCDC's ring through a false reading\n");
     reset();
@@ -520,6 +570,8 @@ int main() {
     testNoHostSinceBoot();
     testHostStopsReadingStillStalls();
     testFalseReadingWhileWaitingForRoom();
+    testFalseReadingAsAWriteStartsOnAFullRing();
+    testUnpluggedWithAFullRingWaitsOnce();
     testFlushThroughFalseReading();
     testOtherCoreWritersTakeNoReading();
     testGate();

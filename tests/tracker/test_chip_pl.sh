@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
-# The chip bundle scorer (tests/tracker/chip_pl.h), its onset verifier study (tests/tracker/chip_verifier.h) and the
-# pattern lock's shadow replay (tests/tracker/pl_shadow.h): their known-answer tests (tests/tracker/test_chip_pl.cpp,
-# tests/tracker/test_chip_verifier.cpp, tests/tracker/test_pl_shadow_replay.cpp) at -O0, -O2 and under UBSan + ASan,
-# then every must-fail mutant (CPL_MUTANT 1-11, CPV_MUTANT 1-16, SHD_MUTANT 1-5) must fail them, and the tool compiles.
+# The chip bundle scorer (tests/tracker/chip_pl.h) and its onset verifier study (tests/tracker/chip_verifier.h): their known-answer tests (tests/tracker/test_chip_pl.cpp,
+# tests/tracker/test_chip_verifier.cpp) at -O0, -O2 and under UBSan + ASan,
+# then every must-fail mutant (CPL_MUTANT, CPV_MUTANT) must fail them, and the tool compiles.
 # Needs the corpus's C++ scorer (blinky-corpus cpp/: the pattern lock score and drum_pick_truth) and gzip on PATH (no
 # zlib).
 #
@@ -23,8 +22,8 @@ grep -q "drum_pick_truth" "$INC/blinky_scoring/drum_scoring.h" || {
 mkdir -p "$OUT"
 FLAGS=(-std=c++17 -Wall -Wextra -Werror -Wno-psabi -I"$INC" -I"$ROOT/blinky-things" -I"$ROOT/tests/tracker")
 survived=0
-# test file, its mutant macro, its mutant count
-for suite in "test_chip_pl CPL_MUTANT 14" "test_chip_verifier CPV_MUTANT 16" "test_pl_shadow_replay SHD_MUTANT 5"; do
+# test file, its mutant macro, its mutants
+for suite in "test_chip_pl CPL_MUTANT 1 2 3 4 5 6 8 9 10 11 13 14" "test_chip_verifier CPV_MUTANT $(seq -s ' ' 1 16)"; do
     read -r name macro mutants <<< "$suite"
     SRC="$ROOT/tests/tracker/$name.cpp"
     # -no-pie on the ASan build: GCC <14's ASan heap sits where a PIE lands ~1 run in 4 at vm.mmap_rnd_bits=32
@@ -35,7 +34,7 @@ for suite in "test_chip_pl CPL_MUTANT 14" "test_chip_verifier CPV_MUTANT 16" "te
         echo "-- $name $variant"
         "$OUT/$name"
     done
-    for m in $(seq 1 "$mutants"); do
+    for m in $mutants; do
         "$CXX" "${FLAGS[@]}" -O1 -D"$macro"="$m" "$SRC" -o "$OUT/${name}_m$m"
         if "$OUT/${name}_m$m" > "$OUT/${name}_mutant_$m.txt" 2>&1; then
             echo "$macro $m passed the tests: they don't catch it"

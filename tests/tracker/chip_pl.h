@@ -11,11 +11,10 @@
 // the lag search.
 //
 // **The bundle** (blinky_time blinky-server testing/pattern_lock.py, `bundle`/`write_bundle`, schema
-// chip-pattern-lock/1): one unit (a track, a row and a run: unit {track, variant, run, mem_bias for K_mem}) with what
-// ran (job, sha, version, variant_name, seek_s, duration_ms, track_s) and per chip, by its platform's public name, its
-// raw capture (the music stream's columns `music.t` and `music.fields`, the measured audio start, the host clock's
-// drift) and the box's drum score. A row is a variant and, for K_mem, its bias b (`set plmembias`, plan 5.3). A job of
-// configs has unit {track, config, settings, run} instead: the row is the config's name.
+// chip-pattern-lock/1): one unit, a track, a config and a run of a job of configs (unit {track, config, settings, run},
+// the config a name for a set of runtime settings) with what ran (job, sha, version, seek_s, duration_ms, track_s) and
+// per chip, by its platform's public name, its raw capture (the music stream's columns `music.t` and `music.fields`, the
+// measured audio start, the host clock's drift) and the box's drum score. The row is the config's name.
 //
 // **The clocks.** A line's time on the track clock is t - lag + seek, the firmware clock's drift across the run (the
 // capture's clock.drift_ms) spread linearly over it; the lag is the run's measured audio start for the chip's
@@ -25,15 +24,15 @@
 // CLOCK_CHUNK_S chunks (of at least CLOCK_MIN_LINES lines) fitted by a least-squares line (the chip's crystal against
 // the host's); an envelope chunk further than CLOCK_TOL_S from the line fails the run.
 //
-// **The cycles.** Each record (PatternLockSignal::writeRecord: [cycle, variant, frame, backQ, pQ, lock, len, "mask",
+// **The cycles.** Each record (PatternLockSignal::writeRecord: [cycle, PREDICTOR, frame, backQ, pQ, lock, len, "mask",
 // foldLen, "fold", foldLock]; a record sent again on the next line read once) is a cycle on the track clock, start
 // c0 + (frame - backQ / 65536) (1 + c1) FRAME_S, period pQ / 65536 (1 + c1) FRAME_S, bin j of len at j / len of the
-// period (the scorer's `place`): the variant's signal ("sig") and the chip's fold ("fold", the reference; a fold with
+// period (the scorer's `place`): the signal ("sig") and the chip's fold ("fold", the reference; a fold with
 // no pattern abstains), on the same cycles.
 //
 // **The checks** (each fails the run, never the job): at least 2 records; cycle numbers and report frames rising; at
-// most RECORD_LOSS_MAX of the cycles lost (the box's hardware check's limit); every record after the first REC_SWITCH
-// on the unit's variant (the switch takes effect at the chip's next report); the frame clock. Lost cycles below the
+// most RECORD_LOSS_MAX of the cycles lost (the box's hardware check's limit); every record from this firmware's
+// predictor (PatternLockSignal::PREDICTOR); the frame clock. Lost cycles below the
 // limit skip their span (from the end of the cycle before the gap to the start of the one after it): the anchors
 // there are neither hits nor misses (don't-care), for both predictors alike.
 //
@@ -42,16 +41,15 @@
 // chance level, both readings.
 //
 // Every malformed input throws (CLAUDE.md, "No Silent Fallbacks"): another schema, a missing or mistyped field, a
-// unit whose meta disagree (the variant's name, K_mem without its bias or a bias on another variant, the meta's bias
-// against the unit's, the asset's name against the unit), columns of another length than the lines', a record of the
+// unit whose meta disagree (the meta's config or settings against the unit's, the asset's name against the unit), a unit
+// without a config, columns of another length than the lines', a record of the
 // wrong shape or a duplicate that differs.
 //
 // Must-fail mutants (CPL_MUTANT, built by tests/tracker/test_chip_pl.sh; 0 in every real build): 1 the lag's sign
 // flipped, 2 the seek ignored, 3 the frame clock from every line's offset (the mean delay, not the earliest), 4 the
-// drift ignored, 5 the lost cycles' span not skipped, 6 a record sent again read twice, 7 the variant checked from the
-// first record (no switch allowance), 8 the scored span to seek + duration (the lag left out of its end), 9 no limit
+// drift ignored, 5 the lost cycles' span not skipped, 6 a record sent again read twice, 8 the scored span to seek + duration (the lag left out of its end), 9 no limit
 // on lost records, 10 a track's runs pooled in the comparison (each run its own unit), 11 gzip's exit status ignored (a
-// truncated bundle read as its prefix), 12 a config row's own variant ignored, 13 the latency check without the lag
+// truncated bundle read as its prefix), 13 the latency check without the lag
 // taken off, 14 the bar null left out.
 
 #include <fcntl.h>
@@ -99,61 +97,23 @@ constexpr double CLOCK_CHUNK_S = 5.0;      // the frame clock's envelope: the ea
 constexpr int CLOCK_MIN_LINES = 20;        // a chunk counts with at least this many lines
 constexpr double CLOCK_TOL_S = 0.008;      // half a frame: a chunk further than this from the line fails the run
 constexpr double RECORD_LOSS_MAX = 0.05;   // blinky_time's hardware check (PLR_LOST_MAX)
-constexpr int REC_SWITCH = 2;              // records before the variant switch takes effect
 
-// PatternLockSignal::Variant's names (the harness's --pl-variant names, the box's VARIANTS)
-inline const char* variantName(int v) {
-    static const char* const names[] = {"K", "K_freeze", "K_hold", "K_snare", "K_soft", "K_gate", "K_mem", "K_q"};
-    static_assert(sizeof names / sizeof names[0] == PatternLockSignal::VARIANTS, "a name per variant");
-    if (v < 0 || v >= PatternLockSignal::VARIANTS) throw std::runtime_error("no variant " + std::to_string(v));
-    return names[v];
-}
-
-// ---- a row: a variant and, for K_mem, its bias ----
+// ---- a row: a config of the job, by its name ----
 
 struct Row {
-    int variant = 0;
-    int bias = -1;   // K_mem's b; -1 for every other variant
-    std::string config = {};   // a config row's name: the whole row then (its variant is its bundles')
-    bool operator<(const Row& o) const {
-        if (config != o.config) return config < o.config;
-        if (!config.empty()) return false;
-        return variant != o.variant ? variant < o.variant : bias < o.bias;
-    }
-    bool operator==(const Row& o) const { return !(*this < o) && !(o < *this); }
-    std::string name() const {
-        if (!config.empty()) return "config:" + config;
-        return std::string(variantName(variant)) + (bias >= 0 ? ":b" + std::to_string(bias) : "");
-    }
+    std::string config = {};
+    bool operator<(const Row& o) const { return config < o.config; }
+    bool operator==(const Row& o) const { return config == o.config; }
+    std::string name() const { return "config:" + config; }
 };
 
-// "K_gate", "K_mem:b7": K_mem needs its bias (0..16), every other variant takes none.
 // "config:full": the job's config of that name.
 inline Row parseRow(const std::string& s) {
-    if (s.rfind("config:", 0) == 0) {
-        Row c;
-        c.config = s.substr(7);
-        if (c.config.empty()) throw std::runtime_error("a row '" + s + "': no config name");
-        return c;
-    }
-    const size_t colon = s.find(':');
-    const std::string v = s.substr(0, colon);
-    Row r;
-    r.variant = -1;
-    for (int k = 0; k < PatternLockSignal::VARIANTS; k++)
-        if (v == variantName(k)) r.variant = k;
-    if (r.variant < 0) throw std::runtime_error("a row '" + s + "': no variant '" + v + "'");
-    if (colon == std::string::npos) {
-        if (r.variant == PatternLockSignal::K_MEM) throw std::runtime_error("a row '" + s + "': K_mem needs its bias (K_mem:b7)");
-        return r;
-    }
-    const std::string b = s.substr(colon + 1);
-    if (r.variant != PatternLockSignal::K_MEM) throw std::runtime_error("a row '" + s + "': only K_mem takes a bias");
-    if (b.size() < 2 || b[0] != 'b' || b.find_first_not_of("0123456789", 1) != std::string::npos || b.size() > 3)
-        throw std::runtime_error("a row '" + s + "': the bias is b0..b16");
-    r.bias = std::stoi(b.substr(1));
-    if (r.bias > PatternLockSignal::MEM_BIAS_MAX) throw std::runtime_error("a row '" + s + "': the bias is b0..b16");
-    return r;
+    if (s.rfind("config:", 0) != 0) throw std::runtime_error("a row '" + s + "' isn't config:NAME");
+    Row c;
+    c.config = s.substr(7);
+    if (c.config.empty()) throw std::runtime_error("a row '" + s + "': no config name");
+    return c;
 }
 
 // ---- reading a bundle ----
@@ -252,7 +212,7 @@ struct Unit {
     std::string file, job, sha, version, track;
     Row row;
     int run = 0;
-    std::string settings;   // a config row's settings, as the bundle has them ("" on a variant row)
+    std::string settings;   // the config's settings, as the bundle has them
     double seek = 0, durationS = 0, trackS = 0;
     bool failed = false;
     std::string failedWhy;
@@ -281,14 +241,11 @@ inline std::string text(const Value& o, const char* key, const std::string& wher
     return v.as_string();
 }
 
-// The asset's name (pattern_lock.asset_name): NNN-<track, unsafe characters as _>-v<variant>[b<bias>]-r<run>.json[.gz],
-// or -<config>- for a config row
+// The asset's name (pattern_lock.asset_name): NNN-<track, unsafe characters as _>-<config>-r<run>.json[.gz]
 inline std::string assetSuffix(const Unit& u) {
     std::string safe;
     for (char c : u.track) safe += (std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '.' || c == '-') ? c : '_';
-    if (!u.row.config.empty()) return "-" + safe + "-" + u.row.config + "-r" + std::to_string(u.run);
-    return "-" + safe + "-v" + std::to_string(u.row.variant) + (u.row.bias >= 0 ? "b" + std::to_string(u.row.bias) : "") +
-           "-r" + std::to_string(u.run);
+    return "-" + safe + "-" + u.row.config + "-r" + std::to_string(u.run);
 }
 
 // The unit and its meta, checked against each other. `file` is the bundle's base name.
@@ -309,48 +266,15 @@ inline Unit parseUnit(const Value& b, const std::string& file) {
     const std::string uw = file + " unit";
     u.track = text(unit, "track", uw);
     const long long run = integer(unit, "run", uw);
-    long long v = 0;
-    if (unit.find("config")) {   // a config row: its settings are its meta's; the variant they set, else the default
-        if (unit.find("variant") || unit.find("mem_bias")) throw std::runtime_error(uw + ": a config and a variant");
-        u.row.config = text(unit, "config", uw);
-        const Value& st = member(unit, "settings", uw);
-        if (u.row.config.empty() || !st.is_object()) throw std::runtime_error(uw + ": a config without a name or settings");
-        u.settings = bs::json::dump(st);
-        if (text(b, "config", file) != u.row.config || bs::json::dump(member(b, "settings", file)) != u.settings)
-            throw std::runtime_error(file + ": the meta's config isn't the unit's");
-        v = st.find("plvariant") && CPL_MUTANT != 12 ? integer(st, "plvariant", uw + " settings")
-                                                      : static_cast<long long>(PatternLockSignal::DEFAULT_VARIANT);
-    } else {
-        v = integer(unit, "variant", uw);
-    }
-    if (v < 0 || v >= PatternLockSignal::VARIANTS) throw std::runtime_error(uw + ": variant " + std::to_string(v));
+    if (unit.find("variant") || unit.find("mem_bias")) throw std::runtime_error(uw + ": a predictor's variant, not a config");
+    u.row.config = text(unit, "config", uw);
+    const Value& st = member(unit, "settings", uw);
+    if (u.row.config.empty() || !st.is_object()) throw std::runtime_error(uw + ": a config without a name or settings");
+    u.settings = bs::json::dump(st);
+    if (text(b, "config", file) != u.row.config || bs::json::dump(member(b, "settings", file)) != u.settings)
+        throw std::runtime_error(file + ": the meta's config isn't the unit's");
     if (run < 1) throw std::runtime_error(uw + ": run " + std::to_string(run));
-    u.row.variant = static_cast<int>(v);
     u.run = static_cast<int>(run);
-    const bool cfg = !u.row.config.empty();
-    if (const Value* mb = unit.find("mem_bias")) {
-        if (!mb->is_int()) throw std::runtime_error(uw + ": 'mem_bias' is not an integer");
-        u.row.bias = static_cast<int>(mb->as_number());
-        if (u.row.variant != PatternLockSignal::K_MEM)
-            throw std::runtime_error(uw + ": a mem_bias on " + variantName(u.row.variant) + " (only K_mem reads it)");
-        if (u.row.bias < 0 || u.row.bias > PatternLockSignal::MEM_BIAS_MAX)
-            throw std::runtime_error(uw + ": mem_bias " + std::to_string(u.row.bias) + " outside 0..16");
-    } else if (u.row.variant == PatternLockSignal::K_MEM && !cfg) {
-        throw std::runtime_error(uw + ": K_mem without its mem_bias");
-    }
-    if (const Value* mb = b.find("mem_bias")) {
-        if (!mb->is_int() || static_cast<int>(mb->as_number()) != u.row.bias)
-            throw std::runtime_error(file + ": the meta's mem_bias " + bs::json::dump(*mb) + " against the unit's " +
-                                     std::to_string(u.row.bias));
-    } else if (u.row.bias >= 0) {
-        throw std::runtime_error(file + ": the unit's mem_bias without the meta's");
-    }
-    if (!cfg) {
-        const Value& vn = member(b, "variant_name", file);
-        if (!vn.is_string() || vn.as_string() != variantName(u.row.variant))
-            throw std::runtime_error(file + ": variant_name " + bs::json::dump(vn) + " for variant " +
-                                     std::to_string(u.row.variant) + " (" + variantName(u.row.variant) + ")");
-    }
     u.seek = number(b, "seek_s", file);
     u.durationS = number(b, "duration_ms", file) / 1000.0;
     u.trackS = number(b, "track_s", file);
@@ -714,12 +638,10 @@ inline ChipScore scoreChip(const Unit& u, const std::string& chip, const Value& 
     const long long span = recs.back().r.cycle - recs.front().r.cycle + 1;
     if (static_cast<double>(out.lost) > RECORD_LOSS_MAX * static_cast<double>(span) && CPL_MUTANT != 9)
         return fail(std::to_string(out.lost) + " of " + std::to_string(span) + " cycle records lost");
-    long long wrong = 0, first = 0;
-    for (size_t i = CPL_MUTANT == 7 ? 0 : REC_SWITCH; i < recs.size(); i++)
-        if (recs[i].r.variant != u.row.variant && wrong++ == 0) first = recs[i].r.cycle;
-    if (wrong)
-        return fail(std::to_string(wrong) + " cycle records on another variant than " + std::to_string(u.row.variant) +
-                    " (first cycle " + std::to_string(first) + ")");
+    for (const auto& r : recs)
+        if (r.r.variant != PatternLockSignal::PREDICTOR)
+            return fail("cycle " + std::to_string(r.r.cycle) + " from predictor " + std::to_string(r.r.variant) + ", not " +
+                        std::to_string(PatternLockSignal::PREDICTOR));
     try {
         out.clock = frameClock(tau, sf, where);
     } catch (const std::runtime_error& e) {
@@ -789,7 +711,7 @@ struct Comparison {
 };
 
 // Row A minus row B on one chip: per track the mean over its runs of one metric (the signal's PL_f unless named), the
-// tracks both rows scored (`without`: one left out), then pl_study's summary (the mean, the paired bootstrap 95% CI, won and lost, the exact sign-flip p).
+// tracks both rows scored (`without`: one left out), then study_stats.h's summary (the mean, the paired bootstrap 95% CI, won and lost, the exact sign-flip p).
 inline Comparison compare(const std::vector<Scored>& runs, const std::string& chip, const Row& A, const Row& B,
                           const Metric& metric = metrics()[0], const std::string& without = "") {
     Comparison c;

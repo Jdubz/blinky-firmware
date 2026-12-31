@@ -18,10 +18,6 @@
  *   7. A decision with the tatum absent after one with it: absent (no stale tau).
  *   8. The known limit (plan 4.16, H2's risk): a triplet tatum (8th triplets at 128, tau 9.77) rejects the true beat;
  *      with only beat-family candidates H2 abstains (today's choice).
- *   9. The soft factor (Design 1's prior factor): 1 with no tatum; 1 on the vote and its x2, x4 and x1/2; exp(-1/2)
- *      within 0.1% at the 4% edge (one SIGMA); below 1e-6 at 3:2, 5:4 and 8:5 of the beat; above 0 and at most 1 on
- *      every beat from 10 to 400 frames, falling as the beat moves from the vote to the midpoint of its octave.
- *
  * Must-fail mutants (TP_MUTANT 1-5, TatumPeriod.h; CI builds this file once per mutant and requires a failure):
  *   1 BEAT reading the whole period (case 4), 2 no abstain (case 3), 3 H1 standing in for the vote's family (case 1:
  *   6 sixteenths pass), 4 a stale tau (case 7), 5 the beat at the integer period (case 5), 6 no tatum weighing 0
@@ -217,33 +213,6 @@ static void testTripletLimit() {
     CHECK(run(t, {cand(b, 0.5f), cand(4.0f * b, 0.4f, 4)}) == TatumPeriod::A_ABSTAIN, "so it abstains: today's choice");
 }
 
-static void testFactor() {
-    const Tatum::Measured none{false, 0.0f}, m{true, static_cast<float>(B128 / 4)};
-    const float v = Tatum::vote(m.tau), b = static_cast<float>(B128);
-    CHECK(TatumPeriod::factor(none, b) == 1.0f && TatumPeriod::factor(none, 1.5f * b) == 1.0f, "no tatum: 1");
-    for (float k : {1.0f, 2.0f, 4.0f, 0.5f})
-        CHECK(std::fabs(TatumPeriod::factor(m, k * v) - 1.0f) < 1e-5f, "x%.1f of the vote: %.6f", k,
-              TatumPeriod::factor(m, k * v));
-    const float edge = TatumPeriod::factor(m, 1.04f * v);
-    CHECK(std::fabs(edge / std::exp(-0.5f) - 1.0f) < 1e-3f, "the 4%% edge is one sigma: %.4f", edge);
-    for (float r : {1.5f, 1.25f, 1.6f})
-        CHECK(TatumPeriod::factor(m, r * b) < 1e-6f && TatumPeriod::factor(m, r * b) > 0.0f, "%.2f beats: %.3g", r,
-              TatumPeriod::factor(m, r * b));
-    bool range = true, falls = true;
-    for (float beat = 10.0f; beat <= 400.0f; beat += 0.25f) {
-        const float w = TatumPeriod::factor(m, beat);
-        range = range && w > 0.0f && w <= 1.0f;
-    }
-    float last = 2.0f;
-    for (float k = 1.0f; k <= 1.41f; k += 0.01f) {
-        const float w = TatumPeriod::factor(m, k * v);
-        falls = falls && w <= last;
-        last = w;
-    }
-    CHECK(range, "in (0, 1] on every beat from 10 to 400 frames");
-    CHECK(falls, "falls from the vote to the octave's midpoint");
-}
-
 int main() {
     testCrossFamily();
     testAbsent();
@@ -253,7 +222,6 @@ int main() {
     testEdges();
     testNoStaleTau();
     testTripletLimit();
-    testFactor();
     std::printf("sizeof(TatumPeriod) %zu B\n", sizeof(TatumPeriod));
     if (failures) {
         std::printf("%d check(s) failed\n", failures);

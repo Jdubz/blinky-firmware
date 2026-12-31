@@ -250,22 +250,13 @@ public:
             out.print(a.getSnareMaxUs());
             out.print(F(",\"snBytes\":"));
             out.print(static_cast<uint32_t>(sizeof(SnareScore)));
-            // The pattern lock signal (plan 4.27, L6): its state's size (part of rsBytes), its predicted-hits rule and
-            // K_MEM's bias b (plan 5.3).
+            // The pattern lock signal (plan 4.27, L6): its state's size (part of rsBytes) and its predictor's number.
             out.print(F(",\"plBytes\":"));
             out.print(static_cast<uint32_t>(sizeof(PatternLockSignal)));
             out.print(F(",\"plVariant\":"));
-            out.print(a.getRhythmSignals().patternLock().variant());
-            out.print(F(",\"plMemBias\":"));
-            out.print(a.getRhythmSignals().patternLock().memBias());
-            out.print(F(",\"barCycle\":"));   // Part C's Design 1 (BarCycle.h), the setting barcycle
-            out.print(a.getRhythmSignals().patternLock().barCycle().on() ? 1 : 0);
+            out.print(PatternLockSignal::PREDICTOR);
             out.print(F(",\"plFill\":"));   // the lock's gaps filled (plan 5.3m), the setting plfill
             out.print(a.getRhythmSignals().patternLock().fill() ? 1 : 0);
-            out.print(F(",\"plShare\":"));   // K_soft's beats share their evidence (plan 5.3n), the setting plshare
-            out.print(a.getRhythmSignals().patternLock().share() ? 1 : 0);
-            out.print(F(",\"longCycle\":"));   // each input's own long repeat a tempo candidate (plan 5.3n), the setting longcycle
-            out.print(a.longCycle ? 1 : 0);
             // H2, the hi-hat grid as period evidence (plan 5.3h): the setting tatumperiod (0 off, 1 beat, 2 period)
             out.print(F(",\"tatumPeriod\":"));
             out.print(a.tatumPeriod);
@@ -274,12 +265,6 @@ public:
             out.print(a.verifierVote);
             out.print(F(",\"voteMemory\":"));   // its memory (VoteMemory.h): the setting votememory
             out.print(a.voteMemory);
-            // The shadow record (plan Part C): plshadow (0/1) and its store's heap bytes (0 until it was first on; not in
-            // rsBytes: the stream's buffer, outside R6).
-            out.print(F(",\"plShadow\":"));
-            out.print(a.patternLockShadow ? 1 : 0);
-            out.print(F(",\"plsBytes\":"));
-            out.print(a.plShadowStore() ? AudioTracker::plShadowBytes() : 0u);
         }
         // The debug stream lines' cost to the task that writes them (core/diag/StreamCost.h): mean / max us per
         // line written over the last closed 5 s window of lines, fine cost clock. streamNn: `stream nn`'s line, on

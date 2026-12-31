@@ -2,15 +2,13 @@
 harness: the C++ is the one implementation, and this file only reads its outputs (the rows' pl_* columns and
 --pl-dump) on synthetic scenarios with known answers.
 
-  A1   steady four-on-the-floor: locked at least 90% of the time after 10 s, at most 1 flip a minute; K_freeze and
-       K_hold give K's predictions (no break, no pattern change)
-  A3   15 s breakdown from 30 s (longer than the fold's 12.7 s): K predicts nothing near the returning kick, K_freeze
-       does; the lock is off in the break and back within 4 s of the return
-  A9   room noise: no variant ever locks
-  A10  20% of the kicks dropped: locked at least 90% of the time after 15 s
-  L4   the variant switch and the lock-off switch change nothing but the pl_* columns and the dump
+  A6   a half-time feel (kick, snare, hats): locked at least 90% of the time after 10 s, at most 1 flip a minute. Not A1:
+       the predictor weighs hits by their score, which reads the synthetic kick alone as no drum (0.003). The lock over a
+       steady kick, a break and dropped kicks: tests/unit/test_pattern_lock_signal.cpp
+  A9   room noise: never locks
+  L4   the lock-off switch changes nothing but the pl_* columns and the dump
   plr  the cycle record (--pl-record, the stream's "plr" text): the fold's lock on A1 (at least 90% after 10 s) and
-       never on A9; every record carries the default variant (K_gate)
+       never on A9; every record carries the predictor's number (4)
 
 Needs the host harness: TRACKER_HARNESS=build/tracker_harness.
 """
@@ -25,13 +23,12 @@ import numpy as np
 import pytest
 
 import gate_support as G
-import harness_lag as HL
 import synth as SY
 
 EXE = os.environ.get("TRACKER_HARNESS")
 pytestmark = pytest.mark.skipif(not EXE, reason="TRACKER_HARNESS not set")
 FPS = 62.5
-VARIANTS = ("K", "K_freeze", "K_hold", "K_snare", "K_soft", "K_gate", "K_mem")
+PREDICTOR = 4   # PatternLockSignal::PREDICTOR
 PL_COLUMNS = ("pl_lock", "pl_hits", "pl_n", "pl_next", "pl_nmask")   # by name: later columns follow them (S5's)
 
 
@@ -67,61 +64,22 @@ def flips_per_min(r: dict, t0: float, t1: float) -> float:
     return float(np.count_nonzero(np.diff(lk))) / ((t1 - t0) / 60.0)
 
 
-def predicted_times(r: dict) -> np.ndarray:
-    """Every cycle's predicted hits (s, audio clock), less the kick events' known lag."""
-    out = []
-    for c in r["cycles"]:
-        s = (c["frame"] - c["back"]) / FPS
-        out += [s + b * c["period"] / c["len"] / FPS - HL.KICK_EVENT_S for b in c["bins"]]
-    return np.asarray(sorted(out))
-
-
-def test_a1_locks_and_holds(tmp_path):
-    r = run(tmp_path / "K", "A1", "--pl-variant=K")
+def test_a6_locks_and_holds(tmp_path):
+    r = run(tmp_path, "A6")
     assert locked_share(r, 10.0, 58.0) >= 0.9
     assert flips_per_min(r, 10.0, 58.0) <= 1.0
     assert all(c["len"] >= 1 and all(0 <= b < c["len"] for b in c["bins"]) for c in r["cycles"])
-    for v in ("K_freeze", "K_hold"):
-        o = run(tmp_path / v, "A1", f"--pl-variant={v}")
-        late = [c["bins"] for c in r["cycles"] if c["frame"] >= 10 * FPS]
-        assert [c["bins"] for c in o["cycles"] if c["frame"] >= 10 * FPS] == late, v
-
-
-def test_a3_freeze_predicts_the_return(tmp_path):
-    """K has nothing to fold at the return; K_freeze, which skips the silent epochs, predicts the returning kick's
-    beat. (2026-12-21, #531) Within a beat, not 50 ms: until the lag-20 seed, the break's last decision was source 1's
-    lag-20 flank peak x 3 = 60 frames (2.05 beats, plan 4.6), held through the gap, and its cycle put three predictions
-    in the entry's beat, one 32 ms from it. With the true 3-beat cycle (87 frames against 87.9) the frozen fold drifts
-    about 0.9 frame a cycle over the 15 s gap and predicts the return 192 ms early: the memory holds, the grid doesn't."""
-    k = run(tmp_path / "K", "A3", "--pl-variant=K")
-    fz = run(tmp_path / "F", "A3", "--pl-variant=K_freeze")
-    entry = min(x for x in k["truth"].kicks if x > 40.0)
-    near = lambda p: bool((np.abs(p - entry) <= 60 / 128).any())   # noqa: E731  (A3 is 128 BPM: a beat)
-    assert not near(predicted_times(k))
-    assert near(predicted_times(fz))
-    assert locked_share(k, 38.0, entry - 0.5) == 0.0
-    assert locked_share(k, entry + 4.0, entry + 10.0) == 1.0
 
 
 def test_a9_never_locks(tmp_path):
-    for v in VARIANTS:
-        r = run(tmp_path / v, "A9", f"--pl-variant={v}")
-        assert not r["rows"]["pl_lock"].any(), v
+    assert not run(tmp_path, "A9")["rows"]["pl_lock"].any()
 
 
-def test_a10_dropped_kicks_keep_the_lock(tmp_path):
-    r = run(tmp_path / "K", "A10", "--pl-variant=K")
-    assert locked_share(r, 15.0, 58.0) >= 0.9
-
-
-@pytest.mark.parametrize("extra", [("--pl-variant=K",), ("--pl-variant=K_snare",), ("--pl-variant=K_soft",),
-                                   ("--pl-variant=K_gate",),
-                                   ("--pl-variant=K_freeze", "--pl-lock-off=3")])
-def test_switches_change_only_the_signal(tmp_path, extra):
+def test_lock_off_changes_only_the_signal(tmp_path):
     """The picks and every estimator. The vote is off: its memory (on by default while the lock is on) reads the lock, so
-    the emitted onsets do follow the variant (plan 5.3g)."""
+    the emitted onsets do follow it (plan 5.3g)."""
     base = run(tmp_path / "base", "A4", G.PICKER_ONLY)
-    other = run(tmp_path / "other", "A4", G.PICKER_ONLY, *extra)
+    other = run(tmp_path / "other", "A4", G.PICKER_ONLY, "--pl-lock-off=3")
 
     def head(path):
         lines = [line.split(",") for line in path.read_text().splitlines()]
@@ -151,8 +109,7 @@ def test_fold_lock_on_a1_never_on_a9(tmp_path):
     assert not any(a9)
 
 
-def test_the_default_is_k_gate(tmp_path):
-    """The chips' and the harness's default (PatternLockSignal::DEFAULT_VARIANT; plan §9, "K_gate on the chips")."""
-    r = run(tmp_path / "d", "A1")
+def test_every_record_names_the_predictor(tmp_path):
+    r = run(tmp_path, "A1")
     recs = [json.loads(t) for t in r["files"]["rec"].read_text().splitlines()]
-    assert recs and all(x[1] == VARIANTS.index("K_gate") for x in recs)
+    assert recs and all(x[1] == PREDICTOR for x in recs)

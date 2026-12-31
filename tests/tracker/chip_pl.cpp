@@ -3,15 +3,13 @@
 // scored per chip from its cycle records by the corpus's C++ scorer, then the paired comparison plan 5.3's rule reads.
 // A study, not a CI gate. The rules (the clocks, the cycles, the checks, the span) are tests/tracker/chip_pl.h's.
 //
-// Per unit and chip: its row (the variant and, for K_mem, its bias), run, lag (measured, or * searched), the records,
+// Per unit and chip: its row (the job's config), run, lag (measured, or * searched), the records,
 // those lost and the anchors their span skipped, the frame clock's fit, and PL at h = 1 on the exact rot-16ths chance
 // level for the signal (both readings) and the chip's fold (reading f), with F and the chance level's method.
 //
-// --compare A B (repeatable; a row is K_gate, K_mem:b7, ...): per chip, A minus B over the tracks both scored, each
+// --compare A B (repeatable; a row is config:NAME, blinky_time's `configs`: named runtime settings): per chip, A minus B over the tracks both scored, each
 // track the mean over its runs of the signal's PL_f; the mean, the paired bootstrap 95% CI (10 000 resamples, seeded),
-// the tracks won and lost and the exact two-sided sign-flip p (tests/tracker/study_stats.h, pl_study's).
-//
-// A job of configs (blinky_time's `configs`: named runtime settings) has rows "config:NAME". Comparing two of them also
+// the tracks won and lost and the exact two-sided sign-flip p (tests/tracker/study_stats.h). It also
 // reads the signal's PL_f on the bar null (plan 5.3j's measure), the box's drum scores at the lag it measured and its
 // latency check. --without TRACK (repeatable): each comparison's summary once more without that track.
 //
@@ -25,14 +23,8 @@
 // counts only. --verifier-flips: why paired picks flip across the cut-off (chip_verifier.h's flip study). Exit 1 when a
 // run fails its checks (drum F not the box's), 2 on a malformed bundle.
 //
-// --shadow: the pattern lock's shadow record too (plan Part C, "The shadow stream"; the rules are
-// tests/tracker/pl_shadow.h's): per unit and chip every expert of the lock (K_snare, K_soft, K_mem at the chip's
-// plmembias, F, S3 and C alone, K_gate and K_q) rebuilt from its "pls" and scored on the run's own clock, span and lost
-// spans, PL_f each. The unit's own variant's expert must score exactly what its records score (exit 1 when not, or when a
-// run's shadow fails its checks). Without it, chip_pl ignores "pls".
-//
 //   g++ -std=c++17 -O2 -pthread -I<corpus>/cpp -Iblinky-things -Itests/tracker tests/tracker/chip_pl.cpp -o build/chip_pl
-//   build/chip_pl [--corpus corpus/edm] [--compare K_mem:b7 K_gate ... | --verifier] [--shadow] [--jobs N]
+//   build/chip_pl [--corpus corpus/edm] [--compare config:A config:B ... | --verifier] [--jobs N]
 //     [--json out.json] DIR ...
 
 #include <algorithm>
@@ -52,7 +44,6 @@
 
 #include "chip_pl.h"
 #include "chip_verifier.h"
-#include "pl_shadow.h"
 
 namespace {
 
@@ -67,7 +58,6 @@ bool endsWith(const std::string& s, const std::string& e) {
 struct Result {
     cpl::Unit unit;
     std::vector<cpl::ChipScore> chips;
-    std::vector<shd::ShadowScore> shadows;   // --shadow: per chip, in chips' order
 };
 
 struct Args {
@@ -77,13 +67,12 @@ struct Args {
     std::vector<std::string> without;
     unsigned jobs = 0;
     int verifier = 0;   // 1: --verifier-diag (the vp counts), 2: --verifier (the step 3 study), 3: --verifier-flips
-    bool shadow = false;   // --shadow: every expert from the shadow record (pl_shadow.h)
 };
 
 int usage(const char* a0) {
     std::fprintf(stderr,
-                 "usage: %s [--corpus DIR] [--compare ROW ROW ...] [--without TRACK ...] [--verifier | --verifier-diag | --verifier-flips] [--shadow] [--jobs N] [--json PATH] DIR [DIR ...]\n"
-                 "  a ROW is a variant (K, K_freeze, K_hold, K_snare, K_soft, K_gate) or K_mem:bN (N 0..16), or config:NAME\n",
+                 "usage: %s [--corpus DIR] [--compare ROW ROW ...] [--without TRACK ...] [--verifier | --verifier-diag | --verifier-flips] [--jobs N] [--json PATH] DIR [DIR ...]\n"
+                 "  a ROW is config:NAME\n",
                  a0);
     return 2;
 }
@@ -415,7 +404,6 @@ int main(int argc, char** argv) {
             else if (k == "--verifier") a.verifier = 2;
             else if (k == "--verifier-diag") a.verifier = 1;
             else if (k == "--verifier-flips") a.verifier = 3;
-            else if (k == "--shadow") a.shadow = true;
             else if (k == "--jobs") a.jobs = static_cast<unsigned>(std::max(1, std::stoi(val())));
             else if (k == "--compare") {
                 const cpl::Row x = cpl::parseRow(val()), y = cpl::parseRow(val());
@@ -451,10 +439,6 @@ int main(int argc, char** argv) {
         return 2;
     }
 
-    if (a.verifier && a.shadow) {
-        std::fprintf(stderr, "--shadow scores the pattern lock's experts: not with the verifier's modes\n");
-        return usage(argv[0]);
-    }
     if (a.verifier) return runVerifier(a, files);
 
     // ---- score every bundle (--jobs at a time; the truth loaded once per track) ----
@@ -501,11 +485,8 @@ int main(int argc, char** argv) {
                         }
                     }
                     const Value& chips = b.at("chips");
-                    for (size_t k = 0; k < chips.size(); k++) {
+                    for (size_t k = 0; k < chips.size(); k++)
                         r.chips.push_back(cpl::scoreChip(r.unit, chips.keys()[k], chips.values()[k], *t));
-                        if (a.shadow)
-                            r.shadows.push_back(shd::scoreShadowChip(r.unit, chips.keys()[k], chips.values()[k], *t));
-                    }
                 }
                 results[i] = std::move(r);
             } catch (const std::exception& e) {
@@ -532,7 +513,7 @@ int main(int argc, char** argv) {
             }
         std::map<std::string, std::string> settings;   // a config's name means one set of settings
         for (const auto& r : results)
-            if (!r.unit.row.config.empty() && settings.emplace(r.unit.row.config, r.unit.settings).first->second != r.unit.settings) {
+            if (settings.emplace(r.unit.row.config, r.unit.settings).first->second != r.unit.settings) {
                 std::fprintf(stderr, "chip_pl: %s: config %s with other settings than another bundle's\n",
                              r.unit.file.c_str(), r.unit.row.config.c_str());
                 return 2;
@@ -587,33 +568,6 @@ int main(int argc, char** argv) {
         }
     }
 
-    // ---- --shadow: every expert ----
-    if (a.shadow) {
-        std::printf("\nSHADOW (plan Part C): each expert's PL_f on the run's own clock and span (the records' cycles with "
-                    "its bins; a memory absent abstains); own: the unit's variant's expert, its score the records' "
-                    "exactly\n\n");
-        std::printf("%-28s %-9s %-10s %3s %5s %4s %6s %4s", "track", "chip", "row", "run", "shad", "lead", "events",
-                    "drop");
-        for (int e = 0; e < shd::EXPERTS; e++) std::printf(" %7s", shd::expertName(e));
-        std::printf(" %s\n", "own");
-        for (const auto& r : results) {
-            const auto& u = r.unit;
-            if (u.failed) continue;
-            for (const auto& s : r.shadows) {
-                if (s.error) {
-                    errors++;
-                    std::printf("%-28s %-9s %-10s %3d SHADOW ERROR: %s (%s)\n", u.track.c_str(), s.chip.c_str(),
-                                u.row.name().c_str(), u.run, s.error->c_str(), u.file.c_str());
-                    continue;
-                }
-                std::printf("%-28s %-9s %-10s %3d %5lld %4lld %6lld %4lld", u.track.c_str(), s.chip.c_str(),
-                            u.row.name().c_str(), u.run, s.shadowed, s.unshadowed, s.events, s.dropped);
-                for (int e = 0; e < shd::EXPERTS; e++) std::printf(" %7s", pls::f3(s.ex[e].rs.PL[0]).c_str());
-                std::printf(" %s\n", s.own < 0 ? "-" : (std::string(shd::expertName(s.own)) + " exact").c_str());
-            }
-        }
-    }
-
     // ---- the comparisons ----
     std::set<std::string> chips;
     for (const auto& s : scored) chips.insert(s.chip);
@@ -650,8 +604,7 @@ int main(int argc, char** argv) {
                             pls::mean(x.a), pls::mean(x.b), pls::summaryLine(x.f).c_str());
                 more.set(std::string(m.name) + (w.empty() ? "" : " without " + w), pls::summaryJson(x.f));
             };
-            const bool cfg = !A.config.empty() && !B.config.empty();
-            for (size_t m = 0; m < (cfg ? cpl::metrics().size() : 1); m++) {
+            for (size_t m = 0; m < cpl::metrics().size(); m++) {
                 if (m) also(cpl::metrics()[m], "");
                 if (m <= 2)   // the lock and drum F
                     for (const auto& w : a.without) also(cpl::metrics()[m], w);
@@ -707,27 +660,6 @@ int main(int argc, char** argv) {
                     x.set("pl_f_bar", pls::num(c.bar));
                     x.set("drum_f", pls::num(c.drums.f));
                     x.set("latency_ms", pls::num(c.drums.checkMs));
-                }
-                for (const auto& s : r.shadows) {
-                    if (s.chip != c.chip) continue;
-                    Value sj = Value::object();
-                    if (s.error) sj.set("error", Value(*s.error));
-                    sj.set("shadowed", Value::integer(s.shadowed));
-                    sj.set("unshadowed_leading", Value::integer(s.unshadowed));
-                    sj.set("events", Value::integer(s.events));
-                    sj.set("events_dropped", Value::integer(s.dropped));
-                    sj.set("mem_bias", Value::integer(s.memBias));
-                    if (s.own >= 0) sj.set("own", Value(shd::expertName(s.own)));
-                    if (!s.error) {
-                        Value ex = Value::object();
-                        for (int e = 0; e < shd::EXPERTS; e++) {
-                            Value ej = scoreJson(s.ex[e].rs);
-                            ej.set("present", Value::integer(s.ex[e].present));
-                            ex.set(shd::expertName(e), ej);
-                        }
-                        sj.set("experts_h1", ex);
-                    }
-                    x.set("shadow", sj);
                 }
                 cj.set(c.chip, x);
             }

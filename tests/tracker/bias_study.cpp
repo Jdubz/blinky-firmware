@@ -4,7 +4,7 @@
 // drum_scoring.h: score_drums, the corpus gate's metrics). A study, not a CI gate (CLAUDE.md, "C++ Only for Audio
 // Logic and Studies").
 //
-// Rows (each the harness at 60 fps, loop jitter 0.25, seed 1, the audio at -50 dB, --pl-variant=K_gate):
+// Rows (each the harness at 60 fps, loop jitter 0.25, seed 1, the audio at -50 dB):
 //   today      the chips' rule (--bias-q=off: delta x (1 + 0.3 conf (1 - v)) above conf 0.3)
 //   4d q       the primary: 1 + min(0.3 Q (1 - v), 0.3) (--bias-q=q)
 //   4d qpb     v shaped by S3's p_b, max(v, p_b) (--bias-q=qpb)
@@ -27,8 +27,7 @@
 //   SECONDARY (Benjamini-Hochberg over the family, none decides): drumF and loneHat of each 4d row - today; drumF of each
 //   row - off (today - off is D2 on today's build).
 //   PL      the bias feeds no estimator (R3: the picks are output only), so every row's pattern lock record must be
-//           byte-identical to today's, under K_gate (every row) and under K_q and K_mem b=0 (today and each 4d row,
-//           extra runs): PL_f's difference is then exactly 0. A difference fails the study (exit 1).
+//           byte-identical to today's: PL_f's difference is then exactly 0. A difference fails the study (exit 1).
 // A track whose snareR50 (or loneHat) is NaN in either arm is left out of that metric's pairs only.
 //
 //   g++ -std=c++17 -O2 -pthread -I<corpus>/cpp -Itests/tracker tests/tracker/bias_study.cpp -o build/bias_study
@@ -93,10 +92,6 @@ const std::vector<RowDef> ROWS = {
 constexpr size_t TODAY = 0, OFF = 4, TODAY_B06 = 5;
 const std::vector<size_t> FOUR_D = {1, 2, 3};
 // The PL check's other variants: today and each 4d row, records against today's under the same variant.
-const std::vector<std::pair<const char*, std::vector<std::string>>> PL_VARIANTS = {
-    {"K_q", {"--pl-variant=K_q"}},
-    {"K_mem b=0", {"--pl-variant=K_mem", "--pl-mem-bias=0"}},
-};
 
 const char* const METRICS[5] = {"onDrum", "kickR50", "snareR50", "drumF", "loneHat"};
 enum { ON_DRUM = 0, KICK = 1, SNARE = 2, DRUM_F = 3, LONE_HAT = 4 };
@@ -116,7 +111,6 @@ struct Cell {
 struct Track {
     std::string stem, pcm;
     std::vector<Cell> rows;
-    std::vector<std::vector<std::string>> plRecords;   // [variant][row in {today, 4d...}]
 };
 
 struct Args {
@@ -195,24 +189,13 @@ void runTrack(Track& t, const Args& a, const std::string& tmp) {
         bs::load_drum_labels(bs::drum_label_path(corpus, t.stem), corpus / (t.stem + SUFFIX));
     t.rows.assign(ROWS.size(), Cell());
     for (size_t ri = 0; ri < ROWS.size(); ri++) {
-        std::vector<std::string> args = {"--pl-variant=K_gate"};
-        args.insert(args.end(), ROWS[ri].args.begin(), ROWS[ri].args.end());
-        RunOut o = runHarness(a, t, args, dir + "/row" + std::to_string(ri));
+        RunOut o = runHarness(a, t, ROWS[ri].args, dir + "/row" + std::to_string(ri));
         Cell& c = t.rows[ri];
         // every row at today's lag (today's row runs first)
         scoreCell(o.run, labels, ri == TODAY ? std::nullopt : std::optional<double>(t.rows[TODAY].lagMs), c);
         if (ri == TODAY && !std::isfinite(c.lagMs)) throw std::runtime_error(t.stem + ": today's lag isn't finite");
         c.bias = parseBias(o.err, t.stem + " " + ROWS[ri].name);
         c.record = std::move(o.record);
-    }
-    for (size_t vi = 0; vi < PL_VARIANTS.size(); vi++) {
-        std::vector<std::string> recs;
-        for (size_t ri : std::vector<size_t>{TODAY, 1, 2, 3}) {
-            std::vector<std::string> args = PL_VARIANTS[vi].second;
-            args.insert(args.end(), ROWS[ri].args.begin(), ROWS[ri].args.end());
-            recs.push_back(runHarness(a, t, args, dir + "/v" + std::to_string(vi) + "r" + std::to_string(ri)).record);
-        }
-        t.plRecords.push_back(std::move(recs));
     }
     fs::remove(t.pcm);
 }
@@ -284,18 +267,9 @@ int main(int argc, char** argv) {
                 plChecked++;
                 if (t.rows[ri].record != t.rows[TODAY].record) {
                     plDiff++;
-                    std::fprintf(stderr, "[PL DIFF] %s %s under K_gate\n", t.stem.c_str(), ROWS[ri].name);
+                    std::fprintf(stderr, "[PL DIFF] %s %s\n", t.stem.c_str(), ROWS[ri].name);
                 }
             }
-            for (size_t vi = 0; vi < t.plRecords.size(); vi++)
-                for (size_t k = 1; k < t.plRecords[vi].size(); k++) {
-                    plChecked++;
-                    if (t.plRecords[vi][k] != t.plRecords[vi][0]) {
-                        plDiff++;
-                        std::fprintf(stderr, "[PL DIFF] %s %s under %s\n", t.stem.c_str(), ROWS[FOUR_D[k - 1]].name,
-                                     PL_VARIANTS[vi].first);
-                    }
-                }
         }
 
         std::printf("4d host screen (plan 5.3e): %zu complete reviews, 60 fps, -50 dB, every row at today's lag\n\n",
@@ -400,7 +374,7 @@ int main(int argc, char** argv) {
             std::printf("  %-10s bias %.4f (today's %.4f), biased %.3f (today's %.3f), Q share %.3f mean %.3f, p_b share %.3f\n",
                         ROWS[ri].name, b / n, bt / n, ac / n, at / n, qs / n, qm / n, pb / n);
         }
-        std::printf("\nPL: %d of %d records byte-identical to today's (K_gate every row; K_q and K_mem b=0 each 4d row): "
+        std::printf("\nPL: %d of %d records byte-identical to today's : "
                     "PL_f's difference is %s\n", plChecked - plDiff, plChecked, plDiff ? "NOT 0 (R3 broken)" : "exactly 0");
         std::printf("\nVERDICT: %s\n", anyPass ? "a row passes: build its chip setting, a box job decides"
                                                : "no row passes the rule");
