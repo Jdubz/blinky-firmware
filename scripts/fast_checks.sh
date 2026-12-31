@@ -124,7 +124,8 @@ if [ -n "$FW" ]; then
         if command -v cppcheck >/dev/null 2>&1 && [ "$(cppcheck --version)" = "Cppcheck $CPPCHECK_PIN" ]; then
             if cppcheck --enable=warning,style,performance,portability --error-exitcode=1 \
                 --suppressions-list="$ROOT/.cppcheck-suppressions" --inline-suppr -I blinky-things/ \
-                --std=c++14 --platform=native --quiet -j"$(nproc 2>/dev/null || echo 2)" blinky-things/; then
+                --std=c++14 --platform=native --quiet -j"$(nproc 2>/dev/null || echo 2)" \
+                -i blinky-things/audio/hit_nudge_model_data.cpp blinky-things/; then # 29,473 numbers: it never ends
                 ok "cppcheck $CPPCHECK_PIN"
             else
                 fail "cppcheck $CPPCHECK_PIN"

@@ -9,6 +9,15 @@
 #include <math.h>
 #include <string.h>
 #include <new>  // std::nothrow (the shadow record's store)
+#ifdef BLINKY_PLATFORM_ESP32S3
+#ifdef BLINKY_HOST_HARNESS
+#include <stdlib.h>
+static void* externalRam(size_t bytes) { return malloc(bytes); }
+#else
+#include <esp_heap_caps.h>
+static void* externalRam(size_t bytes) { return heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM); }
+#endif
+#endif
 
 // Constants moved to AudioTracker public members (v74) for tuning via serial console.
 // Previous hardcoded values: ODF_CONTRAST=2.0, PULSE_THRESHOLD_MULT=2.0,
@@ -51,6 +60,10 @@ AudioTracker::~AudioTracker() {
 
 bool AudioTracker::begin(uint32_t sampleRate) {
     if (!mic_.begin(sampleRate)) return false;
+#ifdef BLINKY_PLATFORM_ESP32S3
+    if (!nudgeWeights_) nudgeWeights_ = static_cast<int16_t*>(externalRam(HitNudge::WEIGHTS * sizeof(int16_t)));   // kept for good
+    hitNudge_.load(nudgeWeights_);
+#endif
     spectral_.begin();
     spectral_.setClock(&time_);  // times the onset STFT for `json info` (#178)
     haveFrameEnd_ = false;
@@ -356,8 +369,15 @@ void AudioTracker::processFrame(bool mayRunExpensive, float elapsedFrames) {
         const uint32_t tSn = time_.costTicks();
         if (pulse > 0.0f) rhythmSignals_.onPick(signalFrame_);   // the onset verifier: before its candidate's step
         if (VV_MUTANT == 9 && voteOn) voteFrame(pulse);   // mutant 9: the vote before the snare step
+#ifdef BLINKY_PLATFORM_ESP32S3
+        const uint32_t decided = rhythmSignals_.snare().decided();
+#endif
         rhythmSignals_.onSnareFrame(signalFrame_, sf);
         snFrameUs_ = time_.costTicks() - tSn;
+#ifdef BLINKY_PLATFORM_ESP32S3
+        const SnareScore& sn = rhythmSignals_.snare();
+        if (sn.decided() != decided && sn.lastScored()) hitNudge_.onCandidate(sn.lastFrame(), sn.pHit(), sn.hitLow(), sn.hitStrength());
+#endif
         // cppcheck-suppress knownConditionTrueFalse ; a hardware counter: it moves when an interrupt lands
         rsSpan(RS_STAGE_SNARE, snFrameUs_, time_.costExceptions() == xSn);
         rsFrameUs_ += snFrameUs_;
@@ -467,6 +487,16 @@ void AudioTracker::processFrame(bool mayRunExpensive, float elapsedFrames) {
     if (startDecision) acfSnapshot(acfPeriodFrames);
     if (acfJobActive_) runAcfJob(false);
     acfSliceCost_.add(costUs(costNow() - tSlice), time_.millis());
+
+#ifdef BLINKY_PLATFORM_ESP32S3
+    if (hitNudge_.active()) {   // one place of the cycle in hand, after the frame's own work
+        const uint32_t tNudge = costNow();
+        hitNudge_.step();
+        const uint32_t us = costUs(costNow() - tNudge);
+        hitNudge_.took(us);
+        nudgeCost_.add(us, time_.millis());
+    }
+#endif
 
     if (frameHook_) frameHook_(frameHookCtx_);
 }
@@ -1627,6 +1657,9 @@ void AudioTracker::signalsCycle(float period, uint32_t laterAccents) {
     const uint32_t pl0 = RsProfile::acc()[RsProfile::PATTERN_LOCK];
     rhythmSignals_.onCycle(signalFrame_, back, period, scratchRaw_, scratchVar_,
                            plpPatternLen_ > 0 ? plpPattern_ : nullptr, plpPatternLen_);
+#ifdef BLINKY_PLATFORM_ESP32S3
+    nudgeCycle();
+#endif
     const uint32_t dCy = time_.costTicks() - tRs;
     const uint32_t pl = RsProfile::acc()[RsProfile::PATTERN_LOCK] - pl0;
     rsFrameUs_ += dCy;
@@ -1644,6 +1677,36 @@ void AudioTracker::signalsCycle(float period, uint32_t laterAccents) {
     }
 #endif
 }
+
+#ifdef BLINKY_PLATFORM_ESP32S3
+// The hit nudge (HitNudge.h), reported only: the cycle just reported, as the training rows read it (nudge_rows.h).
+void AudioTracker::nudgeCycle() {
+    const RhythmSignals& r = rhythmSignals_;
+    const PatternLockSignal& pl = r.patternLock();
+    PatternLockSignal::Record rec;
+    const bool have = pl.record(rec);
+    BLINKY_ASSERT_ONCE(have, "HitNudge: no cycle record straight after a cycle report");
+    if (!have) return;
+    hitnudge::Cycle c;
+    c.cycle = rec.cycle;
+    c.frame = rec.frame;
+    c.start = static_cast<double>(rec.frame) - rec.backQ / 65536.0;
+    c.period = rec.pQ / 65536.0;
+    c.locked = rec.locked;
+    c.evidence = pl.lockEvidence();
+    c.hits = pl.hits();
+    c.checked = pl.historyLength();
+    const bool haveS[hitnudge::SIGNALS] = {r.hasLockSupport(), r.hasAgree(), r.hasAgreeLock(), r.hasRepPred(), r.hasPeakiness(), r.hasTrust()};
+    const float s[hitnudge::SIGNALS] = {r.lockSupport(), r.agree(), r.agreeLock(), r.repPred(), r.peakiness(), r.trust()};
+    for (int i = 0; i < hitnudge::SIGNALS; i++) c.have[i] = haveS[i], c.signal[i] = s[i];
+    // The lock's estimate stays in the scratch its fold used until the next analysis; this is the same call.
+    const float bar = PatternLockSignal::barF(pl.cyclePeriod());
+    c.bar = static_cast<double>(bar);
+    c.estimate = scratchRaw_;
+    c.nb = pl.lastEpochs() >= 2 ? static_cast<int>(bar) : 0;
+    hitNudge_.begin(c, rec.len, [&rec](int b) { return (rec.mask[b / 8] >> (b % 8)) & 1; });
+}
+#endif
 
 void AudioTracker::signalsDecision(float periodF) {
     if (!rhythmSignalsEnabled) return;

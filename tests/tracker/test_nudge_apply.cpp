@@ -17,7 +17,7 @@ int main() {
         const Say s = fit(v);
         CHECK(near(s.yes, std::log(1.5)) && near(s.no, std::log(1.0 / 9)), "the priors: %g %g", s.yes, s.no);
         CHECK(near(s.cut, s.yes), "the known ones and the predicted: F 22/26, and no others: %g", s.cut);
-        CHECK(near(s.at(false, 0.7, 50), logit(0.7)), "no half: the model's own chance");
+        CHECK(near(s.at(false, 0.7, 50), hitnudge::logit(0.7)), "no half: the model's own chance");
     }
     {   // the weight: all with no evidence, half at the half, a quarter at three times it
         Say s;
@@ -59,7 +59,7 @@ int main() {
         CHECK(threw, "a cut outside the priors is refused");
     }
     {
-        CHECK(near(timeOf(100, {{0.8, 2}, {0.2, -3}, {-1, 5}, {0, 4}}), 101), "where the hits were heard: %g", timeOf(100, {{0.8, 2}, {0.2, -3}, {-1, 5}, {0, 4}}));
+        CHECK(near(timeOf(100, {{0.8f, 2}, {0.2f, -3}, {-1, 5}, {0, 4}}), 101), "where the hits were heard: %g", timeOf(100, {{0.8f, 2}, {0.2f, -3}, {-1, 5}, {0, 4}}));
         CHECK(near(timeOf(100, {{0, 4}, {-1, 5}}), 100), "nothing heard: the place");
     }
     {
