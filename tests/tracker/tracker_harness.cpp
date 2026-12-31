@@ -677,19 +677,21 @@ void hook(char kind, uint32_t frame, const float* v, int nv) {
         // either side
         const PatternLockSignal& pl = tracker->getRhythmSignals().patternLock();
         const int nb = pl.foldLen();
-        bool found = false;
+        bool found = false, isOne = false;   // isOne: off is the distance to a predicted kick
         double best = 0.0;
         for (int j = 0; j < nb; j++) {
             if (!pl.foldPredicted(j)) continue;
             for (int k = -1; k <= 1; k++) {
                 const double d = before * P - ((double)j * P / nb + k * P);
+                isOne = isOne || std::fabs(off - d) <= 1e-3;
                 if (!found || std::fabs(d) < std::fabs(best) - 1e-9 ||
                     (std::fabs(std::fabs(d) - std::fabs(best)) <= 1e-9 && d > best))
                     best = d, found = true;
             }
         }
         if (!found) fail("an event placed with no predicted kick", frame, off, 0.0);
-        else if (std::fabs(off - best) > 1e-3) fail("the offset isn't the live phase's", frame, off, best);
+        // midway between two kicks, the chip's rounding may take either: as near as the nearest, and really a kick's
+        else if (!isOne || std::fabs(std::fabs(off) - std::fabs(best)) > 1e-3) fail("the offset isn't the live phase's", frame, off, best);
         if (std::fabs(w - wNow()) > 1e-4) fail("w isn't the live synchrony before the event", frame, w, wNow());
         // the replica's update (Synchrony: s - 0.2 (s - cos(pi u)), capped at 0.95)
         double u = off * 16.0 / 100.0;
@@ -1214,6 +1216,7 @@ static const char* g_verifierDump = nullptr;  // --verifier-dump=PATH: each sett
 static FILE* g_verifierOut = nullptr;
 static unsigned g_s5Violations = 0;
 static const char* g_plDump = nullptr;        // --pl-dump=PATH: the pattern lock signal after each cycle call (4.27)
+static const char* g_nudgeDump = nullptr;     // --nudge-dump=PATH: each cycle's estimate and trust signals (the hit nudge model)
 static const char* g_plRecord = nullptr;      // --pl-record=PATH: its cycle record after each cycle call (the stream's)
 static double g_plLockOff = -1.0;             // --pl-lock-off=N
 static int g_plFill = -1;                     // --pl-fill=off|on (plan 5.3m; the setting plfill); -1: not given
@@ -1269,6 +1272,22 @@ FILE* out = nullptr;
 FILE* s3Out = nullptr;
 FILE* plOut = nullptr;
 FILE* plRecOut = nullptr;
+FILE* nudgeOut = nullptr;      // --nudge-dump
+std::vector<float> estimate;   // the last cycle's (PatternLockSignal::estimateHook); empty: it had none
+void keepEstimate(const float* a, int nb) { estimate.assign(a, a + nb); }
+// After a cycle call: what the lock makes of it (tests/tracker/nudge_data.cpp reads it). "nan": not measured yet.
+void nudgeDump(uint32_t frame, const RhythmSignals& r) {
+    const PatternLockSignal& pl = r.patternLock();
+    const auto v = [](bool have, float x) { return have ? static_cast<double>(x) : NAN; };
+    std::fprintf(nudgeOut, "%u,%.9g,%.6g,%d,%d,%u,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g|", static_cast<unsigned>(frame),
+                 static_cast<double>(PatternLockSignal::barF(pl.cyclePeriod())), static_cast<double>(pl.lockEvidence()),
+                 pl.hits(), pl.historyLength(), static_cast<unsigned>(r.switches()), v(r.hasLockSupport(), r.lockSupport()),
+                 v(r.hasAgree(), r.agree()), v(r.hasAgreeLock(), r.agreeLock()), v(r.hasRepPred(), r.repPred()),
+                 v(r.hasPeakiness(), r.peakiness()), v(r.hasTrust(), r.trust()));
+    for (size_t j = 0; j < estimate.size(); j++) std::fprintf(nudgeOut, j ? ",%.5g" : "%.5g", static_cast<double>(estimate[j]));
+    std::fputc('\n', nudgeOut);
+    estimate.clear();
+}
 FILE* slotOut = nullptr;    // --slot-dump
 unsigned slotViolations = 0;
 // 4b's comparisons at the current cycle call (SlotCache::compareHook) and whether each slot beat S3 at the last
@@ -1425,6 +1444,7 @@ void s3Dump(const float* in, const RhythmSignals& r) {
 void hook(void*, char kind, const float* in, int n, const RhythmSignals& r) {
     if (s3Out && kind == 'C') s3Dump(in, r);
     if (kind == 'C') plDump(in, r);
+    if (kind == 'C' && nudgeOut) nudgeDump(static_cast<uint32_t>(in[0]), r);
     if (kind == 'C') slotDump(in, r);
     if (kind == 'F') s5Dump(in, r);
     if (kind == 'F' && tatumOut) {   // the chip's tau on the window as it stands, every frame (plan 4.16)
@@ -1604,6 +1624,10 @@ int main(int rawArgc, char** rawArgv) {
             }
             if (std::strncmp(a, "--snare-restarts=", 17) == 0) {
                 g_snareRestarts = eq + 1;
+                continue;
+            }
+            if (std::strncmp(a, "--nudge-dump=", 13) == 0) {
+                g_nudgeDump = eq + 1;
                 continue;
             }
             if (std::strncmp(a, "--pl-record=", 12) == 0) {
@@ -1956,6 +1980,14 @@ int main(int rawArgc, char** rawArgv) {
             std::fprintf(stderr, "cannot open %s\n", g_plDump);
             return 2;
         }
+    }
+    if (g_nudgeDump) {
+        SignalsTrace::nudgeOut = std::fopen(g_nudgeDump, "w");
+        if (!SignalsTrace::nudgeOut) {
+            std::fprintf(stderr, "cannot open %s\n", g_nudgeDump);
+            return 2;
+        }
+        PatternLockSignal::estimateHook = SignalsTrace::keepEstimate;
     }
     if (g_plRecord) {
         SignalsTrace::plRecOut = std::fopen(g_plRecord, "w");
@@ -2318,6 +2350,7 @@ int main(int rawArgc, char** rawArgv) {
     if (SnareDump::restartsOut) closeOut(SnareDump::restartsOut);
     if (FrameDump::out) closeOut(FrameDump::out);
     if (SignalsTrace::plRecOut) closeOut(SignalsTrace::plRecOut);
+    if (SignalsTrace::nudgeOut) closeOut(SignalsTrace::nudgeOut);
     if (LevelDump::out) closeOut(LevelDump::out);
     if (AcfTraceDump::out) closeOut(AcfTraceDump::out);
     if (RhythmOracle::dump) closeOut(RhythmOracle::dump);
