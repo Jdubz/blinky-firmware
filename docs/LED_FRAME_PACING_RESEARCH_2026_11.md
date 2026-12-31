@@ -176,7 +176,7 @@ Under this repo's audio rules, it's a change that needs measuring on the corpus 
 1. **S3: a DMA block the size of the frame.**
    - The S3's I2S DMA delivers 240 samples every 15 ms (6 buffers), but a frame is 256 samples. So a frame's last sample usually waits in a block that isn't complete: 0–14 ms, about 7 ms on average, since gcd(256, 240) = 16 samples = 1 ms.
    - The listener also polls every 4 ms (`kStepSleepMs`).
-   - The nRF52840's PDM library delivers 256-sample blocks, which is why its backlog is exactly one frame.
+   - The nRF52840's mic driver delivers 256-sample blocks, which is why its backlog is exactly one frame.
    - **The fix:** 256-sample (or 128) DMA buffers, and a listener woken by the DMA's receive callback instead of polling. That's about 7–9 ms mean on the S3 alone. The samples are the same, so it isn't an algorithm change.
 2. **S3: a faster FFT.** The S3 uses ArduinoFFT where the nRF52840 uses CMSIS (`ESP32_REFACTOR_PLAN.md`), yet its pre-pick time is longer despite a faster core. ESP-DSP's FFT is Espressif's tuned one, and it would cut part of the 5.8 ms. It changes numerics, so the corpus gate must cover the S3 first (a known gap).
 3. **Hand the onset over at the pick (early hand-off):** 1.4–1.5 ms mean, up to ~5 ms when an ACF slice follows. It's most useful inside the 60 fps design, where the late latch reads it. It is scheduling, not detection logic.

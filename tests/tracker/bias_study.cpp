@@ -91,7 +91,6 @@ const std::vector<RowDef> ROWS = {
 };
 constexpr size_t TODAY = 0, OFF = 4, TODAY_B06 = 5;
 const std::vector<size_t> FOUR_D = {1, 2, 3};
-// The PL check's other variants: today and each 4d row, records against today's under the same variant.
 
 const char* const METRICS[5] = {"onDrum", "kickR50", "snareR50", "drumF", "loneHat"};
 enum { ON_DRUM = 0, KICK = 1, SNARE = 2, DRUM_F = 3, LONE_HAT = 4 };
