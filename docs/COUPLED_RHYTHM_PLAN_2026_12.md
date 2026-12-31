@@ -4819,6 +4819,19 @@ It must pass on both chips. The owner then decides the default. Dubstep and trap
 
   The playback level isn't the cause (the same at -20 dB as at -50 dB). `pHit` was fitted on the chips' microphones, so it scores clean kicks too low. The two microphone rows agree with the chip job. The clean floors: recall 0.36 to 0.31 and kicks 0.75 to 0.69; on drum 0.68 to 0.74 and drum F 0.72 to 0.74.
 
+### 5.3q The seam between two cycles (designed 2026-12-31, the owner's go-ahead; before any number of it on the reviews)
+
+**The fault.** Each cycle predicted from its accent to a period later. The accent is found again every cycle, a fraction of a frame either way, and hits sit on it. So a hit there could be on one cycle's last bin and the next cycle's first (predicted twice), or on neither (missed). On the oracle scene T3 is 0.75 where it should be at least 0.9.
+
+**The change.** A cycle's predictions run from 3 frames (48 ms) after its accent to 3 frames after the next (`PatternLockSignal::SEAM`). That is about halfway to the next 16th at 128 BPM. What is learnt, and the pattern the LEDs and the picker's bias read, stay as they were. The cycle record's start is the predictions' own start, so a reader places the bins as before. Between the accent and the seam the next hit is the cycle before's.
+
+**What it costs.** A hit on the accent is now predicted a whole cycle ahead, not at the report itself.
+
+**The rule.** The 18 reviews, both chips' host builds, the audio at -50 dB, from the warm-up. It stays if both hold on both builds:
+
+1. Of the labelled drums within 50 ms of a cycle's accent, at most 1% are predicted twice, and no larger share is missed than before.
+2. The pattern lock score (PL_f, paired over the reviews) has a 95% interval whose lower end is above -0.01.
+
 ### 5.4 Loops: each one and why it is safe
 
 | Loop | Path | Type | Why it can't run away | Tested by |
