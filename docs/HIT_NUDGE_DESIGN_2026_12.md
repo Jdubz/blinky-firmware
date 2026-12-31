@@ -1,6 +1,6 @@
 # A small model that nudges the pattern lock's predictions (ESP32-S3): the design (2026-12-29)
 
-**Status: approved by the owner, 2026-12-29. On the ESP32-S3 since 2026-12-30, reported only. Its chip test passed only just, and repeated with the box playing mono it failed one of the four rules by 0.003, so it stays reported only (below, with what is open).** The results in order:
+**Status: approved by the owner, 2026-12-29. On the ESP32-S3 since 2026-12-30, reported only. Its chip test passed only just, and repeated with the box playing mono it failed one of the four rules by 0.003. With repeating hi-hats no longer counted against it (owner, 2026-12-31) that run passes. It stays reported only until the owner decides (below).** The results in order:
 
 **First training run, 2026-12-30: NO-GO, by 0.002.** The run only answers section 6 step 0: can a model predict well enough on songs it has not seen?
 
@@ -92,7 +92,24 @@
 - **How far to trust it:** the hi-hat labels are the automatic labeller's, not reviewed. And the runs rescored are ones whose first scores led to this decision, so a pass is a second reading of them, not fresh proof.
 - **What follows:** both models are rescored in the order above. If the one on the chip passes, the owner is asked whether it may correct the lock. The retrained one goes to the chip only if it passes steps 1 and 2.
 
-**Open, the owner's:** whether it may correct the lock's predictions on the ESP32-S3.
+**Result (2026-12-31, rule at bfef0bab): both models pass everything they were scored on.**
+
+| | Needed | On the chip now | Retrained |
+|---|---|---|---|
+| AUC, held-out songs | at least 0.900 | 0.905 [0.893, 0.917] | 0.904 [0.892, 0.916] |
+| Drums predicted, right as often | +0.05 | +0.208 | +0.204 |
+| Pattern lock, the 18 recordings on the host | +0.030, interval above 0 | +0.035 [+0.010, +0.064], 13 up, 5 down | +0.037 [+0.014, +0.063], 15 up, 3 down |
+| The 9 that lock best, host | above -0.010 | +0.003 | +0.007 |
+| **Pattern lock, the chip's mono run** (0.470 to 0.504) | +0.030, interval above 0 | **+0.035** [+0.008, +0.066], 14 up, 4 down | not run |
+| The 9 that lock best, chip | above -0.010 | **-0.003** [-0.024, +0.017] | not run |
+| Less its additions moved at random, chip | interval above 0 | **+0.074** [+0.043, +0.106] | not run |
+
+- **Predicting more isn't what helps:** the same number of additions at random empty places loses 0.039.
+- **What was excused:** on the held-out songs 24 % of the places without a drum are repeating hi-hats.
+- **Still hurt on the chip:** techno-minimal-emotion -0.07 (was -0.09), dnb-liquid -0.03 (was -0.10), breakbeat-background -0.015, techno-minimal-01 -0.008.
+- **The two models can't be told apart.** The chip test of the retrained one hasn't been run.
+
+**Open, the owner's:** whether it may correct the lock's predictions on the ESP32-S3; which of the two models.
 
 **Owner, 2026-12-29:**
 - The model is one more input to the coupled rhythm plan. It corrects and nudges the tuned logic, and never replaces it.
