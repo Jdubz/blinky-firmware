@@ -291,7 +291,7 @@ public:
             kickTotal_++;
         }
         if (high) {
-            ev_.add(DrumEvents::HIGH, frame);
+            ev_.add(DrumEvents::HIGH_BAND, frame);
             highTotal_++;
         }
         if (rawBands) pump_.push(frame, rawBands, kick);   // the un-biased kick events, as the kick evidence's

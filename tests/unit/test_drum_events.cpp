@@ -51,7 +51,7 @@ static void testAgainstAList() {
                         const uint32_t x = from + (uint32_t)rel;
                         const auto kick = [&](uint32_t q) { return held(all, DrumEvents::KICK, q, f); };
                         const auto rej = [&](uint32_t q) { return held(all, DrumEvents::REJECTED, q, f); };
-                        const auto high = [&](uint32_t q) { return held(all, DrumEvents::HIGH, q, f); };
+                        const auto high = [&](uint32_t q) { return held(all, DrumEvents::HIGH_BAND, q, f); };
                         int32_t want[3] = {DrumEvents::NONE, DrumEvents::NONE, DrumEvents::NONE};
                         for (int32_t q = last; q >= rel; q--) {
                             const uint32_t y = from + (uint32_t)q;
@@ -92,9 +92,9 @@ static void testEdges() {
     j.onFrame(5), j.add(DrumEvents::KICK, 5), j.onFrame(5 + 3 * DrumEvents::SPAN);
     CHECK(!DrumEvents::Reader(j, j.last()).has(DrumEvents::KICK, 0) && j.first() == 5, "a jump of whole spans leaves nothing");
     DrumEvents a;   // a frame past the log, in range of its bytes
-    a.onFrame(100), a.add(DrumEvents::HIGH, 101);
+    a.onFrame(100), a.add(DrumEvents::HIGH_BAND, 101);
     a.onFrame(100 + 1);
-    CHECK(!DrumEvents::Reader(a, 101).has(DrumEvents::HIGH, 0), "an event ahead of the clock isn't taken");
+    CHECK(!DrumEvents::Reader(a, 101).has(DrumEvents::HIGH_BAND, 0), "an event ahead of the clock isn't taken");
     DrumEvents o;
     for (uint32_t f = 0; f < 2000; f++) o.onFrame(f);
     o.add(DrumEvents::KICK, 1999 - DrumEvents::SPAN);   // its slot is the newest frame's

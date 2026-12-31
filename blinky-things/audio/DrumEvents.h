@@ -23,7 +23,8 @@ public:
     static constexpr int SPAN = 1088;
     static_assert(SPAN % 8 == 0, "the ring wraps at a byte");
     static constexpr int32_t NONE = INT32_MAX;
-    enum Kind : uint8_t { KICK = 0, REJECTED, HIGH, SNARE, KINDS };
+    // HIGH_BAND: Arduino.h defines HIGH as a macro.
+    enum Kind : uint8_t { KICK = 0, REJECTED, HIGH_BAND, SNARE, KINDS };
     // What a reader asks for: every kick event, those the kick evidence didn't reject (so far), or kicks and high-band
     // events together (one a frame).
     enum Want : uint8_t { KICKS = 0, KEPT_KICKS, KICKS_AND_HIGHS };
@@ -101,7 +102,7 @@ private:
     }
     uint8_t byteOf(Want w, int i) const {
         if (w == KEPT_KICKS) return (uint8_t)(bits_[KICK][i] & (DE_MUTANT == 3 ? 0xFF : ~bits_[REJECTED][i]));
-        return w == KICKS ? bits_[KICK][i] : (uint8_t)(bits_[KICK][i] | bits_[HIGH][i]);
+        return w == KICKS ? bits_[KICK][i] : (uint8_t)(bits_[KICK][i] | bits_[HIGH_BAND][i]);
     }
 
     uint8_t bits_[KINDS][SPAN / 8] = {{0}};
