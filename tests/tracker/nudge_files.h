@@ -59,7 +59,7 @@ inline Rows readRows(const std::string& path, const std::string& song, std::stri
         if (it == head.end()) throw std::runtime_error(path + ": no column " + n);
         return static_cast<size_t>(it - head.begin());
     };
-    const size_t cycle = col("cycle"), place = col("place"), answer = col("answer"), label = col("label"), pred = col("predicted"), est = col("estimate"), lock = col("lock"), evidence = col("evidence");
+    const size_t cycle = col("cycle"), place = col("place"), answer = col("answer"), label = col("label"), pred = col("predicted"), est = col("estimate"), lock = col("lock"), evidence = col("evidence"), at = col("at"), width = col("width");
     Rows r;
     while (std::getline(f, line)) {
         const auto v = split(line);
@@ -68,6 +68,7 @@ inline Rows readRows(const std::string& path, const std::string& song, std::stri
         p.answer = static_cast<int>(number(v[answer], path)), p.label = static_cast<int>(number(v[label], path));
         p.predicted = static_cast<int>(number(v[pred], path)), p.estimate = number(v[est], path);
         p.locked = number(v[lock], path) != 0, p.evidence = number(v[evidence], path);
+        p.at = number(v[at], path), p.width = number(v[width], path);
         if (!r.at.emplace(v[cycle] + "," + v[place], r.places.size()).second) throw std::runtime_error(path + ": a place twice");
         r.places.push_back(p);
     }

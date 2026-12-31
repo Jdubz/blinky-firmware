@@ -962,20 +962,28 @@ jobs:
           tests/tracker/nudge_data.cpp -o build/nudge_data
 
     # The hit nudge model's go or no-go (tests/tracker/nudge_judge.h, the rule written before any training): known answers,
-    # each must-fail mutant (NJ_MUTANT 1-6), and the program compiled.
+    # each must-fail mutant (NJ_MUTANT 1-7), and the program compiled. Then the repeating hi-hats its scores leave out (nudge_hats.h, NH_MUTANT 1-3).
     - name: Hit nudge verdict, tests and mutants (nudge_judge.h, nudge_judge.cpp)
       run: |
         F="-std=c++17 -Wall -Wextra -Werror -Wno-psabi -Icorpus/cpp -Itests/tracker"
         g++ $F -O1 -g -fsanitize=undefined,address -no-pie -fno-sanitize-recover=all tests/tracker/test_nudge_judge.cpp \
           -o build/test_nudge_judge
         build/test_nudge_judge
-        for m in 1 2 3 4 5 6; do
+        for m in 1 2 3 4 5 6 7; do
           g++ $F -O1 -DNJ_MUTANT=$m tests/tracker/test_nudge_judge.cpp -o build/test_nudge_judge_m$m
           if build/test_nudge_judge_m$m > build/nj_mutant_$m.txt; then
             echo "mutant $m passed the tests: they don't catch it"; exit 1
           fi
         done
         g++ $F -O2 tests/tracker/nudge_judge.cpp -o build/nudge_judge
+        g++ $F -O1 -g -fsanitize=undefined,address -no-pie -fno-sanitize-recover=all tests/tracker/test_nudge_hats.cpp -o build/test_nudge_hats
+        build/test_nudge_hats
+        for m in 1 2 3; do
+          g++ $F -O1 -DNH_MUTANT=$m tests/tracker/test_nudge_hats.cpp -o build/test_nudge_hats_m$m
+          if build/test_nudge_hats_m$m > build/nh_mutant_$m.txt; then
+            echo "mutant $m passed the tests: they don't catch it"; exit 1
+          fi
+        done
 
     # The hit nudge model's say on the lock's predictions, and its simulation on the recordings (tests/tracker/nudge_apply.h,
     # nudge_sim.cpp; the recordings aren't here, so the simulation is only built): known answers, then each must-fail mutant (NA_MUTANT 1-5).
@@ -1010,11 +1018,11 @@ jobs:
           fi
         done
         g++ -std=c++17 -Wall -Wextra -Werror -Wno-psabi -O2 -Icorpus/cpp -Itests/tracker tests/tracker/nudge_parity.cpp -o build/nudge_parity
-        # its reports as a chip streams them, and the chip study (nudge_chip.h, NC_MUTANT 1-4)
+        # its reports as a chip streams them, and the chip study (nudge_chip.h, NC_MUTANT 1-6)
         C="-std=c++17 -Wall -Wextra -Werror -Wno-psabi -Icorpus/cpp -Itests/tracker"
         g++ $C -O1 -g -fsanitize=undefined,address -no-pie -fno-sanitize-recover=all tests/tracker/test_nudge_chip.cpp -o build/test_nudge_chip
         build/test_nudge_chip
-        for m in 1 2 3 4; do
+        for m in 1 2 3 4 5 6; do
           g++ $C -O1 -DNC_MUTANT=$m tests/tracker/test_nudge_chip.cpp -o build/test_nudge_chip_m$m
           if build/test_nudge_chip_m$m > build/nc_mutant_$m.txt 2>&1; then
             echo "mutant $m passed the tests: they don't catch it"; exit 1

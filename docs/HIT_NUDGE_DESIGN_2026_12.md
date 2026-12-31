@@ -85,7 +85,14 @@
 - The 3 dB made no difference that can be told from noise, and more songs add little: 0.897 with 800, 0.899 with 1,176.
 - dnb-liquid still loses 0.09, techno-minimal-emotion 0.035 (0.06 with the first model).
 
-**Open, the owner's:** whether it may correct the lock's predictions on the ESP32-S3; whether a repeating hi-hat it predicts counts against it.
+**Repeating hi-hats no longer count against a prediction (owner, 2026-12-31).** Written and committed before any number was made with it.
+- **What changes:** a prediction on a repeating hi-hat is neither right nor wrong (`tests/tracker/nudge_hats.h`): most of the bars around it have a hi-hat at the same place, and no kick or snare is labelled there. It holds for the lock, the model and the chance level alike, on the held-out songs, the recordings and the chip.
+- **What stays:** every limit. A hi-hat never earns a point. The kick and snare score is printed beside and decides nothing.
+- **One rule more, on the chip:** the excuse makes stray predictions cheaper on tracks full of hi-hats, so the model must also beat its own additions moved to random empty places (`nudge_chip.cpp`, rule 5). `nudge_sim.cpp` has such a control already.
+- **How far to trust it:** the hi-hat labels are the automatic labeller's, not reviewed. And the runs rescored are ones whose first scores led to this decision, so a pass is a second reading of them, not fresh proof.
+- **What follows:** both models are rescored in the order above. If the one on the chip passes, the owner is asked whether it may correct the lock. The retrained one goes to the chip only if it passes steps 1 and 2.
+
+**Open, the owner's:** whether it may correct the lock's predictions on the ESP32-S3.
 
 **Owner, 2026-12-29:**
 - The model is one more input to the coupled rhythm plan. It corrects and nudges the tuned logic, and never replaces it.
