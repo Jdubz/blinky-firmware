@@ -29,7 +29,7 @@ A design for blinky-firmware#8, not yet built. It adds a second stage that score
   - **Next:** whether its vote helps the pattern lock (4e) is part C's question, in combination.
 - **What sections 3–6 still decide:** the adoption steps (section 6) are measured on these picks. The section 3 normalizer and weights are `pHit`'s, not the 8-feature model.
 
-**Owner, 2026-12-26: the vote (4e; R1's approval).** A picker vote: a pick whose `pHit` (stream `vp`) is below 0.1 is dropped. The rhythm-pattern bias stays beside it, unchanged (section 4's open choice: beside, not replaced, not an input). A host screen first, then a chip job. Re-setting the picker's delta for recall (section 4) comes later, not now.
+**Owner, 2026-12-26: the vote (4e; R1's approval).** A picker vote: a pick whose `pHit` (stream `vp`) is below 0.1 (0.15 since 2026-12-30, plan 5.3p) is dropped. The rhythm-pattern bias stays beside it, unchanged (section 4's open choice: beside, not replaced, not an input). A host screen first, then a chip job. Re-setting the picker's delta for recall (section 4) comes later, not now.
 - **Built behind a setting** (`VerifierVote.h`, in `AudioTracker::voteFrame`; `verifiervote`, default 2 early since 2026-12-27; the harness's `--verifier-vote`). Its design, tests and screen are the plan's §5.3g.
 - **The timing it has to solve:** `pHit` is decided 2 frames (32 ms) after the pick. The score's 8 delayed terms (attack maxima at n + 1, decays at n + 2) are part of the model, so `pHit` can't be read at the pick's own frame.
   - WAIT holds every scored pick until it is known: the owner's rule exactly, +32 ms on each kept onset.

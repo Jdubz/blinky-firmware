@@ -128,9 +128,9 @@
 //   p_b; qpb reads p_b exactly where S3 holds a cycle of this period, and never biases more than q at the same inputs.
 // --verifier-vote=off|wait|early: 4e, the onset verifier as a vote (plan 5.3g; blinky-things/audio/VerifierVote.h, the
 //   firmware setting verifiervote). wait: a pick whose un-biased candidate starts at its frame, past the score's warm-up,
-//   is held until the candidate is decided (2 frames) and emitted iff pHit >= 0.1; a pick without one is emitted at
+//   is held until the candidate is decided (2 frames) and emitted iff pHit >= the cut (VerifierVote::CUT); a pick without one is emitted at
 //   once. early: wait, except a pick whose early hit logit plus the running 5% quantile of the delayed part clears
-//   logit(0.1), emitted at once. The rows' onset columns are the emitted onsets; ver_p, --verifier-dump and every
+//   logit(cut), emitted at once. The rows' onset columns are the emitted onsets; ver_p, --verifier-dump and every
 //   estimator still read the picker's own picks. With the switch given, one stderr line, "[VERIFIER-VOTE] mode=...
 //   picks=N unmatched=N warmup=N early=N held=N kept_late=N dropped=N flushed=N kept=N delayed_share=... added_ms=...
 //   q_n=N q=...": the picks by what the vote did, the share of the kept picks emitted late and the mean latency that
@@ -139,7 +139,7 @@
 //   strongest emission the vote reported while on; every pick the vote saw is the verifier's (RhythmSignals::onPick,
 //   an independent path): unmatched there iff emitted at once as unmatched, in the warm-up iff emitted at once as
 //   warm-up, scored iff early-kept or held; a held pick decided at the verifier's own decision of it, 2 frames later,
-//   kept iff its pHit >= 0.1; an early keep iff the rule recomputed here from a replica of the vote's quantile (its
+//   kept iff its pHit >= the cut; an early keep iff the rule recomputed here from a replica of the vote's quantile (its
 //   update written out again, fed the vote's learnt values), never under wait; no anomaly.
 // --phase-s5=off|on|events: 4f, the phase correction weighted by S5 (plan 5.3f; blinky-things/audio/PhaseS5.h,
 //   AudioTracker's own phase path, a host switch: the chips run off). on: each un-biased kick event moves the phase
@@ -1129,7 +1129,7 @@ void finish() {
                 if (!std::isnan(p.judged) && std::fabs(p.judged - VV::LOGIT_CUT) >= 1e-4)   // float against double
                     want = p.judged >= VV::LOGIT_CUT ? VV::KEPT_LATE : VV::DROPPED;
                 else if (!std::isnan(p.judged)) want = p.resolved;
-                if (p.resolved != want) fail("a held pick's decision isn't the rule (pHit >= 0.1, or the memory's average)", f, p.resolved, want);
+                if (p.resolved != want) fail("a held pick's decision isn't the rule (pHit >= the cut, or the memory's average)", f, p.resolved, want);
                 if (p.resolvedAt != p.verAt) fail("a held pick decided off its candidate's decision", f, p.resolvedAt, p.verAt);
             }
         }

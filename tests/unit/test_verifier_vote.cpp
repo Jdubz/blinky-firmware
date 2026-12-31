@@ -5,12 +5,12 @@
  *
  *   1. WAIT: a pick whose scored candidate starts at its frame is held (nothing out at its frame or the next) and,
  *      when the candidate is decided 2 frames later, emitted with its own strength and its own frame's time iff
- *      pHit >= 0.1: kept at exactly 0.1, dropped at 0.0999.
+ *      pHit >= CUT: kept at exactly the cut, dropped 0.0001 below it.
  *   2. A pick with no candidate at its frame (none pending, or one pending from an earlier frame) is emitted at once.
  *   3. A pick whose candidate is in the score's warm-up (no pHit to come) is emitted at once.
  *   4. EARLY: before Q_WARMUP candidates are learnt it waits as WAIT (an early part of +10 is held). With the delayed
- *      parts all -1 the quantile is exactly -1, so a pick is early-kept iff h_n - 1 >= logit(0.1): h_n = logit(0.1) + 1
- *      is emitted at once, logit(0.1) + 0.5 is held; WAIT holds both.
+ *      parts all -1 the quantile is exactly -1, so a pick is early-kept iff h_n - 1 >= logit(CUT): h_n = logit(CUT) + 1
+ *      is emitted at once, logit(CUT) + 0.5 is held; WAIT holds both.
  *   5. The quantile: the delayed parts cycling over 0..99 (a fixed permutation), 6400 candidates: its mean over the
  *      last 3200 is near the 5th percentile (within [0, 12]), not the median.
  *   6. Switched off while holding: the held onset is emitted at once (flushed), never lost; the pick of that frame
@@ -30,7 +30,7 @@
  *
  * VoteMemory's must-fail mutants: VM_MUTANT 1-5. VV_MUTANT 12 and 13: the early keep and the decision without the memory.
  * Must-fail mutants (VV_MUTANT 1-8, 10 and 11, VerifierVote.h; CI builds this file once per mutant and requires a
- * failure): 1 keep iff pHit > 0.1 (case 1), 2 unmatched picks dropped (case 2), 3 warm-up picks dropped (case 3), 4 the
+ * failure): 1 keep iff pHit > CUT (case 1), 2 unmatched picks dropped (case 2), 3 warm-up picks dropped (case 3), 4 the
  * early test without the quantile (case 4), 5 the quantile at the median (case 5), 6 a held onset timed at its emission
  * (case 1), 7 early keeps before the warm-up (case 4), 8 a held onset lost when switched off (case 6), 10 two emissions
  * in one frame cut to the stronger (cases 6 and 7), 11 a held onset's frame its emission's (case 1). Mutant 9 is in AudioTracker's call: the harness's invariants refuse
@@ -109,7 +109,7 @@ static Out step(VV& v, VV::Mode m, FakeScore& s, uint32_t f, float pick = 0.0f, 
 
 static void testWait() {
     for (int k = 0; k < 2; k++) {
-        const float p = k == 0 ? 0.1f : 0.0999f;
+        const float p = k == 0 ? VV::CUT : VV::CUT - 0.0001f;
         VV v;
         FakeScore s;
         step(v, VV::WAIT, s, 9);   // the vote's first frame
@@ -122,11 +122,11 @@ static void testWait() {
         o = step(v, VV::WAIT, s, 12);
         CHECK(!v.holding(), "pHit %g: decided 2 frames later", p);
         if (k == 0) {
-            CHECK(o.pulse == 0.7f, "pHit exactly 0.1: kept (out %g)", o.pulse);
+            CHECK(o.pulse == 0.7f, "pHit exactly the cut: kept (out %g)", o.pulse);
             CHECK(o.us == usOf(10), "a held onset keeps its own frame's time (%u, expected %u)", o.us, usOf(10));
             CHECK(v.events(VV::KEPT_LATE) == 1 && v.events(VV::DROPPED) == 0, "counted kept late");
         } else {
-            CHECK(o.pulse == 0.0f, "pHit 0.0999: dropped (out %g)", o.pulse);
+            CHECK(o.pulse == 0.0f, "pHit just below the cut: dropped (out %g)", o.pulse);
             CHECK(v.events(VV::DROPPED) == 1 && v.events(VV::KEPT_LATE) == 0, "counted dropped");
         }
     }
@@ -340,7 +340,7 @@ static void testMemory() {
         for (int k = 0; k < 300; k++) m.push(1000 + 10 * k, 50.0f);
         CHECK(m.size() == VoteMemory::N, "the ring holds %d", m.size());
         CHECK(near(m.recall(4000, 100.0f).mean, VoteMemory::CLAMP), "clamped: %g", m.recall(4000, 100.0f).mean);
-        CHECK(near(VoteMemory::logitOf(0.1f), VV::LOGIT_CUT) && VoteMemory::logitOf(1.0f) > 10.0f &&
+        CHECK(near(VoteMemory::logitOf(VV::CUT), VV::LOGIT_CUT) && VoteMemory::logitOf(1.0f) > 10.0f &&
                   VoteMemory::logitOf(0.0f) < -10.0f, "logits finite at 0 and 1");
     }
 }
@@ -348,11 +348,11 @@ static void testMemory() {
 static float pOf(float logit) { return 1.0f / (1.0f + std::exp(-logit)); }
 
 static void testVoteMemory() {
-    struct { float past, now; bool alone, with; const char* what; } C[] = {
-        {-1.2f, -2.6f, false, true, "below the cut, its repeats above: kept"},
-        {-3.2f, -1.8f, true, false, "above the cut, its repeats below: dropped"},
-        {-6.0f, -1.0f, true, true, "a clear score against its repeats: its own"},
-        {1.0f, -4.0f, false, false, "a clear miss against its repeats: its own"}};
+    struct { float past, now; bool alone, with; const char* what; } C[] = {   // logits from the cut
+        {1.0f, -0.4f, false, true, "below the cut, its repeats above: kept"},
+        {-1.0f, 0.4f, true, false, "above the cut, its repeats below: dropped"},
+        {-3.8f, 1.2f, true, true, "a clear score against its repeats: its own"},
+        {3.2f, -1.8f, false, false, "a clear miss against its repeats: its own"}};
     for (const auto& c : C)
         for (int b = 0; b < 2; b++) {
             const float bar = b ? 100.0f : 0.0f;
@@ -362,12 +362,12 @@ static void testVoteMemory() {
             for (int k = 0; k < 4; k++) {
                 s.start(100 + 100 * k);
                 step(v, VV::WAIT, s, 100 + 100 * k, 0.0f, bar);
-                s.decide(pOf(c.past));
+                s.decide(pOf(VV::LOGIT_CUT + c.past));
                 step(v, VV::WAIT, s, 102 + 100 * k, 0.0f, bar);
             }
             s.start(500);
             step(v, VV::WAIT, s, 500, 0.6f, bar);
-            s.decide(pOf(c.now));
+            s.decide(pOf(VV::LOGIT_CUT + c.now));
             const Out o = step(v, VV::WAIT, s, 502, 0.0f, bar);
             CHECK((o.pulse > 0.0f) == (b ? c.with : c.alone), "%s (bar %g, out %g)", c.what, bar, o.pulse);
             CHECK(v.changed() == (b && c.with != c.alone ? 1u : 0u), "%s: changed %u", c.what, v.changed());
@@ -381,11 +381,11 @@ static void testVoteMemory() {
         for (int k = 0; k < VV::Q_WARMUP + 4; k++) {
             s.start(100 + 100 * k);
             step(v, VV::EARLY, s, 100 + 100 * k, 0.0f, bar);
-            s.decide(pOf(-3.2f), 0.0f);
+            s.decide(pOf(VV::LOGIT_CUT - 1.0f), 0.0f);
             step(v, VV::EARLY, s, 102 + 100 * k, 0.0f, bar);
         }
         const uint32_t f = 100 + 100 * (VV::Q_WARMUP + 4);
-        s.start(f, true, -1.8f);
+        s.start(f, true, VV::LOGIT_CUT + 0.4f);
         const Out o = step(v, VV::EARLY, s, f, 0.6f, bar);
         CHECK(v.holding() == (b == 1) && (o.pulse > 0.0f) == (b == 0),
               "an early keep its repeats doubt is held (bar %g, out %g)", bar, o.pulse);

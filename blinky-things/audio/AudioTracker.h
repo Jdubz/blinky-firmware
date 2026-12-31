@@ -495,7 +495,7 @@ public:
     float onsetPatternBias = ONSET_PATTERN_BIAS_DEFAULT;
     // 4e, the onset verifier as a vote (VerifierVote.h, plan 5.3g; owner 2026-12-26): VerifierVote::Mode, serial
     // `verifiervote`, runtime only. 0 off (every pick emitted at its frame), 1 wait (a scored pick held until its
-    // pHit is known, 2 frames, and dropped below 0.1), 2 early (the default, owner 2026-12-27: wait, except picks whose
+    // pHit is known, 2 frames, and dropped below VerifierVote::CUT), 2 early (the default, owner 2026-12-27: wait, except picks whose
     // early score already clears the cut). The pattern bias above stays beside it.
     uint8_t verifierVote = VerifierVote::DEFAULT_MODE;
     // The vote's memory (VoteMemory.h, plan 5.3g): VoteMemory::Mode, serial `votememory`, runtime only. 0 off,
