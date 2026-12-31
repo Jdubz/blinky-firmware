@@ -315,7 +315,7 @@ def test_no_rhythm_outputs_before_the_first_onset(tmp_path):
     subprocess.run([EXE, str(p), str(out), "60", "0.25", "1", "--flux-lambda=0"], check=True)
     rows = np.genfromtxt(out, delimiter=",", names=True)
     assert not (rows["onset"] > 0).any()
-    assert rows["rhythm"].max() == 0 and rows["plp_pulse"].max() == 0 and rows["beat_trust"].max() == 0
+    assert rows["rhythm"].max() == 0 and rows["plp_pulse"].max() == 0
 
 
 def test_every_counted_beat_starts_a_cycle_through_overruns(tmp_path):

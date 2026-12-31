@@ -1,8 +1,8 @@
 #pragma once
 // Coupled-rhythm signals (docs/COUPLED_RHYTHM_PLAN_2026_12.md, phase 3).
 //
-// Fed by AudioTracker at four points, it computes the signals below. Read elsewhere: the trust (Q) by control_.beatTrust, and
-// with their settings on the beat gate, the verifier vote and H2; the rest is reported:
+// Fed by AudioTracker at these points, it computes the signals below. Read elsewhere: the pattern lock (the pattern, its predictions and
+// the one confidence), the verifier vote and, with its setting on, H2; the rest is reported:
 //   onFrame     every spectral frame: un-biased kick (bass-flux) and high-band events, gated on the
 //               onset candidates ("music present", plan 4.4), and the kick evidence (4.25, KickEvidence.h: is each kick
 //               event a percussive column above the kick band or a bass note?); S5 phase synchrony (4.8, Synchrony.h): each
@@ -16,15 +16,12 @@
 //   onCycle     every phase wrap: S3 section memory over the previous cycle, following S1's lock (4.7). The
 //               pattern-sequence table (4.18) and the cycle choice (4.24) that rode on S3's cycles were removed
 //               2026-12-08: neither beat the fold's own rule on the same kick input (plan section 9)
-//   onPattern   every cycle with a pattern, after onCycle: its peakiness (4.10)
 //   onSnareFrame every spectral frame: the snare score on the onset picker's candidates (SnareScore.h;
 //               SNARE_DETECTION_RESEARCH_2026_12.md section 9, stage D), reported only
 //   onPick      each picked onset, before that frame's onSnareFrame: the onset verifier gives it the hit score (pHit) of
 //               the un-biased candidate at its frame (owner, 2026-12-24; ONSET_VERIFIER_DESIGN_2026_12.md), reported only
 // The pattern lock signal for the LEDs (PatternLockSignal.h, plan 4.27) rides on these: it reads the gated kick
 // events and the snare events in the one log of drum events (DrumEvents.h), and each cycle call checks the cycle that ended and predicts the next one's hits.
-// 4b's slot cache (SlotCache.h, plan 5.3d; a host switch, the chips run it OFF) rides on S3's cycles: earlier sections'
-// posteriors, a recall seeding S3.
 //
 // No NaN anywhere: the firmware core builds with -Ofast (-ffinite-math-only), which lets the compiler
 // drop NaN tests, so "not measured" is an explicit flag (has...()) and no arithmetic can make a NaN.
@@ -47,7 +44,6 @@
 #include "PatternLockSignal.h"
 #include "PeakPicker.h"
 #include "Pumping.h"
-#include "SlotCache.h"
 #include "SnareScore.h"
 #include "Synchrony.h"
 #include "Tatum.h"
@@ -102,7 +98,6 @@ public:
     static_assert(TATUM_MUTANT != 0 || Tatum::FAMILY_TOL == FAMILY_TOL, "the hi-hat grid's families are S1's");
     static_assert(VerifierVote::ALPHA == SnareCfgTarget::ALPHA && VerifierVote::Q_STEP == SnareCfgTarget::Q_STEP,
                   "4e's quantile moves at the snare normaliser's rates");
-    static_assert(SlotCache::TOL == FAMILY_TOL, "4b's slots are read in S3's remap family");
     static constexpr float T_SWITCH = 4.5f * FPS;      // S1 window (frames)
     static constexpr float FULL_TOL = 0.15f * FPS;     // S1: the window is full once its run spans T_switch - 0.15 s
     // S1 reads at most one decision per S1_MIN_GAP frames (96 ms), so the 48-entry window holds every decision of the
@@ -124,11 +119,6 @@ public:
     static constexpr float FREEZE = 2.0f * FPS, FREEZE_MAX = 30.0f * FPS;
     static constexpr float NOVELTY_EMA = 8.0f * FPS, NOVELTY_MARGIN = 0.3f;
     static constexpr int NOVELTY_CYCLES = 2;
-    // Trust Q (plan 4a, 4.11): monotone maps from fold peakiness (at the cycle start) and S3's repPred to
-    // P(the next cycle's kicks are predicted), fitted on the owner's reviews (plan 4.11, all
-    // tracks, 16 knots); Q = the min of the available maps, falling at once and rising with a 2 s time constant.
-    static constexpr int TRUST_KNOTS = 16;    // the maps' tables live in updateTrustTarget() (function-local)
-    static constexpr float TRUST_RISE = 0.00796808f;   // 1 - exp(-1 / (2 s x 62.5 fps)) per frame
 
     // --- outputs (reported) ---
     float lockPeriod() const { return L_; }
@@ -144,9 +134,6 @@ public:
     bool hasRepPred() const { return haveRep_; }
     float repN() const { return repN_; }
     bool hasRepN() const { return haveRepN_; }
-    float peakiness() const { return peakiness_; }
-    bool hasPeakiness() const { return havePeak_; }
-    float trust() const { return trust_; }           // Q (has: once a map input is available)
     // S5 (plan 4.8): synchrony, the running signed offset (ms, + late) and the last event's own offset (has: once an
     // event was placed), and the events placed.
     float sync() const { return sync_.s; }
@@ -169,7 +156,6 @@ public:
     // Host only (the harness's --verifier-dump, the unit tests): each settled pick, in pick order.
     static inline void (*verifyHook)(uint32_t pickFrame, VerifyStatus st, float pHit) = nullptr;
 #endif
-    bool hasTrust() const { return haveTrust_; }
     // The hi-hat grid (plan 4.16, Tatum.h; reported only), as of the last decision: tau, the tatum in frames (has: the
     // window full and a supported peak); tatumOk, today's period a tatum multiple (has: tau and a period); agreeT, S2's
     // agree with the tatum's vote added (has: as agree; equal to agree when tau is absent).
@@ -189,8 +175,6 @@ public:
     bool hasPumping() const { return pump_.hasInForce(); }
     bool pumping() const { return pump_.inForce(); }
     const Pumping& pumpingScore() const { return pump_; }
-    // 4b's slot cache (plan 5.3d; host switch SlotCache::mode(), OFF on the chips): its slots and last call's actions.
-    const SlotCache& slotCache() const { return slots_; }
     uint16_t switches() const { return switches_; }
     uint32_t s3SkippedLong() const { return s3SkippedLong_; }   // cycles too long for S3's bins (stream "s3x")
     uint32_t lastKickFrame() const { return haveKick_ ? lastKick_ : 0; }
@@ -298,12 +282,6 @@ public:
             // A decided event the kick evidence rejected is marked: the kick gate and the lock's check leave it out.
             if (ke_.push(frame, rawBands, kick) && !ke_.lastKick()) ev_.add(DrumEvents::REJECTED, ke_.lastFrame());
         }
-        // Q falls to its target at once and rises toward it with a 2 s time constant.
-        if (haveTarget_) {
-            if (!haveTrust_ || trustTarget_ <= trust_) trust_ = trustTarget_;
-            else trust_ += TRUST_RISE * (trustTarget_ - trust_);
-            haveTrust_ = true;
-        }
     }
 
     // g: today's period (frames; <= 0 = no candidate). srcLag/srcStr: each ACF source's best beat lag, the lag in
@@ -349,14 +327,10 @@ public:
     // it predicts nothing. hits: the recent hits (HitHistory.h), which the pattern lock folds.
     void onCycle(const HitHistory& hits, uint32_t frame, float back, float periodF, float* scratchA = nullptr,
                  float* scratchB = nullptr) {
-        // cppcheck-suppress knownConditionTrueFalse ; a host switch: the harness sets it, the chips never do
-        const bool slotsOn = SlotCache::mode() != SlotCache::OFF;
-        if (slotsOn) slots_.begin();
         if (pending_ > 0.0f) {
             L_ = pending_;
             pending_ = 0.0f;
             switches_++;
-            if (slotsOn) slots_.lockChanged();
         }
         if (havePrev_) {
             scoreCycle(prevFrame_, prevBack_, prevPeriod_, prevLock_, prevSw_, frame, back);
@@ -365,9 +339,6 @@ public:
             // re-open the lock after it.
             if (!haveRep_) recentReps_ = 0;
         }
-        updateTrustTarget();
-        // 4b's save gate reads Q as of this report, after the cycle's update (plan 5.3d)
-        if (slotsOn) slots_.end(haveTrust_, trust_, S3P{this}, nb_, cycle_, s3MeanCycles());
         havePrev_ = true;
         prevFrame_ = frame;
         prevBack_ = back;
@@ -380,19 +351,6 @@ public:
         prevLock_ = (locked_ && (float)(int32_t)(frame - lockFrame_) >= back) ? L_ : 0.0f;
         prevSw_ = switches_;   // the lock's identity: S1's switches so far (S3's "same lock", s3Remap)
         patternLockCycle(hits, frame, back, periodF, scratchA, scratchB);
-    }
-
-    void onPattern(const float* p, int n) {
-        if (n <= 0) return;
-        float mx = p[0], mn = p[0], sum = 0.0f;
-        for (int i = 0; i < n; i++) {
-            if (p[i] > mx) mx = p[i];
-            if (p[i] < mn) mn = p[i];
-            sum += p[i];
-        }
-        peakiness_ = (mx <= 0.0f || mn == mx) ? 0.0f : (mx - sum / n) / mx;
-        havePeak_ = true;
-        updateTrustTarget();
     }
 
     // Families (R5, plan 4.5): x within FAMILY_TOL of m * y means |x - m y| <= FAMILY_TOL * m y, inclusive. In this
@@ -578,7 +536,6 @@ private:
     }
 
     void s3Reset() {
-        slots_.release();   // 4b: a new section opens a slot at its first save (plan 5.3d)
         memset(alpha_, 0, sizeof(alpha_));
         memset(beta_, 0, sizeof(beta_));
         memset(gateC_, 0, sizeof(gateC_));
@@ -896,12 +853,8 @@ private:
                 recentMax_ = recentReps_ >= 2 ? fmaxf(recent_[0], recent_[1]) : recent_[0];
             }
         }
-        // 4b (plan 5.3d): the slots against S3 on this cycle's kept hits, S3's counts before it learns (as repPred)
-        // cppcheck-suppress knownConditionTrueFalse ; a host switch: the harness sets it, the chips never do
-        if (any && SlotCache::mode() != SlotCache::OFF) slots_.compare(S3P{this}, keepHit, nh, nb_, cycle_);
         // Learned on S3's counts as they will be after this cycle's novelty quarter (below).
         if (novel) {
-            slots_.release();   // 4b: a new section
             snapAndGate(hits, conf, true, nh, learn, confL, moved, keepBin, keepHit);
             for (int i = 0; i < nb_; i++) {
                 alpha_[i] /= 4;
@@ -909,13 +862,6 @@ private:
                 gateC_[i] /= 4;
                 gateN_[i] /= 4;
             }
-        }
-        // 4b: a recall seeds S3 before it learns the cycle (plan 5.3d)
-        // cppcheck-suppress knownConditionTrueFalse ; a host switch: the harness sets it, the chips never do
-        if (SlotCache::mode() != SlotCache::OFF && slots_.learning(alpha_, beta_, nb_, cycle_, COUNT_CEIL_Q8)) {
-            // the seed cut the counts: the kick gate's stay within them (n <= alpha + beta), at the same rate
-            for (int i = 0; i < nb_; i++)
-                while (gateN_[i] > ((uint32_t)alpha_[i] + beta_[i]) / 256) { gateN_[i] /= 2; gateC_[i] /= 2; }
         }
         // learn (no forgetting: build-up section memory), with the count ceiling: a kept event is a hit, a gated one a
         // miss; every event counts in its bin's n, a confirmed one in c. The heard bins only (heardBins).
@@ -935,48 +881,6 @@ private:
     }
 
     float p(int i) const { return (alpha_[i] / 256.0f + 0.5f) / ((alpha_[i] + beta_[i]) / 256.0f + 1.0f); }
-    // S3's p as the slot cache reads it (SlotCache's accessors), and its mean cycles per bin (repN after learning)
-    struct S3P {
-        const RhythmSignals* rs;
-        float operator()(int i) const { return rs->p(i); }
-    };
-    float s3MeanCycles() const {
-        if (!s3Active_ || nb_ <= 0) return 0.0f;   // inactive: nb_ can be past the bins
-        float n = 0.0f;
-        for (int i = 0; i < nb_; i++) n += (alpha_[i] + beta_[i]) / 256.0f;
-        return n / nb_;
-    }
-
-    // The last knot at or below x (the first knot below it).
-    static float lut(const float* xs, const float* ys, float x) {
-        int i = 0;
-        while (i + 1 < TRUST_KNOTS && xs[i + 1] <= x) i++;
-        return ys[i];
-    }
-
-    void updateTrustTarget() {
-        // Fitted on the owner's reviews (plan 4.11, all tracks, 16 knots: x, P(T3 ok)).
-        static const float PEAK_X[TRUST_KNOTS] = {0.5191f, 0.6859f, 0.728f, 0.7692f, 0.8197f, 0.8429f, 0.8604f, 0.8714f,
-                                                  0.8808f, 0.8888f, 0.8957f, 0.905f, 0.9175f, 0.9249f, 0.9284f, 0.9728f};
-        static const float PEAK_Y[TRUST_KNOTS] = {0.0f, 0.0f, 0.0f, 0.0167f, 0.0217f, 0.0972f, 0.2222f, 0.4732f,
-                                                  0.5472f, 0.5842f, 0.5842f, 0.5842f, 0.6538f, 0.8273f, 0.8273f, 0.8273f};
-        static const float REP_X[TRUST_KNOTS] = {-1.2559f, -0.3169f, -0.0446f, 0.0612f, 0.1428f, 0.1952f, 0.2441f, 0.3035f,
-                                                 0.3459f, 0.4013f, 0.4633f, 0.5274f, 0.6056f, 0.7196f, 0.8074f, 0.9526f};
-        static const float REP_Y[TRUST_KNOTS] = {0.0f, 0.0667f, 0.0727f, 0.1356f, 0.1356f, 0.2574f, 0.3269f, 0.3805f,
-                                                 0.3805f, 0.5f, 0.6693f, 0.6693f, 0.6892f, 0.9048f, 0.9524f, 1.0f};
-        // The min of the maps whose inputs are measured; no target until one is.
-        const float a = havePeak_ ? lut(PEAK_X, PEAK_Y, peakiness_) : 0.0f;
-        const float b = haveRep_ ? lut(REP_X, REP_Y, repPred_) : 0.0f;
-        haveTarget_ = havePeak_ || haveRep_;
-        if (havePeak_ && haveRep_) trustTarget_ = a < b ? a : b;
-        else if (havePeak_) trustTarget_ = a;
-        else if (haveRep_) trustTarget_ = b;
-        // Q falls at once (onFrame keeps the slow rise): here too, not only at the next frame, since a cycle wrap
-        // (onCycle, onPattern) comes after the frame's onFrame and the frame's outputs read Q before another runs
-        // (2026-12-08: the beat a falling target should suppress went out with the old, higher Q).
-        if (haveTrust_ && trustTarget_ < trust_) trust_ = trustTarget_;
-    }
-
     // pickers and events
     PeakPicker<PRE_AVG> kickPick_, highPick_;
     uint32_t lastPresence_ = 0;
@@ -1049,7 +953,6 @@ private:
 
     Tatum tatum_;                 // the hi-hat grid (plan 4.16): the high band's last 256 frames, Q24
     Pumping pump_;                // the pumping score (plan 4.19): the pad band's last 32 levels, the events in flight
-    SlotCache slots_;             // 4b (plan 5.3d): earlier sections' S3 posteriors; untouched while its mode is OFF
     float tau_ = 0.0f, agreeT_ = 0.0f;
     Synchrony sync_;              // S5 (plan 4.8)
     float lastSyncOffMs_ = 0.0f;  // the last placed event's own offset, ms
@@ -1060,17 +963,14 @@ private:
     float verP_ = 0.0f;
     uint32_t verFrame_ = 0, verPicks_ = 0, verOverflow_ = 0;
     uint32_t verN_[3] = {0, 0, 0};      // by VerifyStatus
-    // peakiness and trust
-    float peakiness_ = 0.0f;
-    float trustTarget_ = 0.0f, trust_ = 0.0f;
 
     // Small members last, together (R6, 2026-12-07: each lone bool between 4-byte members padded 3 bytes)
     uint16_t switches_ = 0;
     uint16_t lockSw_ = 0, prevSw_ = 0;   // followLock's lock identity (S1's switches then); the reported cycle's
     bool havePresence_ = false, haveKick_ = false, locked_ = false, haveSupport_ = false;
     bool haveAgree_ = false, haveAgreeLock_ = false, s3Active_ = false, haveEma_ = false, haveRep_ = false;
-    bool haveRepN_ = false, havePrev_ = false, gateOn_ = true, keOn_ = true, snareOn_ = true, havePeak_ = false;
-    bool haveTarget_ = false, haveTrust_ = false, haveTau_ = false, tatumOk_ = false, haveTatumOk_ = false;
+    bool haveRepN_ = false, havePrev_ = false, gateOn_ = true, keOn_ = true, snareOn_ = true;
+    bool haveTau_ = false, tatumOk_ = false, haveTatumOk_ = false;
     bool haveAgreeT_ = false;
 };
 

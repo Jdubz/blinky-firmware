@@ -139,7 +139,7 @@ ROW_SIGNALS = ["plp_conf", "rhythm", "periodicity", "acf_peak"]  # beatStability
 
 
 # The firmware's coupled-rhythm signals (plan phase 3), when the harness writes them.
-FW_SIGNALS = ["lock_support", "agree", "agree_lock", "rep_pred", "rep_n", "fw_peakiness", "beat_trust"]
+FW_SIGNALS = ["lock_support", "agree", "agree_lock", "rep_pred", "rep_n"]
 
 
 def read_patterns(path: Path) -> list[tuple[float, float, np.ndarray]]:
@@ -479,9 +479,8 @@ def score_windows(rows: np.ndarray, cycles: list[TrackerCycle], kicks: np.ndarra
     sig_rows = {s: rows[s] for s in ROW_SIGNALS}
     names = rows.dtype.names or ()
     for s_ in FW_SIGNALS:
-        col = "peakiness" if s_ == "fw_peakiness" else s_
-        if col in names:
-            sig_rows[s_] = rows[col]
+        if s_ in names:
+            sig_rows[s_] = rows[s_]
     lock_ok = None
     if "lock_period" in names:
         # nan before the firmware's first lock (lock_period 0): no lock yet is not a wrong lock
@@ -560,8 +559,8 @@ def parse_trace(path):
         parts = head.split(",")
         kind, ins = parts[0], [float(x) for x in parts[1:]]
         o = tail.split(",")
-        outs = (float(o[0]), int(o[1]), float(o[2]), float(o[3]), float(o[4]), float(o[5]), float(o[6]), float(o[7]),
-                int(o[8]), int(o[9]), float(o[10]), int(o[11]))
+        outs = (float(o[0]), int(o[1]), float(o[2]), float(o[3]), float(o[4]), float(o[5]), float(o[6]),
+                int(o[7]), int(o[8]), int(o[9]))
         out.append((kind, ins, outs))
     return out
 
@@ -570,7 +569,7 @@ def parse_trace(path):
 
 
 # trace output columns (parse_trace)
-O_L, O_LOCKED, O_SUP, O_AGREE, O_AGREE_L, O_REP, O_REPN, O_PEAK, O_SW, O_KICKS, O_TRUST, O_HIGHS = range(12)
+O_L, O_LOCKED, O_SUP, O_AGREE, O_AGREE_L, O_REP, O_REPN, O_SW, O_KICKS, O_HIGHS = range(10)
 
 
 @dataclass
@@ -616,7 +615,7 @@ def load(files: dict[str, Path]) -> Run:
                cycles=tracker_cycles(files["sig"], files["pl"]), decisions=kick_decisions(files["sig"]))
 
 
-KE_AT = 12   # the kick evidence's 8 trace fields follow the 12 outputs: decided total, ..., event frame, P, n, kick
+KE_AT = 10   # the kick evidence's 8 trace fields follow the 10 outputs: decided total, ..., event frame, P, n, kick
 
 
 def kick_decisions(sig: Path) -> list[tuple[int, int, bool]]:
@@ -665,10 +664,9 @@ def _f_lines(path: Path) -> list[str]:
 
 # What shows the pattern lock's pattern, its lock or its evidence (the one pattern, 2026-12-31), by design changed by
 # every signal that feeds the lock. The picks read it too, as their bias: the L4 checks run with the bias at 0, so that
-# everything else, the picks included, must be byte-identical. PATTERN_TRACE: the trace's peakiness and trust.
-PATTERN_COLUMNS = ("plp_pulse", "plp_value", "plp_conf", "pattern_len", "peakiness", "beat_trust", "sync", "sync_dph",
+# everything else, the picks included, must be byte-identical.
+PATTERN_COLUMNS = ("plp_pulse", "plp_value", "plp_conf", "pattern_len", "sync", "sync_dph",
                    "pl_lock", "pl_hits", "pl_n", "pl_next", "pl_nmask")
-PATTERN_TRACE = frozenset({7, 10})
 L4_BIAS = "--onset-pattern-bias=0"
 SIGNAL_COLUMNS_FROM = "lock_period"   # the first of RhythmSignals' own columns
 
@@ -687,19 +685,17 @@ def l4_check(on: dict[str, Path], off: dict[str, Path]) -> dict:
     return out
 
 
-# The kick gate's L4 (plan 4.25, owner 2026-12-06): what it may change, and nothing else. S3's outputs (repPred, repN),
-# the trust Q that reads repPred (reported; the LEDs read it only with beatgatetrust on, off by default). The trace's
-# first fields are (L, locked, support, agree, agree_lock, rep_pred, rep_n, peakiness, switches, kick_total, trust,
-# high_total). (The pattern-sequence table and the cycle choice, which read S3 too, were removed 2026-12-08.)
+# The kick gate's L4 (plan 4.25, owner 2026-12-06): what it may change, and nothing else: S3's outputs (repPred, repN).
+# The trace's first fields are (L, locked, support, agree, agree_lock, rep_pred, rep_n, switches, kick_total, high_total).
 # The pattern lock signal's columns (plan 4.27, reported only): it folds and checks the gated kick events, so the
 # gate and the kick evidence that feeds it change them by design. Nothing reads them.
 PL_COLUMNS = ("pl_lock", "pl_hits", "pl_n", "pl_next", "pl_nmask")
 
 
-GATE_COLUMNS = ("rep_pred", "rep_n", "beat_trust", *PL_COLUMNS)
+GATE_COLUMNS = ("rep_pred", "rep_n", *PL_COLUMNS)
 
 
-GATE_TRACE = frozenset({5, 6, 10})
+GATE_TRACE = frozenset({5, 6})
 
 
 def gate_l4_check(on: dict[str, Path], off: dict[str, Path]) -> dict:
@@ -794,7 +790,7 @@ def ke_l4_check(on: dict[str, Path], off: dict[str, Path], dumps: tuple | None =
         for ln in Path(path).read_text().splitlines():
             head, tail = ln.split("|")
             t = tail.split(",")
-            t = [x for i, x in enumerate(t[:KE_AT]) if i not in PATTERN_TRACE] + t[KE_AT + KE_N:]
+            t = t[:KE_AT] + t[KE_AT + KE_N:]
             out.append(head + "|" + ",".join(t))
         return out
     r = {"rows_identical": rows(on["rows"]) == rows(off["rows"]),
@@ -874,13 +870,8 @@ def rows_without(path: Path, drop=SNARE_COLUMNS) -> list[str]:
 
 
 def trace_without_pattern(path: Path) -> list[str]:
-    """The signals trace without what shows the pattern: its P lines (a cycle with a pattern) and PATTERN_TRACE."""
-    out = []
-    for ln in Path(path).read_text().splitlines():
-        head, tail = ln.split("|")
-        if not head.startswith("P"):
-            out.append(head + "|" + ",".join(x for i, x in enumerate(tail.split(",")) if i not in PATTERN_TRACE))
-    return out
+    """The signals trace without what shows the pattern: its P lines (a cycle with a pattern)."""
+    return [ln for ln in Path(path).read_text().splitlines() if not ln.startswith("P")]
 
 
 def snare_l4_check(on: dict[str, Path], off: dict[str, Path], also=()) -> dict:
@@ -1249,26 +1240,21 @@ class Series:
     highs: np.ndarray            # high-band event times (s)
     dec: list                    # per decision: (t, g, L, locked, agree, agree_lock, switches)
     cyc: list                    # per cycle scored: (cycle start t, repPred or nan, repN or nan, switches, period)
-    peak: list                   # per cycle start: (t, peakiness or nan, pattern length)
 
 
 def series(run: Run) -> Series:
     t = run.frames["t"].astype(float)
-    dec, cyc, peak = [], [], []
-    plen, last_peak = 0, math.nan
+    dec, cyc = [], []
     prev_c = None
     for kind, ins, o in run.trace:
         if kind == "D":
             dec.append((ins[0] / FPS, ins[1], o[O_L], bool(o[O_LOCKED]), o[O_AGREE], o[O_AGREE_L], o[O_SW]))
-        elif kind == "P":
-            plen, last_peak = len(ins), o[O_PEAK]
         elif kind == "C":
-            peak.append((ins[0] / FPS, last_peak, plen))
             if prev_c is not None:
                 cyc.append(((prev_c[0] - prev_c[1]) / FPS, o[O_REP], o[O_REPN], o[O_SW], prev_c[2]))
             prev_c = (ins[0], ins[1], ins[2])
     return Series(kicks=t[fw_event_rows(run, O_KICKS)], highs=t[fw_event_rows(run, O_HIGHS)],
-                  dec=dec, cyc=cyc, peak=peak)
+                  dec=dec, cyc=cyc)
 
 
 class Fail(AssertionError):
@@ -1504,16 +1490,3 @@ def check_no_reset_at_fills(cyc: list, fills_s: list[float], bar_s: float, excus
     out = {"fills": len(fills_s), "drops (fill, cycle, repN, next repN, switches)": bad[:5]}
     _need(not bad, f"S3 counts fell at a fill: {out}")
     return out
-
-
-def check_peakiness(peak: list, after_s: float, lo: float) -> dict:
-    """Fold peakiness at each cycle start: always in its known range [0, 1 - 1/len] (plan 4.10 L1: a single spike is
-    1 - 1/len, a flat pattern 0), and on steady four-on-the-floor (A1) at least `lo` once the fold has built up."""
-    vals = [(round(t, 2), v, n) for t, v, n in peak if not math.isnan(v) and n > 0]
-    out_of_range = [x for x in vals if not (0.0 <= x[1] <= 1.0 - 1.0 / x[2] + 1e-6)]
-    late = [v for t, v, _ in vals if t >= after_s]
-    out = {"n": len(vals), "out_of_range": out_of_range[:5], "late_min": round(min(late, default=math.nan), 3)}
-    _need(not out_of_range, f"peakiness outside [0, 1 - 1/len]: {out}")
-    _need(late and min(late) >= lo, f"peakiness below {lo} on steady material: {out}")
-    return out
-

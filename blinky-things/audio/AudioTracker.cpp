@@ -3,7 +3,6 @@
 #include "../types/FiniteBits.h"
 #include "HostCostHook.h"
 #include "FoldLinear.h"
-#include "PatternBias.h"
 #include <math.h>
 #include <string.h>
 #include <new>  // std::nothrow (the shadow record's store)
@@ -1538,19 +1537,6 @@ void AudioTracker::addBassSample(float bassEnergy) {
     if (bassCount_ < BASS_BUFFER_SIZE) bassCount_++;
 }
 
-float AudioTracker::trustToGate(float q) {
-    // Q onto the rhythmStrength scale the generators' thresholds use, monotone and piecewise linear through the
-    // points where each threshold opens the same share of windows on the reviews (plan 4.11):
-    // Water 0.3 <-> Q 0.051, Fire 0.5 <-> Q 0.462.
-    static const float QX[4] = {0.0f, 0.051f, 0.462f, 1.0f};
-    static const float GY[4] = {0.0f, 0.3f, 0.5f, 1.0f};
-    if (!(q > 0.0f)) return 0.0f;
-    if (q >= 1.0f) return 1.0f;
-    int i = 0;
-    while (i < 2 && q > QX[i + 1]) i++;
-    return GY[i] + (q - QX[i]) * (GY[i + 1] - GY[i]) / (QX[i + 1] - QX[i]);
-}
-
 void AudioTracker::signalsCycle(float period, uint32_t laterAccents) {
     // The cycle began where the phase crossed 0: phase x period frames before this frame's end, plus a whole period
     // for each accent crossed after it in the same frame (a multi-beat overrun).
@@ -1568,14 +1554,10 @@ void AudioTracker::signalsCycle(float period, uint32_t laterAccents) {
     const uint32_t pl0 = RsProfile::acc()[RsProfile::PATTERN_LOCK];
     rhythmSignals_.onCycle(hits_, signalFrame_, back, period, scratchRaw_, scratchVar_);
     takePattern();
-    // Fold peakiness of the pattern the coming cycle is predicted with (at the cycle start: plan 4a found it a
-    // better trust input there than at each analysis).
-    if (plpPatternLen_ > 0) {
-        rhythmSignals_.onPattern(plpPattern_, plpPatternLen_);
 #ifdef BLINKY_HOST_HARNESS
-        if (signalsTraceHook_) signalsTraceHook_(signalsTraceCtx_, 'P', plpPattern_, plpPatternLen_, rhythmSignals_);
+    if (plpPatternLen_ > 0 && signalsTraceHook_)   // the pattern of the cycle that begins
+        signalsTraceHook_(signalsTraceCtx_, 'P', plpPattern_, plpPatternLen_, rhythmSignals_);
 #endif
-    }
 #ifdef BLINKY_PLATFORM_ESP32S3
     nudgeCycle();
 #endif
@@ -1584,7 +1566,7 @@ void AudioTracker::signalsCycle(float period, uint32_t laterAccents) {
     rsFrameUs_ += dCy;
     // cppcheck-suppress knownConditionTrueFalse ; a hardware counter: it moves when an interrupt lands
     const bool cleanC = time_.costExceptions() == xRs;
-    rsSpan(RS_STAGE_S3, dCy - pl, cleanC);   // S3, peakiness, trust, S1's switch: the whole cycle less the pattern lock
+    rsSpan(RS_STAGE_S3, dCy - pl, cleanC);   // S3, S1's switch: the whole cycle less the pattern lock
     rsSpan(RS_STAGE_PATTERN_LOCK, pl, cleanC);
     // A cycle longer than S3's 88 bins (2.8 s) isn't measured: by design (slow bar-length locks, and the periods the
     // ACF decides in silence), not a fault, so not a [FALLBACK] (the hardware test fails on those). It is visible:
@@ -1616,8 +1598,8 @@ void AudioTracker::nudgeCycle() {
     c.evidence = pl.lockEvidence();
     c.hits = pl.hits();
     c.checked = pl.historyLength();
-    const bool haveS[hitnudge::SIGNALS] = {r.hasLockSupport(), r.hasAgree(), r.hasAgreeLock(), r.hasRepPred(), r.hasPeakiness(), r.hasTrust()};
-    const float s[hitnudge::SIGNALS] = {r.lockSupport(), r.agree(), r.agreeLock(), r.repPred(), r.peakiness(), r.trust()};
+    const bool haveS[hitnudge::SIGNALS] = {r.hasLockSupport(), r.hasAgree(), r.hasAgreeLock(), r.hasRepPred(), false, false};   // the last two signals went (plan 5.3t): not measured
+    const float s[hitnudge::SIGNALS] = {r.lockSupport(), r.agree(), r.agreeLock(), r.repPred(), 0.0f, 0.0f};
     for (int i = 0; i < hitnudge::SIGNALS; i++) c.have[i] = haveS[i], c.signal[i] = s[i];
     // The lock's estimate stays in the scratch its fold used until the next analysis; this is the same call.
     const float bar = PatternLockSignal::barF(pl.cyclePeriod());
@@ -1677,7 +1659,7 @@ float AudioTracker::acfEpochWeight(int k) {
 
 // The pattern of the cycle that begins: the pattern lock's (PatternLockSignal::predict), read before the next analysis
 // overwrites the scratch it was folded in. The only pattern there is: the LEDs' pulse, the picker's bias, the
-// trust and the predictions all come from it.
+// confidence and the predictions all come from it.
 void AudioTracker::takePattern() {
     const PatternLockSignal& pl = rhythmSignals_.patternLock();
     patternCycles_ = static_cast<uint8_t>(pl.lastMultiple());
@@ -1859,31 +1841,9 @@ void AudioTracker::pickOnset(const OnsetEvidence& ev, const OnsetDetectorParams&
     // confidence and pattern level), never a hard gate; onsetPatternBias 0
     // turns it off. One value per spectral frame (the PLP phase steps per
     // spectral frame).
-    float patternBias = 1.0f;
-    // 4d (plan 5.3e; PatternBias.h): a host switch, the chips run OFF (today's rule, below, unchanged)
-    const PatternBias::Mode biasMode = PatternBias::mode();
-    // cppcheck-suppress knownConditionTrueFalse ; a host switch: the harness sets it, the chips never do
-    if (biasMode != PatternBias::OFF && rhythmSignalsEnabled) {
-        PatternBias::Inputs in;
-        patternBias = PatternBias::multiplier(biasMode, onsetPatternBias, rhythmSignals_, plpConfidence_,
-                                              plpPulseValue_, plpPhase_, plpPeriodF_, in);
-#ifdef BLINKY_HOST_HARNESS
-        if (PatternBias::hook) PatternBias::hook(biasMode, onsetPatternBias, in, plpPhase_, plpPeriodF_, patternBias,
-                                                 rhythmSignals_);
-#endif
-    } else {
-        // at the pattern's minimum 1 + onsetPatternBias x confidence, at its maximum 1; only above CONF_MIN confidence
-        patternBias = PatternBias::today(onsetPatternBias, plpConfidence_, plpPulseValue_);
-#ifdef BLINKY_HOST_HARNESS
-        if (PatternBias::hook) {
-            PatternBias::Inputs in;
-            in.conf = plpConfidence_;
-            in.v = clampf(plpPulseValue_, 0.0f, 1.0f);
-            PatternBias::hook(PatternBias::OFF, onsetPatternBias, in, plpPhase_, plpPeriodF_, patternBias,
-                              rhythmSignals_);
-        }
-#endif
-    }
+    // At the pattern's minimum 1 + onsetPatternBias x confidence, at its maximum 1; only above BIAS_MIN_CONFIDENCE.
+    const float patternBias = plpConfidence_ > BIAS_MIN_CONFIDENCE
+        ? 1.0f + onsetPatternBias * plpConfidence_ * (1.0f - clampf(plpPulseValue_, 0.0f, 1.0f)) : 1.0f;
 
     // --- Online peak picking (Boeck, Krebs & Schedl 2012; AudioTracker.h) ---
     // One step per ODF value, at the detector's rate. On the ODF at step t:
@@ -1943,10 +1903,7 @@ void AudioTracker::pickOnset(const OnsetEvidence& ev, const OnsetDetectorParams&
             hadOnset_ = true;
 
             // T1.4/T1.5 — gate state + spectral features at every onset, for
-            // offline TP/FP analysis. Bits are "which gate came close":
-            //   bit 1 — pattern bias raised the threshold (off-pattern position)
-            //   bits 0, 2, 3 — bass-ratio / crest / beat-grid gates, deleted
-            //               with the online picker (#280); never set
+            // offline TP/FP analysis. Bit 1: the pattern bias raised the threshold (off-pattern position).
             lastPulseGateMask_ = 0;
             if (patternBias > 1.05f) lastPulseGateMask_ |= 0x02;
             // Bass share of the weighted flux: a feature only (the gate is gone).
@@ -2074,13 +2031,6 @@ void AudioTracker::synthesizeOutputs(float dt, uint32_t nowMs) {
     // Driven by ACF periodicity strength, present only while hits are.
     control_.rhythmStrength = periodicityStrength_ * rhythmPresence;
 
-    // --- Beat trust and the beat gate (plan 4a) ---
-    {
-        const bool haveQ = rhythmSignalsEnabled && rhythmSignals_.hasTrust();
-        control_.beatTrust = (haveQ ? rhythmSignals_.trust() : 0.0f) * rhythmPresence;
-        control_.beatGate = beatGateTrust ? trustToGate(control_.beatTrust) : control_.rhythmStrength;
-    }
-
     // --- Onset Density ---
     // Detected onsets per second (counted in processFrame). It used to count
     // rising edges of the pulse envelope through 0.1, which dense hits keep
@@ -2105,7 +2055,5 @@ void AudioTracker::synthesizeOutputs(float dt, uint32_t nowMs) {
         control_.onset         = clampf(control_.onset         * audioAmp, 0.0f, 1.0f);
         control_.plpPulse      = clampf(control_.plpPulse      * audioAmp, 0.0f, 1.0f);
         control_.rhythmStrength= clampf(control_.rhythmStrength* audioAmp, 0.0f, 1.0f);
-        control_.beatTrust     = clampf(control_.beatTrust     * audioAmp, 0.0f, 1.0f);
-        control_.beatGate      = clampf(control_.beatGate      * audioAmp, 0.0f, 1.0f);
     }
 }

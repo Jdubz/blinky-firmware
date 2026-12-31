@@ -4954,6 +4954,19 @@ Step 3's other condition holds: the tracker tests pass, noise and hats alone inc
 
 **The chip run** (#670 to #674 at a3703370, the box, mono, 18 reviews x 2 plays, both chips) against the 2026-12-31 run of 00c716af (3 plays; the same firmware as staging's before this stack). Paired over the tracks, each chip: drum F and PL_f may not lose by more than 0.01 on the mean, nor have an interval wholly below 0. No late LED frame, no audio overrun, no `[ASSERT]`. `rep`, `repS`, kick and snare recall are reported.
 
+**The result (2026-12-31, host). Q goes; `rhythmStrength` stays as it is.** 2,789 cycles, both builds the same:
+
+| At the cycle's start | Pooled correlation with how well the lock then predicts | Mean within a track |
+|---|---|---|
+| E (the lock's evidence) | 0.420 [0.294, 0.535] | 0.287 |
+| `periodicityStrength` (what the LEDs read) | 0.423 [0.245, 0.548] | 0.115 |
+| Q | 0.274 [0.087, 0.426] | -0.007 |
+
+- **Rule 1 fails:** E - `periodicityStrength` is -0.003 [-0.124, +0.178], and the lower end had to be above -0.05. They tie on the mean, and 18 tracks can't show them equal. So two values remain with two jobs: `plpConfidence` says how far to trust the pattern, `rhythmStrength` how much the LEDs follow a beat at all.
+- Reported, deciding nothing: over 0.3 / 0.5, E is open on 87% / 84% of cycles and `periodicityStrength` on 96% / 71%. While they are shut the lock's F is 0.169 / 0.225 under E and 0.263 / 0.442 under `periodicityStrength`: E shuts on worse moments. It is a lead for the LED work, which is parked, and needs its own rule.
+- **Removed:** Q, its two fitted maps, the peakiness, `beatTrust`, `beatGate`, `beatgatetrust`, `SlotCache.h` (4b), `PatternBias.h`'s Q modes (4d; today's bias is now three lines in `pickOnset`), `bias_study.cpp`. The stream loses `fpk` and `tq`.
+- **Rule 3 holds:** every remaining output and dump is byte-identical on the 18 reviews, at -20 and -50 dB, on both builds. `beatGate` was `rhythmStrength` on every row, so the LEDs' input is unchanged too.
+
 ### 5.4 Loops: each one and why it is safe
 
 | Loop | Path | Type | Why it can't run away | Tested by |
@@ -4963,7 +4976,7 @@ Step 3's other condition holds: the tracker tests pass, noise and hats alone inc
 | **L2** bias | pattern → bias → picks | Open | Picks never feed back (R3) | §4.4 R3 test; L4 |
 | **L3** slot recall (today) | recall → `plpConfidence_` ↑ → gates → reinforce | **Self-reinforcing today** | 4b removes the boost; recall only seeds S3 at `n₀ = 2` | 4b's L1 and L7 |
 | **L4** repetition-shaped bias (4d) | counts → bias → picks | Open | Counts come from kick events | §4.4 R3 test |
-| **L5** trust → LEDs (4a) | Q → generators | Output only | Nothing reads the LEDs back | — |
+| **L5** trust → LEDs (4a) | removed with Q (§5.3t) | — | — | — |
 | **L6** novelty → reset | `repPred` drop → partial reset | Corrective | A sustained drop with events present; a partial reset | §4.9 A4/A5 |
 | **L7** phase weighting (4f) | S5 → phase correction → predicted positions → S5 | **Closed** | S5's events are un-biased, but its reference positions come from the phase it would correct: a wrong phase corrected toward the events is the intent, but the gain must be bounded and the loop gain measured (stability test in 4f's L7) | 4f's L7: the A7 step with the loop closed (`tests/tracker/l7_step.cpp`, CI; §5.3f), α = c/d ≤ w ≤ 0.95 |
 | **L8** phase-filter template (§4.17, 4f) | fold → template → filter phase → (in 4f) whatever the filter's phase is allowed to set (the rotation, the cycles S3 learns on) | Open while reported (the fold's epochs are frames at the period and don't depend on any phase; only its rotation follows the accent); **closed** in 4f only through what it sets | The template is bass flux, not picks; σ² keeps the gain from falling to 0; nothing reads `pfPhase` until L7 | §4.17 A7 step (settles within 4 cycles, overshoot ≤ 1 frame); L4; 4f's L7 |

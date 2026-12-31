@@ -175,7 +175,6 @@ Every parameter below is a serial setting: `set <name> <value>`, `get <name>`, `
 | `plpdecay` | 0.2 | 0.05-1.0 | yes | Recency decay of the accent fold |
 | `plpfoldfrac` | on | bool | runtime | Fold the accent at the fractional period (coupled-rhythm plan 4g); off = the old integer-period fold, for A/B only |
 | `tatumperiod` | 0 | 0-2 | runtime | H2, the hi-hat grid as period evidence (coupled-rhythm plan 5.3h; `TatumPeriod.h`): at each tempo decision where the tatum (plan 4.16, the high band's fastest regular pulse) is present, the period in force is the best candidate the tatum supports, else today's. 0 off (today's decision), 1 the candidate's beat (period ÷ multiplier) in the tatum vote's ×1/×2/×4 family, the bar's multiplier free, 2 the whole period in it (assumes a duple metre; secondary). Reported in `json info` as `tatumPeriod`; the harness's `--tatum-period=off\|beat\|period` sets the same field. For running H2 on the chips in part C |
-| `beatgatetrust` | off | bool | runtime | Beat-synced effects (Fire's locked beat, Water's beat waves) gate on the trust Q (`beatGate`) instead of `rhythmStrength` (coupled-rhythm plan 4a) |
 | `activationthreshold` | 0.3 | 0.0-1.0 | yes | Not read by the current tracker code |
 | `emicweight` | 0.30 | 0.0-1.0 | yes | Energy: mic level weight |
 | `emelweight` | 0.30 | 0.0-1.0 | yes | Energy: bass mel weight |

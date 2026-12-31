@@ -1,6 +1,5 @@
 #pragma once
-// What every host study over the reviewed tracks shares (bias_study,
-// vote_study): which reviews are complete, and a loop over jobs that keeps every failure.
+// What every host study over the reviewed tracks shares (vote_study): which reviews are complete, and a loop over jobs that keeps every failure.
 
 #include <algorithm>
 #include <atomic>

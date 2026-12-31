@@ -280,8 +280,6 @@ void SerialConsole::registerTrackerSettings() {
     // PLP pattern-learned pulse
     settings_.registerFloat("plpdecay", &audioCtrl_->plpDecayRate, "tracker",
         "Epoch-fold recency decay rate (0.3=1.2s half-life at 120bpm)", 0.05f, 1.0f, onParamChanged);
-    settings_.registerBool("beatgatetrust", &audioCtrl_->beatGateTrust, "tracker",
-        "Beat-synced effects gate on the trust Q, not rhythmStrength (plan 4a; runtime only)");
     settings_.registerBool("plpfoldfrac", &audioCtrl_->plpFoldFractional, "tracker",
         "Fold the accent at the fractional period (plan 4g; 0 = integer)");
     settings_.registerBool("plfill", &audioCtrl_->patternLockFill, "tracker",
@@ -1404,7 +1402,6 @@ void SerialConsole::restoreDefaults() {
         audioCtrl_->nnProfile = false;
         audioCtrl_->plpDecayRate = 0.2f;
         audioCtrl_->plpFoldFractional = true;  // plan 4g (runtime only, not persisted)
-        audioCtrl_->beatGateTrust = false;     // plan 4a (runtime only, not persisted)
         audioCtrl_->patternLockFill = false;                                   // plan 5.3m (runtime only)
         audioCtrl_->tatumPeriod = TatumPeriod::OFF;                            // plan 5.3h (runtime only)
         // Pulse detection
@@ -2016,8 +2013,8 @@ void SerialConsole::streamTick() {
                 line.print(F(",\"src\":"));
                 line.print(audioCtrl_->getPlpBestSource());
                 // Coupled-rhythm signals, reported only (docs/COUPLED_RHYTHM_PLAN_2026_12.md phase 3): S1's lock
-                // period and support, S2's agreement (period in force / lock), S3's predictability and evidence,
-                // fold peakiness ("fpk": "pk" is the mic peak in "a"). null until measured.
+                // period and support, S2's agreement (period in force / lock), S3's predictability and evidence.
+                // null until measured.
                 {
                     // null while not measured: the has...() flags, never a NaN test (the firmware builds -Ofast).
                     const RhythmSignals& rs = audioCtrl_->getRhythmSignals();
@@ -2027,19 +2024,19 @@ void SerialConsole::streamTick() {
                     // 4.16), as of the last decision: the tatum in frames ("tt", null when absent) and S2's agreement
                     // with its vote added ("agt", null as "agr"); "tok" below. The pumping score (plan 4.19): the
                     // latest scored kick event's pad-band dip in dB ("dk", null until one is scored); "pmp" below.
-                    const float vals[14] = {rs.lockPeriod(), rs.lockSupport(), rs.agree(), rs.agreeLock(),
-                                            rs.repPred(), rs.repN(), rs.peakiness(), rs.trust(),
+                    const float vals[12] = {rs.lockPeriod(), rs.lockSupport(), rs.agree(), rs.agreeLock(),
+                                            rs.repPred(), rs.repN(),
                                             rs.sync(), rs.syncPhaseMs(), rs.verifyP(), rs.tatum(), rs.agreeT(),
                                             rs.duck()};
-                    const bool have[14] = {rs.lockPeriod() > 0.0f, rs.hasLockSupport(), rs.hasAgree(), rs.hasAgreeLock(),
-                                           rs.hasRepPred(), rs.hasRepN(), rs.hasPeakiness(), rs.hasTrust(),
+                    const bool have[12] = {rs.lockPeriod() > 0.0f, rs.hasLockSupport(), rs.hasAgree(), rs.hasAgreeLock(),
+                                           rs.hasRepPred(), rs.hasRepN(),
                                            rs.hasSync(), rs.hasSync(), rs.hasVerify(), rs.hasTatum(), rs.hasAgreeT(),
                                            rs.hasDuck()};
-                    static const char* const keys[14] = {",\"lp\":", ",\"lsup\":", ",\"agr\":", ",\"agl\":",
-                                                         ",\"rp\":", ",\"rn\":", ",\"fpk\":", ",\"tq\":",
+                    static const char* const keys[12] = {",\"lp\":", ",\"lsup\":", ",\"agr\":", ",\"agl\":",
+                                                         ",\"rp\":", ",\"rn\":",
                                                          ",\"sy\":", ",\"dph\":", ",\"vp\":", ",\"tt\":", ",\"agt\":",
                                                          ",\"dk\":"};
-                    for (int vi = 0; vi < 14; vi++) {
+                    for (int vi = 0; vi < 12; vi++) {
                         line.print(keys[vi]);
                         if (!have[vi]) line.print(F("null"));
                         else line.printFloat(vals[vi], 3);

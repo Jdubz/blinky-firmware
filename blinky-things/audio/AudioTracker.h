@@ -433,9 +433,6 @@ public:
     // part C can run it on the chips. 0 off (the default: today's decision), 1 the candidates' beat in the tatum's
     // family, 2 the whole period in it. Read at each decision's snapshot.
     uint8_t tatumPeriod = TatumPeriod::OFF;
-    // Plan 4a: beat-synced effects gate on the trust Q (control.beatGate = Q rescaled) instead of rhythmStrength.
-    // Off by default (the owner turns it on after the before/after); runtime setting beatgatetrust.
-    bool beatGateTrust = false;
 
     // NN profiling
     bool nnProfile = false;
@@ -474,6 +471,7 @@ public:
     // keep it switchable for A/B tests. Was NN-only.
     static constexpr float ONSET_PATTERN_BIAS_DEFAULT = 0.3f;
     float onsetPatternBias = ONSET_PATTERN_BIAS_DEFAULT;
+    static constexpr float BIAS_MIN_CONFIDENCE = 0.3f;   // no bias at or below this confidence
     // 4e, the onset verifier as a vote (VerifierVote.h, plan 5.3g; owner 2026-12-26): VerifierVote::Mode, serial
     // `verifiervote`, runtime only. 0 off (every pick emitted at its frame), 1 wait (a scored pick held until its
     // pHit is known, 2 frames, and dropped below VerifierVote::CUT), 2 early (the default, owner 2026-12-27: wait, except picks whose
@@ -853,7 +851,6 @@ private:
     // a counted accent starts a cycle for rhythmSignals_; laterAccents: accents crossed after it in this frame
     void signalsCycle(float period, uint32_t laterAccents = 0);
     void rsSpan(int stage, uint32_t ticks, bool clean);  // one timed span's share of a stage (rsStageTicks_, rsOwn_)
-    static float trustToGate(float q);            // Q onto the rhythmStrength gate scale (plan 4a)
     const float* acfSource(int src) const;       // linearized, mean-subtracted snapshot of a source
     void acfSnapshot(int periodFrames);          // frame 0: linearize, pass 1, candidates
     void sourceVote(int src, int count, int step, float zeroLag);   // S2's per-source vote (srcBestLag_)

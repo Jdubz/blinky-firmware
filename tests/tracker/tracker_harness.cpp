@@ -97,24 +97,6 @@
 //   or kept) from every scored candidate's test recomputed in double; H2's decision is the first best-scored passing
 //   candidate (today's when off, absent or abstaining), S1's input is it, and with 4c on the period in force passes
 //   the test whenever H2 kept one. Not with --tatum-filter, --family or --family-filter (they drop candidates first).
-// --slot-cache=off|add|replace: 4b, the slot cache of S3's posteriors (plan 5.3d; blinky-things/audio/SlotCache.h,
-//   RhythmSignals' own, a host switch: the chips run off). add / replace: a recall seeds S3 at 2 pseudo-cycles per bin;
-//   --slot-clear-on-switch=1 (needs a mode other than off): every slot clears at S1's switches (the plan's
-//   literal rule 3, a secondary row). --slot-dump=PATH: after each cycle call,
-//   frame,action,active,recalled,s3_nb,s3_cycle,ic_s3,then per slot nb,period,lead,ic (action: SlotCache's A_* bits; -1
-//   for none; ic: nan when not scored at that call). Invariants, checked on every run whatever the mode (exit 1): off,
-//   nothing acts and every slot stays empty; a save only with Q >= 0.5 at the report, of S3's own posterior (its bins,
-//   cycle and levels), never with a seed; a seed only under add or replace, its slot active; a recall only of a slot in
-//   S3's family that beat S3 on this and the previous scored cycle with none unscored between.
-// --bias-q=off|q|qpb: 4d, the picker's pattern bias scaled by the trust Q (plan 5.3e; blinky-things/audio/
-//   PatternBias.h, AudioTracker::pickOnset's own path, a host switch: the chips run off). q: 1 + min(beta Q (1 - v),
-//   0.3) with beta = onsetPatternBias (--onset-pattern-bias); qpb: v shaped by S3's p_b, max(v, p_b). Every run (any
-//   mode) prints one stderr line, "[PATTERN-BIAS] mode=... frames=N mean=... mean_today=... active=... active_today=...
-//   q_share=... mean_q=... pb_share=...": over the picker's evidence frames, the mean bias used and today's rule's at
-//   the same inputs, the shares of frames biased (> 1.001) by each, the share with Q and its mean, the share with p_b.
-//   Invariants, checked on every run (exit 1): off, the bias is today's rule; q and qpb, it is the rule recomputed
-//   here from Q (RhythmSignals' trust as the picker read it), the pattern and S3's counts, within [1, 1.3]; q reads no
-//   p_b; qpb reads p_b exactly where S3 holds a cycle of this period, and never biases more than q at the same inputs.
 // --verifier-vote=off|wait|early: 4e, the onset verifier as a vote (plan 5.3g; blinky-things/audio/VerifierVote.h, the
 //   firmware setting verifiervote). wait: a pick whose un-biased candidate starts at its frame, past the score's warm-up,
 //   is held until the candidate is decided (2 frames) and emitted iff pHit >= the cut (VerifierVote::CUT); a pick without one is emitted at
@@ -135,7 +117,6 @@
 // device runs. Build with BLINKY_HOST_NN (build_host_nn.sh) to run the real NN.
 
 #include "audio/AudioTracker.h"
-#include "audio/PatternBias.h"
 #include "audio/VerifierVote.h"
 #include "types/BlinkyAssert.h"
 #include "audio/HostCostHook.h"
@@ -233,8 +214,6 @@ int usage() {
         "  --family=PATH --family-filter=N [--family-filter-dump=PATH]  the period what-if (plan 4.5, item 8)\n"
         "  --s1-cycle=0|1|2  4c: S1's lock as the cycle (plan 5.3c; 1 its family, 2 its own multiple then family)\n"
         "  --pl-fill=off|on  the pattern lock's gaps filled from repeated confident hits (plan 5.3m)\n"
-        "  --slot-cache=off|add|replace [--slot-clear-on-switch=1] [--slot-dump=PATH]  4b's slot cache (plan 5.3d)\n"
-        "  --bias-q=off|q|qpb  4d: the pattern bias scaled by Q, shaped by S3's p_b with qpb (plan 5.3e)\n"
         "  --verifier-vote=off|wait|early  4e: the onset verifier as a vote (plan 5.3g)\n"
         "  --vote-memory=off|locked|always|placebo  the vote's memory of the bars before (placebo: at 0.382 bars)\n"
         "  --tatum-period=off|beat|period [--tatum-period-dump=PATH]  H2: the hi-hat grid as period evidence (plan 5.3h)\n");
@@ -614,10 +593,6 @@ static int g_familyFilter = 0;                   // --family-filter=N (1 family,
 static const char* g_familyFilterDump = nullptr; // --family-filter-dump=PATH
 static bool g_familyFilterGiven = false;         // --family-filter given (any N: --s1-cycle refuses it)
 static int g_s1Cycle = -1;                       // --s1-cycle=N (plan 5.3c); -1: not given
-static int g_slotCache = -1;                     // --slot-cache=NAME (SlotCache::Mode; plan 5.3d); -1: not given
-static double g_slotClear = -1.0;                // --slot-clear-on-switch=1
-static const char* g_slotDump = nullptr;         // --slot-dump=PATH
-static int g_biasQ = -1;                         // --bias-q=NAME (PatternBias::Mode; plan 5.3e); -1: not given
 
 // H2's invariants and summary (--tatum-period; plan 5.3h): the tatum measured here at each snapshot (a candidate filter
 // hook that keeps every candidate), and each decision's action and choice against the rule recomputed in double.
@@ -725,76 +700,6 @@ void summary() {
                  NAMES[g_tatumPeriod], decisions, absent, abstain, kept, moved, ties);
 }
 }  // namespace TatumPeriodCheck
-
-// 4d's invariants and summary (--bias-q; plan 5.3e): every frame's bias against the rule recomputed here, in double,
-// from what the picker read (PatternBias::hook), and the run's means.
-namespace BiasCheck {
-unsigned violations = 0;
-long long frames = 0, active = 0, activeToday = 0, withQ = 0, withPb = 0;
-double sum = 0.0, sumToday = 0.0, sumQ = 0.0;
-int mode = -1;
-void fail(const char* what, double got, double want) {
-    if (violations++ < 10) std::fprintf(stderr, "pattern bias invariant: %s (%.9g, expected %.9g)\n", what, got, want);
-}
-void hook(PatternBias::Mode m, float beta, const PatternBias::Inputs& in, float phase, float periodF, float bias,
-          const RhythmSignals& rs) {
-    const double tol = 1e-5;
-    if (mode < 0) mode = m;
-    if (m != mode) fail("the mode changed within a run", m, mode);
-    const double today = in.conf > PatternBias::CONF_MIN ? 1.0 + (double)beta * in.conf * (1.0 - in.v) : 1.0;
-    frames++;
-    sum += bias;
-    sumToday += today;
-    active += bias > 1.001f ? 1 : 0;
-    activeToday += today > 1.001 ? 1 : 0;
-    if (!(bias >= 1.0f)) fail("bias below 1", bias, 1.0);
-    if (m == PatternBias::OFF) {
-        if (std::fabs(bias - today) > tol) fail("off: the bias isn't today's rule", bias, today);
-        return;
-    }
-    if (in.haveQ != rs.hasTrust()) fail("Q's presence isn't RhythmSignals'", in.haveQ, rs.hasTrust());
-    if (in.haveQ && in.q != rs.trust()) fail("Q isn't RhythmSignals' trust", in.q, rs.trust());
-    if (in.haveQ) {
-        withQ++;
-        sumQ += in.q;
-    }
-    // p_b recomputed: S3 holds a cycle of this period (4%, cross-multiplied), bin lround(phase nb) and its neighbours
-    bool havePb = false;
-    double pb = 0.0;
-    const int nb = rs.s3Bins();
-    const double c = rs.s3Cycle(), P = periodF;
-    if (m == PatternBias::Q_PB && rs.s3Active() && nb > 0 && P > 0 && c > 0) {
-        const double hi = std::max(P, c), lo = std::min(P, c);
-        if ((float)std::fabs((float)hi - (float)lo) <= 0.04f * (float)lo) {
-            havePb = true;
-            int b = (int)std::lround((double)std::min(std::max(phase, 0.0f), 1.0f) * nb);
-            if (b >= nb) b -= nb;
-            for (int k = -1; k <= 1; k++) pb = std::max(pb, (double)rs.s3P((b + k + nb) % nb));
-        }
-    }
-    if (in.havePb != havePb) fail("p_b read where S3 doesn't hold this period's cycle, or not read where it does",
-                                  in.havePb, havePb);
-    if (havePb && std::fabs(in.pb - pb) > tol) fail("p_b isn't S3's at the phase", in.pb, pb);
-    withPb += in.havePb ? 1 : 0;
-    const double v = in.havePb ? std::max((double)in.v, (double)in.pb) : in.v;
-    const double q = in.haveQ ? std::min(std::max((double)in.q, 0.0), 1.0) : 0.0;
-    const double want = in.haveQ ? 1.0 + std::min((double)beta * q * (1.0 - v), (double)PatternBias::CAP) : 1.0;
-    if (std::fabs(bias - want) > tol) fail("the bias isn't the rule", bias, want);
-    if (bias > 1.0f + PatternBias::CAP + 1e-6f) fail("the bias above its cap", bias, 1.0 + PatternBias::CAP);
-    const double qOnly = in.haveQ ? 1.0 + std::min((double)beta * q * (1.0 - in.v), (double)PatternBias::CAP) : 1.0;
-    if (bias > qOnly + tol) fail("p_b raised the bias", bias, qOnly);
-}
-void summary() {
-    if (mode < 0) return;
-    static const char* const NAMES[3] = {"off", "q", "qpb"};
-    const double n = frames > 0 ? (double)frames : 1.0;
-    std::fprintf(stderr,
-                 "[PATTERN-BIAS] mode=%s frames=%lld mean=%.6f mean_today=%.6f active=%.6f active_today=%.6f "
-                 "q_share=%.6f mean_q=%.6f pb_share=%.6f\n",
-                 NAMES[mode], frames, sum / n, sumToday / n, active / n, activeToday / n, withQ / n,
-                 withQ ? sumQ / withQ : 0.0, withPb / n);
-}
-}  // namespace BiasCheck
 
 // The CSV's `onsets` cell: the update's onsets as age_ms:strength, joined by '|' ("-": none). The age is how long before
 // the row the onset was heard; readers place it there (tracker_metrics.h), as the box does with the TRANSIENT line.
@@ -1078,7 +983,6 @@ static double g_onsetPatternBias = -1.0;
 static double g_noPhasePrior = -1.0;    // --no-phase-prior=1: the accent fold's largest value (the wrong variant)
 static double g_plpFoldInteger = -1.0;  // --plp-fold-integer=1: the pre-4g integer-period fold (A/B)
 static double g_noRhythmSignals = -1.0; // --no-rhythm-signals=1: don't compute them (plan L4)
-static double g_beatGateTrust = -1.0;   // --beat-gate-trust=1: beat effects gate on the trust Q (plan 4a)
 static const char* g_signalsTrace = nullptr;  // --signals-trace=PATH: every RhythmSignals call (plan L3)
 static const char* g_s3Dump = nullptr;        // --s3-dump=PATH: S3's counts after each cycle call (plan 4.7)
 static double g_noKickEvidence = -1.0;        // --no-kick-evidence=1: the kick evidence off (plan 4.25, L4)
@@ -1115,7 +1019,7 @@ void nudgeDump(uint32_t frame, const RhythmSignals& r) {
                  static_cast<double>(PatternLockSignal::barF(pl.cyclePeriod())), static_cast<double>(pl.lockEvidence()),
                  pl.hits(), pl.historyLength(), static_cast<unsigned>(r.switches()), v(r.hasLockSupport(), r.lockSupport()),
                  v(r.hasAgree(), r.agree()), v(r.hasAgreeLock(), r.agreeLock()), v(r.hasRepPred(), r.repPred()),
-                 v(r.hasPeakiness(), r.peakiness()), v(r.hasTrust(), r.trust()));
+                 static_cast<double>(NAN), static_cast<double>(NAN));   // two signals no longer measured (plan 5.3t)
     for (size_t j = 0; j < estimate.size(); j++) std::fprintf(nudgeOut, j ? ",%.5g" : "%.5g", static_cast<double>(estimate[j]));
     std::fputc('\n', nudgeOut);
     estimate.clear();
@@ -1131,73 +1035,6 @@ void nudgeReport(const AudioTracker::HitNudge::Report& r, const float* chance) {
     std::fputc('\n', nudgeReports);
 }
 #endif
-FILE* slotOut = nullptr;    // --slot-dump
-unsigned slotViolations = 0;
-// 4b's comparisons at the current cycle call (SlotCache::compareHook) and whether each slot beat S3 at the last
-// compared call (reset by a call without a comparison)
-float slotIc[SlotCache::SLOTS], slotIcS3 = 0.0f;
-bool slotScoredNow[SlotCache::SLOTS] = {false, false}, slotBeatNow[SlotCache::SLOTS] = {false, false};
-bool slotBeatPrev[SlotCache::SLOTS] = {false, false};
-void onSlotCompare(int k, float icK, float icS3) {
-    slotIc[k] = icK;
-    slotIcS3 = icS3;
-    slotScoredNow[k] = true;
-    slotBeatNow[k] = icK < icS3;
-}
-// After a cycle call: 4b's invariants (plan 5.3d) and the dump line.
-void slotDump(const float* in, const RhythmSignals& r) {
-    const SlotCache& c = r.slotCache();
-    const uint32_t frame = static_cast<uint32_t>(in[0]);
-    const uint8_t act = c.action();
-    const SlotCache::Mode mode = SlotCache::mode();
-    auto bad = [&](const char* what) {
-        std::fprintf(stderr, "slot cache invariant: frame %u action %d active %d recalled %d: %s\n",
-                     static_cast<unsigned>(frame), act, c.active(), c.recalled(), what);
-        slotViolations++;
-    };
-    if (mode == SlotCache::OFF) {
-        bool empty = act == 0 && c.active() < 0 && c.recalled() < 0;
-        for (int k = 0; k < SlotCache::SLOTS; k++) empty = empty && c.slot(k).nb == 0;
-        if (!empty) bad("off, yet it acted or holds a slot");
-    }
-    if ((act & SlotCache::A_SEED) &&
-        (!(act & SlotCache::A_RECALL) || (act & SlotCache::A_SAVE) || mode == SlotCache::OFF ||
-         c.active() != c.recalled() || c.active() < 0))
-        bad("a seed without its recall, saved back, outside add or replace, or not the active slot");
-    if (act & SlotCache::A_SAVE) {
-        if (!(r.hasTrust() && r.trust() >= SlotCache::SAVE_Q)) bad("a save with Q under the gate");
-        const int k = c.active();
-        if (k < 0) {
-            bad("a save with no active slot");
-        } else {
-            const SlotCache::Slot& s = c.slot(k);
-            bool same = s.nb == r.s3Bins() && std::fabs(s.periodF() - r.s3Cycle()) <= 0.5f / 256.0f;
-            for (int i = 0; same && i < s.nb; i++) same = SlotCache::nibble(s, i) == SlotCache::level(r.s3P(i));
-            if (!same) bad("the saved slot isn't S3's posterior");
-        }
-    }
-    if (act & SlotCache::A_RECALL) {
-        const int k = c.recalled();
-        if (k < 0 || !slotScoredNow[k] || !slotBeatNow[k] || !slotBeatPrev[k] ||
-            SlotCache::multiple(r.s3Cycle(), c.slot(k).periodF()) == 0.0f)
-            bad("a recall of a slot that didn't beat S3 on two scored cycles in a row, or off S3's family");
-    }
-    if (slotOut) {
-        auto icStr = [](bool scored, float x) { return scored ? static_cast<double>(x) : NAN; };
-        bool any = false;
-        for (int k = 0; k < SlotCache::SLOTS; k++) any = any || slotScoredNow[k];
-        std::fprintf(slotOut, "%u,%d,%d,%d,%d,%.9g,%.9g", static_cast<unsigned>(frame), act, c.active(), c.recalled(),
-                     r.s3Bins(), r.s3Cycle(), icStr(any, slotIcS3));
-        for (int k = 0; k < SlotCache::SLOTS; k++)
-            std::fprintf(slotOut, ",%d,%.9g,%d,%.9g", c.slot(k).nb, c.slot(k).periodF(), c.slot(k).lead,
-                         icStr(slotScoredNow[k], slotIc[k]));
-        std::fputc('\n', slotOut);
-    }
-    for (int k = 0; k < SlotCache::SLOTS; k++) {
-        slotBeatPrev[k] = c.compared() && slotScoredNow[k] && slotBeatNow[k];
-        slotScoredNow[k] = slotBeatNow[k] = false;
-    }
-}
 // The cycle record against the signal it reports (plan 4.27): read consistently after the call, every field the
 // signal's own, the mask bit for bit.
 bool recordOk(const PatternLockSignal& pl, uint32_t frame, PatternLockSignal::Record& rec) {
@@ -1278,7 +1115,6 @@ void hook(void*, char kind, const float* in, int n, const RhythmSignals& r) {
     if (s3Out && kind == 'C') s3Dump(in, r);
     if (kind == 'C') plDump(in, r);
     if (kind == 'C' && nudgeOut) nudgeDump(static_cast<uint32_t>(in[0]), r);
-    if (kind == 'C') slotDump(in, r);
     if (kind == 'F') s5Dump(in, r);
     if (kind == 'F' && tatumOut) {   // the chip's tau on the window as it stands, every frame (plan 4.16)
         float tau = 0.0f;
@@ -1307,12 +1143,12 @@ void hook(void*, char kind, const float* in, int n, const RhythmSignals& r) {
     for (int i = 0; i < n; i++) std::fprintf(out, ",%.9g", in[i]);
     // "not measured" prints nan (the harness isn't built with fast-math; the firmware uses the has...() flags)
     const auto v = [](bool have, float x) { return have ? static_cast<double>(x) : NAN; };
-    std::fprintf(out, "|%.9g,%d,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%u,%u,%.9g,%u", r.lockPeriod(), r.locked() ? 1 : 0,
+    std::fprintf(out, "|%.9g,%d,%.9g,%.9g,%.9g,%.9g,%.9g,%u,%u,%u", r.lockPeriod(), r.locked() ? 1 : 0,
                  v(r.hasLockSupport(), r.lockSupport()), v(r.hasAgree(), r.agree()), v(r.hasAgreeLock(), r.agreeLock()),
-                 v(r.hasRepPred(), r.repPred()), v(r.hasRepN(), r.repN()), v(r.hasPeakiness(), r.peakiness()),
-                 static_cast<unsigned>(r.switches()), static_cast<unsigned>(r.kickEvents()), v(r.hasTrust(), r.trust()),
+                 v(r.hasRepPred(), r.repPred()), v(r.hasRepN(), r.repN()),
+                 static_cast<unsigned>(r.switches()), static_cast<unsigned>(r.kickEvents()),
                  static_cast<unsigned>(r.highEvents()));
-    // The kick evidence (plan 4.25), after the 12 fields above (the mirror reads those 12; the pattern-sequence table's
+    // The kick evidence (plan 4.25), after the 10 fields above (the mirror reads those 10; the pattern-sequence table's
     // 4 and the cycle choice's 3 sat between until 2026-12-08): decided, confirmed and abstained totals, the last decided
     // event's frame (-1: none yet), P (Q8 dB), n and flag, and kcf.
     const KickEvidence& ke = r.kickEvidence();
@@ -1539,15 +1375,6 @@ int main(int rawArgc, char** rawArgv) {
                 g_s1Cycle = v[0] - '0';
                 continue;
             }
-            if (std::strncmp(a, "--slot-cache=", 13) == 0) {
-                const char* v = eq + 1;
-                g_slotCache = std::strcmp(v, "off") == 0       ? SlotCache::OFF
-                              : std::strcmp(v, "add") == 0     ? SlotCache::ADD
-                              : std::strcmp(v, "replace") == 0 ? SlotCache::REPLACE
-                                                               : -1;
-                if (g_slotCache < 0) return usage();
-                continue;
-            }
             if (std::strncmp(a, "--verifier-vote=", 16) == 0) {
                 const char* v = eq + 1;
                 g_verifierVote = std::strcmp(v, "off") == 0     ? VerifierVote::OFF
@@ -1567,15 +1394,6 @@ int main(int rawArgc, char** rawArgv) {
                 if (std::strcmp(v, "placebo") == 0) VoteMemory::barScale() = 0.382f;   // plan 5.3g's PLACEBO row
                 continue;
             }
-            if (std::strncmp(a, "--bias-q=", 9) == 0) {
-                const char* v = eq + 1;
-                g_biasQ = std::strcmp(v, "off") == 0   ? PatternBias::OFF
-                          : std::strcmp(v, "q") == 0   ? PatternBias::Q
-                          : std::strcmp(v, "qpb") == 0 ? PatternBias::Q_PB
-                                                       : -1;
-                if (g_biasQ < 0) return usage();
-                continue;
-            }
             if (std::strncmp(a, "--tatum-period=", 15) == 0) {
                 const char* v = eq + 1;
                 g_tatumPeriod = std::strcmp(v, "off") == 0      ? TatumPeriod::OFF
@@ -1587,10 +1405,6 @@ int main(int rawArgc, char** rawArgv) {
             }
             if (std::strncmp(a, "--tatum-period-dump=", 20) == 0) {
                 g_tatumPeriodDump = eq + 1;
-                continue;
-            }
-            if (std::strncmp(a, "--slot-dump=", 12) == 0) {
-                g_slotDump = eq + 1;
                 continue;
             }
             if (std::strncmp(a, "--family-filter=", 16) == 0) {
@@ -1612,8 +1426,6 @@ int main(int rawArgc, char** rawArgv) {
             else if (std::strncmp(a, "--no-kick-evidence=", 19) == 0) g_noKickEvidence = v;
             else if (std::strncmp(a, "--no-kick-gate=", 15) == 0) g_noKickGate = v;
             else if (std::strncmp(a, "--no-snare=", 11) == 0) g_noSnare = v;
-            else if (std::strncmp(a, "--slot-clear-on-switch=", 23) == 0) g_slotClear = v;
-            else if (std::strncmp(a, "--beat-gate-trust=", 18) == 0) g_beatGateTrust = v;
             else if (std::strncmp(a, "--onset-max-frames=", 19) == 0) g_onsetMaxFrames = v;
             else if (std::strncmp(a, "--onset-min-gap=", 16) == 0) g_onsetMinGap = v;
             else if (std::strncmp(a, "--flux-avg-frames=", 18) == 0) g_fluxAvgFrames = v;
@@ -1650,7 +1462,7 @@ int main(int rawArgc, char** rawArgv) {
     std::fprintf(out, "t_ms,phase,plp_pulse,pulse,onset,beat_count,bpm,period_f,rhythm,frames,level,energy,"
                       "plp_conf,plp_value,act,periodicity,acf_peak,"
                       "source,accent_phase,pattern_len,plp_phase,"
-                      "lock_period,lock_support,agree,agree_lock,rep_pred,rep_n,peakiness,beat_trust,beat_gate,"
+                      "lock_period,lock_support,agree,agree_lock,rep_pred,rep_n,"
                       "kick_conf_share,kick_p_db,snare_decided,snare_events,snare_p,"
                       "pl_lock,pl_hits,pl_n,pl_next,pl_nmask,sync,sync_dph,ver_p,tatum,tatum_ok,agree_t,duck,pump,onsets\n");
 
@@ -1684,7 +1496,6 @@ int main(int rawArgc, char** rawArgv) {
     if (g_noRhythmSignals > 0) tracker.rhythmSignalsEnabled = false;
     // the vote's effective mode: without the rhythm signals there is no score, and the vote passes every pick (OFF)
     VoteCheck::mode = tracker.rhythmSignalsEnabled ? tracker.verifierVote : static_cast<uint8_t>(VerifierVote::OFF);
-    if (g_beatGateTrust > 0) tracker.beatGateTrust = true;
     if (g_noKickEvidence > 0) tracker.setKickEvidenceForTest(false);
     if (g_noKickGate > 0) tracker.setKickGateForTest(false);
     if (g_noSnare > 0) tracker.setSnareForTest(false);
@@ -1968,22 +1779,6 @@ int main(int rawArgc, char** rawArgv) {
         tracker.setCandidateFilterHook(TatumPeriodCheck::snapshot, nullptr);
         tracker.setTatumPeriodHook(TatumPeriodCheck::hook, nullptr);
     }
-    if (g_biasQ > 0) PatternBias::mode() = static_cast<PatternBias::Mode>(g_biasQ);
-    PatternBias::hook = BiasCheck::hook;
-    if (g_slotClear > 0 && g_slotCache <= SlotCache::OFF) {
-        std::fprintf(stderr, "--slot-clear-on-switch needs --slot-cache=add|replace (plan 5.3d)\n");
-        return 2;
-    }
-    if (g_slotCache > 0) SlotCache::mode() = static_cast<SlotCache::Mode>(g_slotCache);
-    if (g_slotClear > 0) SlotCache::clearOnSwitch() = true;
-    SlotCache::compareHook = SignalsTrace::onSlotCompare;
-    if (g_slotDump) {
-        SignalsTrace::slotOut = std::fopen(g_slotDump, "w");
-        if (!SignalsTrace::slotOut) {
-            std::fprintf(stderr, "cannot open %s\n", g_slotDump);
-            return 2;
-        }
-    }
     if (g_familyFilter && !g_family) {
         std::fprintf(stderr, "--family-filter needs --family\n");
         return 2;
@@ -2076,7 +1871,7 @@ int main(int rawArgc, char** rawArgv) {
         }
         uint32_t frames = tracker.getSpectral().getFrameCount();
         std::fprintf(out, "%.3f,%.5f,%.4f,%.4f,%.4f,%u,%.2f,%.3f,%.4f,%u,%.4f,%.4f,%.4f,%.4f,%.4f,"
-                          "%.4f,%.4f,%d,%.4f,%d,%.5f,%.3f,%.4f,%.4f,%.4f,%.4f,%.3f,%.4f,%.4f,%.4f,"
+                          "%.4f,%.4f,%d,%.4f,%d,%.5f,%.3f,%.4f,%.4f,%.4f,%.4f,%.3f,"
                           "%.4f,%.4f,%u,%u,%.4f,%d,%d,%d,%.3f,%d,%.5f,%.4f,%.5f,%.5f,%.0f,%.4f,%.4f,%.0f,%s\n",
                      time.us / 1000.0, c.phase, c.plpPulse, c.pulse,
                      c.onset, tracker.getBeatCount(),  // delivered (gated) onset, as generators see it
@@ -2092,7 +1887,6 @@ int main(int rawArgc, char** rawArgv) {
                      rsv(rs.lockPeriod() > 0.0f, rs.lockPeriod()), rsv(rs.hasLockSupport(), rs.lockSupport()),
                      rsv(rs.hasAgree(), rs.agree()), rsv(rs.hasAgreeLock(), rs.agreeLock()),
                      rsv(rs.hasRepPred(), rs.repPred()), rsv(rs.hasRepN(), rs.repN()),
-                     rsv(rs.hasPeakiness(), rs.peakiness()), c.beatTrust, c.beatGate,
                      rsv(rs.kickEvidence().hasConf(), rs.kickEvidence().conf()),
                      rsv(rs.kickEvidence().hasLast(), rs.kickEvidence().lastPDb()),
                      rs.snare().decided(), rs.snare().events(), rsv(rs.snare().hasP(), rs.snare().p()),
@@ -2213,16 +2007,6 @@ int main(int rawArgc, char** rawArgv) {
     if (g_tatumPeriod >= 0) TatumPeriodCheck::summary();
     if (TatumPeriodCheck::violations) {
         std::fprintf(stderr, "[HARNESS] %u tatum-period invariant violation(s)\n", TatumPeriodCheck::violations);
-        return 1;
-    }
-    if (g_biasQ >= 0) BiasCheck::summary();
-    if (BiasCheck::violations) {
-        std::fprintf(stderr, "[HARNESS] %u pattern bias invariant violation(s)\n", BiasCheck::violations);
-        return 1;
-    }
-    if (SignalsTrace::slotOut) closeOut(SignalsTrace::slotOut);
-    if (SignalsTrace::slotViolations) {
-        std::fprintf(stderr, "[HARNESS] %u slot cache invariant violation(s)\n", SignalsTrace::slotViolations);
         return 1;
     }
     if (SignalsTrace::voteOut) closeOut(SignalsTrace::voteOut);

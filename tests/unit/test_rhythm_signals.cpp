@@ -10,7 +10,7 @@
  *   6. Built with -Ofast too (the firmware core's flags, -ffinite-math-only): "not measured" is a flag, so the
  *      checks hold where NaN tests would be compiled away.
  *   5. A cycle too long for S3's bins is counted (the stream's s3x).
- *   9. The trust Q's rise time constant (2 s) within 10% (plan 4.11).
+ *   9. (The trust Q's rise: gone with Q, plan 5.3t.)
  *  10. Firmware-only choices pinned: the 88-bin cap's edge, lockSupport's 8 s exponential time constant.
  *  11. S1's re-open reads the last two ended cycles, both scored: cycles off the lock can't re-open it.
  *  12. The 2026-12-04 parity fixes (plan 4.5-4.7), each at its boundary: the event log (the vote over
@@ -58,7 +58,6 @@ struct RhythmSignalsTest {
     static void setCounts(RhythmSignals& r, int i, uint16_t a, uint16_t b) { r.alpha_[i] = a; r.beta_[i] = b; }
     static uint16_t alpha(const RhythmSignals& r, int i) { return r.alpha_[i]; }
     static uint16_t beta(const RhythmSignals& r, int i) { return r.beta_[i]; }
-    static float trustTarget(const RhythmSignals& r) { return r.trustTarget_; }
     static void decide(RhythmSignals& r, uint32_t f, float g, bool reopen) { r.decide(f, g, reopen, true); }
     static float kickVote(const RhythmSignals& r, uint32_t now) { return RhythmSignals::ioiPeriod(r.ev_, DrumEvents::KICKS, now); }
     static void pushKick(RhythmSignals& r, uint32_t f) { r.ev_.onFrame(f), r.ev_.add(DrumEvents::KICK, f); }
@@ -278,37 +277,6 @@ static void testLongCycleCounted() {
     drive(r, 0, 2000, 200, 200.0f, 200);              // 200-frame (3.2 s) cycles: more than 88 bins
     CHECK(r.s3SkippedLong() > 0, "long cycles counted: %u", r.s3SkippedLong());
     CHECK(!r.hasRepPred(), "no repPred for them");
-}
-
-static void testTrustFallsAtOnceRisesSlowly() {
-    RhythmSignals r;
-    drive(r, 0, 3000, 30, 30.0f, 30);                 // steady: repPred high, Q up
-    const float high = r.trust();
-    CHECK(r.hasTrust() && high > 0.3f, "Q on steady kicks %f", high);
-    // the pattern goes flat (peakiness 0 -> the map's floor): Q follows down at once
-    // (at the call, before another frame runs: a cycle wrap comes after the frame's onFrame, and the frame's outputs
-    // read Q; 2026-12-08, until then it fell only at the next onFrame)
-    float flat[30];
-    for (float& v : flat) v = 1.0f;
-    r.onPattern(flat, 30);
-    CHECK(r.trust() <= 0.0001f, "Q at the flat pattern, before another frame %f", r.trust());
-    r.onFrame(3000, 0.0f, 0.0f, 0.0f);
-    CHECK(r.trust() <= 0.0001f, "Q after a flat pattern %f", r.trust());
-    // a peaked pattern again: Q rises toward its target with a 2 s (125-frame) time constant, so it crosses
-    // 1 - 1/e of the target at frame 125; within 10% (plan 4.11 L1)
-    float peak[30] = {0};
-    peak[0] = 1.0f;
-    r.onPattern(peak, 30);
-    const float target = RhythmSignalsTest::trustTarget(r);
-    CHECK(target > 0.3f, "Q's target after the peaked pattern %f", target);
-    int crossed = -1;
-    for (int f = 1; f <= 400 && crossed < 0; f++) {
-        r.onFrame(3000 + static_cast<uint32_t>(f), 0.0f, 0.0f, 0.0f);
-        if (r.trust() >= target * (1.0f - expf(-1.0f))) crossed = f;
-    }
-    CHECK(crossed >= 113 && crossed <= 137, "Q's rise crossed 1 - 1/e at frame %d, want 125 +- 10%%", crossed);
-    for (int f = 401; f <= 2000; f++) r.onFrame(3000 + static_cast<uint32_t>(f), 0.0f, 0.0f, 0.0f);
-    CHECK(fabsf(r.trust() - target) < 1e-3f, "Q settles at its target: %f vs %f", r.trust(), target);
 }
 
 // The high-band picker at the scale of its real input (getHighFlux, a per-bin mean). Measured on the harness's frame
@@ -1126,7 +1094,6 @@ int main() {
     testNoLockBeforeTheFirstLock();
     testCycleStartedBeforeTheLockHasNone();
     testLongCycleCounted();
-    testTrustFallsAtOnceRisesSlowly();
     testHighBandFiresAtRealScale();
     testAgreeNeedsKickEvents();
     testS3SeesEveryKickOfALongCycle();

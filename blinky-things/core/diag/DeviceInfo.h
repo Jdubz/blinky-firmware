@@ -204,7 +204,7 @@ public:
             out.print(F(",\"rsProfBytes\":"));
             out.print(AudioTracker::rsProfileBytes());
             // Where RhythmSignals' time goes (mean / max us per frame; AudioTracker::RsStage order): the kick evidence's
-            // bands, pickers, kick evidence, decision (S1/S2's agreement), S3 + peakiness/trust, snare score, S2's
+            // bands, pickers, kick evidence, decision (S1/S2's agreement), S3, snare score, S2's
             // event votes, the pattern lock signal (plan 4.27: its cycle check and fold).
             out.print(F(",\"rsStageUs\":["));
             for (int k = 0; k < AudioTracker::RS_STAGES; k++) {

@@ -198,8 +198,6 @@ void checkControl(const AudioControl& c) {
     checkUnit("phase", c.phase, true);
     checkUnit("plpPulse", c.plpPulse);
     checkUnit("rhythmStrength", c.rhythmStrength);
-    checkUnit("beatTrust", c.beatTrust);
-    checkUnit("beatGate", c.beatGate);
     if (!finite(c.onsetDensity) || c.onsetDensity < 0.0f)
         g_fail.fail("audio_range", g_tMs, "onsetDensity = %g", static_cast<double>(c.onsetDensity));
 }
@@ -496,12 +494,12 @@ int main(int argc, char** argv) {
             jsonNum(stream, "plpc", tracker.getPlpConfidence(), 3);
             jsonNum(stream, "aph", tracker.getPlpAccentPhase(), 3);
             std::fprintf(stream, ",\"src\":%d", tracker.getPlpBestSource());
-            const float vals[8] = {rs.lockPeriod(), rs.lockSupport(), rs.agree(), rs.agreeLock(),
-                                   rs.repPred(), rs.repN(), rs.peakiness(), rs.trust()};
-            const bool have[8] = {rs.lockPeriod() > 0.0f, rs.hasLockSupport(), rs.hasAgree(), rs.hasAgreeLock(),
-                                  rs.hasRepPred(), rs.hasRepN(), rs.hasPeakiness(), rs.hasTrust()};
-            static const char* const keys[8] = {"lp", "lsup", "agr", "agl", "rp", "rn", "fpk", "tq"};
-            for (int k = 0; k < 8; k++) {
+            const float vals[6] = {rs.lockPeriod(), rs.lockSupport(), rs.agree(), rs.agreeLock(),
+                                   rs.repPred(), rs.repN()};
+            const bool have[6] = {rs.lockPeriod() > 0.0f, rs.hasLockSupport(), rs.hasAgree(), rs.hasAgreeLock(),
+                                  rs.hasRepPred(), rs.hasRepN()};
+            static const char* const keys[6] = {"lp", "lsup", "agr", "agl", "rp", "rn"};
+            for (int k = 0; k < 6; k++) {
                 if (have[k] && !finite(vals[k]))
                     g_fail.fail("stream_nonfinite", g_tMs, "%s = %g while measured", keys[k], static_cast<double>(vals[k]));
                 if (have[k]) jsonNum(stream, keys[k], vals[k], 3);
