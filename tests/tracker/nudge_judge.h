@@ -1,6 +1,6 @@
 #pragma once
 // Whether the hit nudge model predicts well enough to go further (docs/HIT_NUDGE_DESIGN_2026_12.md section 6, step 0),
-// from its scores on songs it never trained on. Known answers and must-fail mutants (NJ_MUTANT 1-6):
+// from its scores on songs it never trained on. Known answers and must-fail mutants (NJ_MUTANT 1-7):
 // test_nudge_judge.cpp.
 //
 // The rule (written 2026-12-30, before any model was trained). On the held-out songs, all three:
@@ -16,12 +16,15 @@
 // there: nothing goes on the chip, and nothing is tuned on these songs to pass. Reported beside: the lock's own estimate
 // as a score, each style, the learning curve, and both sides' shares, in all cycles and in the locked ones alone.
 //
+// Since 2026-12-31 (the owner) places with only a repeating hi-hat aren't judged (counted() below, nudge_judge.cpp).
+//
 // A song counts for 1 with at least 20 places of each kind, and for 2 and 3 with at least 20 labelled drums and one
 // prediction by each side for its share of right ones. A model's several training runs are averaged song by song.
 
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <iterator>
 #include <map>
 #include <stdexcept>
 #include <string>
@@ -48,8 +51,17 @@ struct Place {
     double score = 0;      // the model's
     bool locked = false;   // the lock's state; reported beside, no part of the rule
     double evidence = 0;   // the lock's, for nudge_apply.h
+    double at = 0, width = 0;   // frames
+    bool hat = false;      // only a repeating hi-hat is labelled here (nudge_hats.h)
 };
 using Song = std::vector<Place>;
+
+// The places the score counts since 2026-12-31: all but the repeating hi-hats'.
+inline Song counted(const Song& s) {
+    Song out;
+    std::copy_if(s.begin(), s.end(), std::back_inserter(out), [](const Place& p) { return !p.hat || NJ_MUTANT == 7; });   // mutant 7: they count
+    return out;
+}
 
 // P(a drum's place scores above an empty one's), ties half: by ranks. -1 with too few of either.
 template <class Score>

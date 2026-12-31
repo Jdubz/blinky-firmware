@@ -1,6 +1,7 @@
-// nudge_chip.h against known answers; its must-fail mutants (NC_MUTANT 1-4) must fail here.
+// nudge_chip.h against known answers; its must-fail mutants (NC_MUTANT 1-6) must fail here.
 #include <cstdio>
 
+#include "blinky_scoring/pattern_lock.h"   // SplitMix64
 #include "nudge_chip.h"
 
 static int failures = 0;
@@ -32,6 +33,17 @@ int main() {
         try { nchip::reports(parse(s).as_array(), "t"); } catch (const std::exception&) { threw = true; }
         CHECK(threw, s);
     }
+    // 6 places, 5 done; the lock on 0 and 2; the say drops 2, adds 1 and 4. Moved: 0 stays, 2 stays dropped, two among 1, 3, 4.
+    nchip::Report m;
+    m.places = 6, m.done = 5, m.own = 0b101, m.say = 0b10011;
+    blinky_scoring::SplitMix64 rng(1);
+    int seen[6] = {0};
+    for (int i = 0; i < 300; i++) {
+        const unsigned s = nchip::moved(m, rng).say;
+        CHECK((s & 0b100101) == 1 && __builtin_popcount(s) == 3, "as many, on places the lock leaves empty");
+        for (int j = 0; j < 6; j++) seen[j] += (s >> j) & 1u;
+    }
+    for (int j : {1, 3, 4}) CHECK(seen[j] > 160 && seen[j] < 240, "each place as often");
     if (failures) return std::printf("%d failed\n", failures), 1;
     std::printf("nudge_chip: all checks passed\n");
     return 0;

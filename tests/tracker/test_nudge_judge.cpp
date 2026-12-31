@@ -36,6 +36,12 @@ int main() {
     // A disagreement is still a place here, on its corrected label.
     CHECK(judge::count(s, [](const judge::Place& p) { return p.score >= 5; }).right == 50, "every place counts");
 
+    // Three of them only a repeating hi-hat's: gone, the rest in order.
+    judge::Song h = v;
+    h[0].hat = h[9].hat = h.back().hat = true;
+    const auto left = judge::counted(h);
+    CHECK(left.size() == v.size() - 3 && left[0].score == 3 && judge::count(left, [](const judge::Place& p) { return p.predicted != 0; }).predicted == 9, "hi-hats out");
+
     // One artist with 98 songs at 1 and one with 2 at 0: resampling the artists, an interval from 0 to 1; as if every song
     // were its own artist it would be narrow.
     std::vector<std::pair<std::string, double>> x(98, {"a", 1.0});
