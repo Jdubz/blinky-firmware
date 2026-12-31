@@ -1230,6 +1230,7 @@ static const char* g_verifierDump = nullptr;  // --verifier-dump=PATH: each sett
 static FILE* g_verifierOut = nullptr;
 static unsigned g_s5Violations = 0;
 static const char* g_plDump = nullptr;        // --pl-dump=PATH: the pattern lock signal after each cycle call (4.27)
+static const char* g_nudgeOut = nullptr;      // --nudge-out=PATH: the hit nudge's own reports (ESP32-S3 builds)
 static const char* g_nudgeDump = nullptr;     // --nudge-dump=PATH: each cycle's estimate and trust signals (the hit nudge model)
 static const char* g_plRecord = nullptr;      // --pl-record=PATH: its cycle record after each cycle call (the stream's)
 static double g_plLockOff = -1.0;             // --pl-lock-off=N
@@ -1293,7 +1294,7 @@ void keepEstimate(const float* a, int nb) { estimate.assign(a, a + nb); }
 void nudgeDump(uint32_t frame, const RhythmSignals& r) {
     const PatternLockSignal& pl = r.patternLock();
     const auto v = [](bool have, float x) { return have ? static_cast<double>(x) : NAN; };
-    std::fprintf(nudgeOut, "%u,%.9g,%.6g,%d,%d,%u,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g|", static_cast<unsigned>(frame),
+    std::fprintf(nudgeOut, "%u,%.17g,%.6g,%d,%d,%u,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g|", static_cast<unsigned>(frame),
                  static_cast<double>(PatternLockSignal::barF(pl.cyclePeriod())), static_cast<double>(pl.lockEvidence()),
                  pl.hits(), pl.historyLength(), static_cast<unsigned>(r.switches()), v(r.hasLockSupport(), r.lockSupport()),
                  v(r.hasAgree(), r.agree()), v(r.hasAgreeLock(), r.agreeLock()), v(r.hasRepPred(), r.repPred()),
@@ -1302,6 +1303,17 @@ void nudgeDump(uint32_t frame, const RhythmSignals& r) {
     std::fputc('\n', nudgeOut);
     estimate.clear();
 }
+#ifdef BLINKY_PLATFORM_ESP32S3
+FILE* nudgeReports = nullptr;   // --nudge-out: "cycle,places,done,own,say,evidence|chances|offsets" a line
+void nudgeReport(const AudioTracker::HitNudge::Report& r, const float* chance) {
+    std::fprintf(nudgeReports, "%u,%d,%d,%u,%u,%u|", static_cast<unsigned>(r.cycle), r.places, r.done, static_cast<unsigned>(r.own),
+                 static_cast<unsigned>(r.say), static_cast<unsigned>(r.evidence));
+    for (int j = 0; j < r.done; j++) std::fprintf(nudgeReports, j ? ",%.7g" : "%.7g", static_cast<double>(chance[j]));
+    std::fputc('|', nudgeReports);
+    for (int j = 0; j < r.done; j++) std::fprintf(nudgeReports, j ? ",%d" : "%d", r.offset[j]);
+    std::fputc('\n', nudgeReports);
+}
+#endif
 FILE* slotOut = nullptr;    // --slot-dump
 unsigned slotViolations = 0;
 // 4b's comparisons at the current cycle call (SlotCache::compareHook) and whether each slot beat S3 at the last
@@ -1638,6 +1650,10 @@ int main(int rawArgc, char** rawArgv) {
             }
             if (std::strncmp(a, "--snare-restarts=", 17) == 0) {
                 g_snareRestarts = eq + 1;
+                continue;
+            }
+            if (std::strncmp(a, "--nudge-out=", 12) == 0) {
+                g_nudgeOut = eq + 1;
                 continue;
             }
             if (std::strncmp(a, "--nudge-dump=", 13) == 0) {
@@ -1994,6 +2010,19 @@ int main(int rawArgc, char** rawArgv) {
             std::fprintf(stderr, "cannot open %s\n", g_plDump);
             return 2;
         }
+    }
+    if (g_nudgeOut) {
+#ifdef BLINKY_PLATFORM_ESP32S3
+        SignalsTrace::nudgeReports = std::fopen(g_nudgeOut, "w");
+        if (!SignalsTrace::nudgeReports) {
+            std::fprintf(stderr, "cannot open %s\n", g_nudgeOut);
+            return 2;
+        }
+        AudioTracker::HitNudge::doneHook = SignalsTrace::nudgeReport;
+#else
+        std::fprintf(stderr, "--nudge-out: only the ESP32-S3 has the hit nudge\n");
+        return 2;
+#endif
     }
     if (g_nudgeDump) {
         SignalsTrace::nudgeOut = std::fopen(g_nudgeDump, "w");
@@ -2365,6 +2394,9 @@ int main(int rawArgc, char** rawArgv) {
     if (FrameDump::out) closeOut(FrameDump::out);
     if (SignalsTrace::plRecOut) closeOut(SignalsTrace::plRecOut);
     if (SignalsTrace::nudgeOut) closeOut(SignalsTrace::nudgeOut);
+#ifdef BLINKY_PLATFORM_ESP32S3
+    if (SignalsTrace::nudgeReports) closeOut(SignalsTrace::nudgeReports);
+#endif
     if (LevelDump::out) closeOut(LevelDump::out);
     if (AcfTraceDump::out) closeOut(AcfTraceDump::out);
     if (RhythmOracle::dump) closeOut(RhythmOracle::dump);

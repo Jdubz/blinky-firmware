@@ -3,13 +3,8 @@
 // 6). Offline only: nudge_sim.cpp replays recordings with it. Known answers and must-fail mutants (NA_MUTANT 1-5):
 // test_nudge_apply.cpp.
 //
-// One place of a cycle. The lock has predicted a hit there or not, and is right about each at a known rate: that rate,
-// as a logit, is the prior. The model's own chance of a drum moves it part of the way, and the place is predicted when
-// the result reaches the cut: a weighted average of the two opinions' logits (logarithmic pooling: Genest and Zidek 1986,
-// Statistical Science 1(1), 114-135), the model's weight HALF / (HALF + evidence). The evidence is the lock's own (nats,
-// 0 or more): with none the model's word stands, at HALF it moves the answer half way, and the surer the lock, the surer
-// the model must be to change it. A model that isn't sure says the prior itself, and the lock's answer stands. The lock's
-// evidence never sees any of this.
+// The rule itself is the chip's (blinky-things/audio/HitNudgeRule.h, Say); here are its constants' fit, and the predictions'
+// times.
 //
 // The two rates and the cut are measured on the validation songs: the cut gives the largest F of the predictions against
 // the corrected labels, over all their places pooled, with the model's word final. It is fitted there and nowhere else:
@@ -28,25 +23,17 @@
 #ifndef NA_MUTANT
 #define NA_MUTANT 0
 #endif
+#if NA_MUTANT == 1
+#define HN_MUTANT 23   // the lock's evidence ignored, in the chip's own code
+#endif
+#include "../../blinky-things/audio/HitNudgeRule.h"
 
 namespace nudge {
 
-inline double logit(double p) {
-    if (!(p >= 0.0 && p <= 1.0)) throw std::runtime_error("a chance outside 0 to 1");
-    p = std::min(1.0 - 1e-6, std::max(1e-6, p));
-    return std::log(p / (1.0 - p));
-}
-
-struct Say {
-    double yes = 0, no = 0, cut = 0;   // logits: the priors of a predicted and of an empty place, the cut
-    double half = 0;                   // the evidence that halves the model's weight; infinite: always its word
-    double weight(double evidence) const {
-        if (!(evidence >= 0.0) || !(half > 0.0)) throw std::runtime_error("no evidence, or no half");
-        return NA_MUTANT == 1 ? 1.0 : 1.0 / (1.0 + evidence / half);   // mutant 1: the lock's evidence ignored
-    }
+struct Say : hitnudge::Say {   // half: infinite, always the model's word
     double at(bool predicted, double chance, double evidence) const {
-        const double prior = predicted ? yes : no;
-        return prior + weight(evidence) * (logit(chance) - prior);
+        if (!(chance >= 0.0 && chance <= 1.0) || !(evidence >= 0.0) || !(half > 0.0)) throw std::runtime_error("no chance, no evidence, or no half");
+        return hitnudge::Say::at(predicted, chance, evidence);
     }
     bool predicts(bool predicted, double chance, double evidence) const { return at(predicted, chance, evidence) >= cut; }
 };
@@ -61,7 +48,7 @@ inline Say fit(const std::vector<Seen>& places) {
     for (const Seen& s : places) n[s.predicted]++, drums[s.predicted] += s.drum;
     if (!n[0] || !n[1]) throw std::runtime_error("no predicted or no empty place to measure the lock on");
     Say out;
-    out.half = INFINITY, out.yes = logit(drums[1] / n[1]), out.no = logit(drums[0] / n[0]);
+    out.half = INFINITY, out.yes = hitnudge::logit(drums[1] / n[1]), out.no = hitnudge::logit(drums[0] / n[0]);
     std::vector<std::pair<double, bool>> v;
     v.reserve(places.size());
     for (const Seen& s : places) v.emplace_back(out.at(s.predicted, s.chance, s.evidence), s.drum);
@@ -77,12 +64,9 @@ inline Say fit(const std::vector<Seen>& places) {
     return out;
 }
 
-struct Heard { double p = -1, offset = 0; };   // the place a number of bars before: nudge_rows.h's Back
+using hitnudge::Heard;   // offsets in the times' own unit
 inline double timeOf(double at, const std::vector<Heard>& back) {
-    double w = 0, x = 0;
-    for (const Heard& h : back)
-        if (h.p > 0) w += h.p, x += h.p * h.offset;
-    return NA_MUTANT == 3 || w <= 0 ? at : at + x / w;   // mutant 3: always the place itself
+    return NA_MUTANT == 3 ? at : at + hitnudge::offsetOf(back.data(), static_cast<int>(back.size()));   // mutant 3: always the place itself
 }
 
 struct Place {

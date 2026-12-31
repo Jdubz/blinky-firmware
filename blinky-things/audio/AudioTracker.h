@@ -53,6 +53,10 @@ struct FrameOnsetNN {
 #include "../inputs/AdaptiveMic.h"
 #include "../hal/interfaces/IPdmMic.h"
 #include "../hal/interfaces/ISystemTime.h"
+#ifdef BLINKY_PLATFORM_ESP32S3
+#include "HitNudge.h"
+#include "hit_nudge_model_data.h"
+#endif
 
 // Pattern slot cache (v82): caches PLP patterns for instant section recall
 static constexpr int SLOT_COUNT = 4;
@@ -398,6 +402,12 @@ public:
     // Slot-cache resets on a tempo jump since begin() (BpmJump::resetsSlots; the host harness's slot_resets column).
     uint32_t getSlotResetCount() const { return slotResets_; }
     const RhythmSignals& getRhythmSignals() const { return rhythmSignals_; }
+#ifdef BLINKY_PLATFORM_ESP32S3
+    using HitNudge = hitnudge::HitNudgeT<HitNudgeModel>;
+    const HitNudge& getHitNudge() const { return hitNudge_; }
+    uint32_t getNudgeUs() const { return nudgeCost_.mean; }   // a place, one a frame: mean / max us, the last 5 s window's
+    uint32_t getNudgeMaxUs() const { return nudgeCost_.maxClosed; }
+#endif
     const struct PatternSlot& getSlot(int i) const { return slots_[i]; }
     static constexpr int getSlotCount() { return SLOT_COUNT; }
     void resetSlots();
@@ -810,6 +820,11 @@ private:
     // === Frame clock ===
     uint32_t frameClock_ = 0;         // Spectral frames processed since boot
     RhythmSignals rhythmSignals_;     // coupled-rhythm signals, reported only
+#ifdef BLINKY_PLATFORM_ESP32S3
+    HitNudge hitNudge_;               // reported only
+    int16_t* nudgeWeights_ = nullptr;  // its big matrices, in the external RAM
+    void nudgeCycle();
+#endif
     uint32_t signalFrame_ = 0;        // their clock: frames of audio (processed + lost to overruns), as the phase
     int srcBestLag_[3] = {0, 0, 0};   // each rhythm source's best beat lag at the last snapshot (S2's votes, plan 4.6)
     float srcBestStr_[3] = {0.0f, 0.0f, 0.0f};
@@ -845,6 +860,9 @@ private:
     RsOwn rsOwn_;                  // own time per stage, from each timed span (rsSpan)
     bool rsFrameDirty_ = false;    // an interrupt landed in one of this frame's timed spans
     CostWindow snCost_;
+#ifdef BLINKY_PLATFORM_ESP32S3
+    CostWindow nudgeCost_;
+#endif
     uint32_t snFrameUs_ = 0;   // this frame's snare-score ticks (part of rsFrameUs_)
 
     // === Load shedding (setLoadShed) ===

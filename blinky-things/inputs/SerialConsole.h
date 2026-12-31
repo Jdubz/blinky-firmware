@@ -388,6 +388,17 @@ private:
     // again).
     uint32_t plRecordCycle_ = 0, plRecordFrame_ = 0;
     bool plRecordSent_ = false;
+#ifdef BLINKY_PLATFORM_ESP32S3
+    // The hit nudge's report ("nud", HitNudge.h) last streamed, the same way.
+    uint32_t nudgeCycle_ = 0, nudgeFrame_ = 0;
+    bool nudgeSent_ = false;
+#endif
+    void resendRecords() {   // a stream starts: the current reports first
+        plRecordSent_ = false;
+#ifdef BLINKY_PLATFORM_ESP32S3
+        nudgeSent_ = false;
+#endif
+    }
     uint32_t batteryLastMs_ = 0;
     static const uint16_t STREAM_PERIOD_MS = 50;        // Normal: ~20Hz for audio
     static const uint8_t MIC_RAW_DECIMALS = 5;          // raw/peak/valley mic levels: 1e-5 resolution (this mic sits below 0.005)

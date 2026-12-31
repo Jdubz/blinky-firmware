@@ -82,6 +82,7 @@
 // Audio processing implementations
 #include "audio/SharedSpectralAnalysis.cpp"
 #include "audio/AudioTracker.cpp"
+#include "audio/hit_nudge_model_data.cpp"   // empty but on the ESP32-S3
 
 // Communications implementations
 #ifdef BLINKY_PLATFORM_NRF52840

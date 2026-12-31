@@ -21,10 +21,7 @@
 
 namespace {
 
-// A hit's strength: its spectral flux against the track's own. The score standardises only the features it weights, and
-// writes 0 for the rest.
-constexpr SnareFeat::Id STRENGTH = SnareFeat::FLUX;
-static_assert(SnareCfgS3::zIdx(STRENGTH) >= 0, "the ESP32-S3's score doesn't standardise this feature");
+constexpr SnareFeat::Id STRENGTH = SnareFeat::FLUX;   // a hit's strength: SnareScore::hitStrength()
 
 std::vector<std::string> split(const std::string& s) {
     std::vector<std::string> out(1);
@@ -46,7 +43,7 @@ double number(const std::string& s, const std::string& where) {
     return v;
 }
 
-std::vector<nudge::Candidate> readCandidates(const std::string& path) {
+std::vector<nudge::Decided> readCandidates(const std::string& path) {
     const std::vector<std::string> lines = plc::readLines(path);
     if (lines.empty()) throw std::runtime_error(path + ": empty");
     const std::vector<std::string> head = split(lines[0]);
@@ -58,18 +55,18 @@ std::vector<nudge::Candidate> readCandidates(const std::string& path) {
     const size_t frame = col("frame"), at = col("dframe"), scored = col("scored"), p = col("phit"),
                  low = col("x" + std::to_string(static_cast<int>(SnareFeat::LOW_SHARE))),
                  strength = col("z" + std::to_string(static_cast<int>(STRENGTH)));
-    std::vector<nudge::Candidate> out;
+    std::vector<nudge::Decided> out;
     for (size_t i = 1; i < lines.size(); i++) {
         const std::string where = path + ":" + std::to_string(i + 1);
         const std::vector<std::string> v = split(lines[i]);
         if (v.size() != head.size()) throw std::runtime_error(where + ": " + std::to_string(v.size()) + " fields");
         if (number(v[scored], where) == 0.0) continue;   // the score's warm-up: no pHit
-        nudge::Candidate c;
-        c.frame = static_cast<long long>(number(v[frame], where));
-        c.decidedAt = static_cast<long long>(number(v[at], where));
-        c.pHit = number(v[p], where);
-        c.lowShare = number(v[low], where);
-        c.strength = number(v[strength], where);
+        nudge::Decided c;
+        c.c.frame = static_cast<uint32_t>(number(v[frame], where));
+        c.at = static_cast<long long>(number(v[at], where));
+        c.c.p = static_cast<float>(number(v[p], where));
+        c.c.low = static_cast<float>(number(v[low], where));
+        c.c.strength = static_cast<float>(number(v[strength], where));
         out.push_back(c);
     }
     return out;
@@ -93,7 +90,7 @@ std::vector<nudge::Lock> readLocks(const std::string& path) {
         for (size_t i = 0; i < nudge::SIGNALS; i++)
             if (v[6 + i] != "nan" && v[6 + i] != "-nan") l.signals[i] = (number(v[6 + i], where), v[6 + i]);
         if (bar + 1 < line.size())
-            for (const std::string& e : split(line.substr(bar + 1))) l.estimate.push_back(number(e, where));
+            for (const std::string& e : split(line.substr(bar + 1))) l.estimate.push_back(static_cast<float>(number(e, where)));
         out.push_back(l);
     }
     return out;

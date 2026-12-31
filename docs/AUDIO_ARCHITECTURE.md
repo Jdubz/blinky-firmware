@@ -404,6 +404,15 @@ Each of these was built and measured, and lost or broke something. Don't re-run 
 
 ---
 
+## Hit nudge (ESP32-S3, reported only)
+
+A small network (`audio/HitNudge.h`, weights in `hit_nudge_model_data.cpp`, 29,473 of them; the big matrices in 16 bits, copied from flash to the external RAM at start-up, where a place takes 1.9 ms against 5.2 ms as floats from flash) gives each 16th place of the pattern lock's coming cycle a chance of a drum, from what was heard there in the 8 bars before and the lock's own state, and says what it would make of the lock's predictions. One place a frame, after the frame's own work. **Nothing reads it**: the lock, the vote and the LEDs are the same with and without it (checked byte for byte in the host harness).
+
+- **Stream:** `"nud"` in the music record, once a cycle, when its places are done: `[cycle, frame, start, width, evidence, places, done, own, say, "chances", "offsets", us]` (`HitNudge.h`, `write()`).
+- **`json info`:** `nudgeModel` (the weights' id), `nudgeUs`, `nudgeMaxUs` (a place's time), `nudgeBytes` (its RAM).
+- **A new network:** made on rows from the firmware it will run on (`tests/tracker/nudge_data.cpp`), so onset or lock changes that move those rows need a retrained one. Exported by blinky_time's `ml-training/scripts/nudge_set.py export`; `tests/tracker/nudge_parity.cpp` must pass before it ships.
+- **The verdict:** `tests/tracker/nudge_chip.cpp` holds the rule for the chips' run.
+
 ## ESP32-S3 Platform Notes
 
 ESP32-S3 support was cut in March 2026 and came back in Nov 2026 (#50) for the next-generation fixtures (`docs/NEXTGEN_ESP32S3_PLAN.md`).

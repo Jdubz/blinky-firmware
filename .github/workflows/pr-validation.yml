@@ -214,6 +214,7 @@ jobs:
           --error-exitcode=1 \
           --suppressions-list=.cppcheck-suppressions \
           --inline-suppr \
+          -i blinky-things/audio/hit_nudge_model_data.cpp \
           -I blinky-things/ \
           --std=c++14 \
           --platform=native \
@@ -992,6 +993,34 @@ jobs:
         done
         g++ $F -O2 -pthread -DBLINKY_HOST_HARNESS -DARDUINO_ARCH_NRF52 -DBLINKY_PLATFORM_NRF52840 \
           -Iblinky-simulator/include -Iblinky-things tests/tracker/nudge_sim.cpp -o build/nudge_sim
+
+    # The hit nudge as the ESP32-S3 runs it (blinky-things/audio/HitNudge.h; reported only): known answers, then each
+    # must-fail mutant (HN_MUTANT). nudge_parity.cpp, the real network against the trainer's scores, needs recordings that
+    # aren't here, so it is only built.
+    - name: Hit nudge on the chip, tests and mutants (HitNudge.h)
+      run: |
+        F="-std=c++17 -Wall -Wextra -Werror -Wno-psabi -DBLINKY_HOST_HARNESS -DESP32 -DARDUINO_ARCH_ESP32 -DCONFIG_IDF_TARGET_ESP32S3=1 -Iblinky-simulator/include -Iblinky-things"
+        T="tests/tracker/test_hit_nudge.cpp blinky-things/types/BlinkyAssert.cpp"
+        g++ $F -O1 -g -fsanitize=undefined,address -no-pie -fno-sanitize-recover=all $T -o build/test_hit_nudge
+        build/test_hit_nudge
+        for m in 1 4 5 7 20 21 22 23 24; do
+          g++ $F -O1 -DHN_MUTANT=$m $T -o build/test_hit_nudge_m$m
+          if build/test_hit_nudge_m$m > build/hn_mutant_$m.txt; then
+            echo "mutant $m passed the tests: they don't catch it"; exit 1
+          fi
+        done
+        g++ -std=c++17 -Wall -Wextra -Werror -Wno-psabi -O2 -Icorpus/cpp -Itests/tracker tests/tracker/nudge_parity.cpp -o build/nudge_parity
+        # its reports as a chip streams them, and the chip study (nudge_chip.h, NC_MUTANT 1-4)
+        C="-std=c++17 -Wall -Wextra -Werror -Wno-psabi -Icorpus/cpp -Itests/tracker"
+        g++ $C -O1 -g -fsanitize=undefined,address -no-pie -fno-sanitize-recover=all tests/tracker/test_nudge_chip.cpp -o build/test_nudge_chip
+        build/test_nudge_chip
+        for m in 1 2 3 4; do
+          g++ $C -O1 -DNC_MUTANT=$m tests/tracker/test_nudge_chip.cpp -o build/test_nudge_chip_m$m
+          if build/test_nudge_chip_m$m > build/nc_mutant_$m.txt 2>&1; then
+            echo "mutant $m passed the tests: they don't catch it"; exit 1
+          fi
+        done
+        g++ $F $C -O2 tests/tracker/nudge_chip.cpp -o build/nudge_chip
 
     # The host studies' cycle placement and statistics (pl_cycles.h, study_stats.h) against known answers at -O0, -O2 and
     # under UBSan + ASan, every must-fail mutant (PLS_MUTANT 1-7, 12, 13: the lag's sign, bins at j P / (n + 1), BH

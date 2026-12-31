@@ -1,8 +1,9 @@
 // Does the trained hit nudge model improve the pattern lock? The model's say (nudge_apply.h) on the lock's predictions,
 // replayed on the ESP32-S3's microphone recordings of the 18 reviewed tracks (docs/HIT_NUDGE_DESIGN_2026_12.md section 6).
 //
-//   nudge_sim rows  HARNESS NUDGE_DATA CORPUS REC OUT TRACK TRIM FIRMWARE   one replay: OUT/<track>@<trim>.{csv,plr,at}
+//   nudge_sim rows  HARNESS NUDGE_DATA CORPUS REC OUT TRACK TRIM FIRMWARE   one replay: OUT/<track>@<trim>.{csv,plr,at}, and .nud, the chip's own network's (nudge_parity.cpp)
 //   nudge_sim choose SONGS ROWS SCORES                                      nudge_apply.h's half, on the songs alone
+//   nudge_sim constants SONGS ROWS SCORES RUN                                a run's yes,no,cut,half, for the chip's header
 //   nudge_sim judge SONGS ROWS SCORES CORPUS OUT TESTSCORES                 the verdict
 //
 // REC holds <track>-esp32s3.{wav,json}, the box's recordings (never published). TRIM: samples dropped from a recording's
@@ -123,7 +124,7 @@ int makeRows(char** a) {
         const auto h = gate::run(cmd, tmp + "/log");
         if (h.exitCode) throw std::runtime_error(name + ": " + cmd[0] + ": " + h.err);
     };
-    must({harness, tmp + "/in.pcm", base + ".csv", "60", "--pl-record=" + kept + ".plr", "--nudge-dump=" + base + ".lock", "--snare-dump=" + base + ".cand"});
+    must({harness, tmp + "/in.pcm", base + ".csv", "60", "--pl-record=" + kept + ".plr", "--nudge-dump=" + base + ".lock", "--nudge-out=" + kept + ".nud", "--snare-dump=" + base + ".cand"});
     must({data, "--record=" + kept + ".plr", "--variant=" + std::to_string(PREDICTOR), "--lock=" + base + ".lock", "--candidates=" + base + ".cand",
           "--labels=" + tmp + "/yes.json", "--mix=" + tmp + "/all.json", "--stem=" + tmp + "/yes.json", "--seconds=" + std::to_string(pcm.size() / 2 / pcmr::RATE),
           "--song=" + name, "--firmware=" + sha, "--config=esp32s3,recordings", "--out=" + kept + ".csv"});
@@ -182,7 +183,7 @@ Track readTrack(const std::string& base, const std::string& corpus, const std::s
         nudge::Place p;
         p.at = number(v[when], base) / plc::FRAMES_PER_S - plc::KICK_EVENT_S + t.shift;
         p.evidence = number(v[evidence], base);
-        for (size_t k = 0; k < 8; k++) p.back.push_back({number(v[p1 + k * (p2 - p1)], base), number(v[off1 + k * (p2 - p1)], base) / plc::FRAMES_PER_S});
+        for (size_t k = 0; k < 8; k++) p.back.push_back({static_cast<float>(number(v[p1 + k * (p2 - p1)], base)), static_cast<float>(number(v[off1 + k * (p2 - p1)], base) / plc::FRAMES_PER_S)});
         n[c] = static_cast<int>(number(v[places], base));
         t.places[c].push_back(p), t.row[c].push_back(i), t.estimate.push_back(number(v[est], base));
     }
@@ -309,6 +310,21 @@ int choose(char** a) {
     return 0;
 }
 
+int constants(char** a) {
+    const auto songs = judge::readSongs(a[2]);
+    std::string made;
+    std::map<std::string, judge::Rows> all;
+    for (const auto& [song, info] : songs)
+        if (info.part != "train") all[song] = judge::readRows(std::string(a[3]) + "/" + song + ".csv", song, made);
+    const auto run = judge::readRun(std::string(a[4]) + "/" + a[5] + ".csv", all);
+    std::vector<nudge::Seen> v;
+    for (const auto& [song, r] : all)
+        if (songs.at(song).part == "val") for (const auto& s : seenOf(r.places, run.score.at(song))) v.push_back(s);
+    const nudge::Say say = nudge::fit(v);
+    std::printf("%.9g,%.9g,%.9g,%g\n", say.yes, say.no, say.cut, HALF);
+    return 0;
+}
+
 int verdict(char** a) {
     if (!(HALF > 0)) throw std::runtime_error("the half isn't chosen yet: run choose");
     const auto songs = judge::readSongs(a[2]);
@@ -402,8 +418,9 @@ int main(int argc, char** argv) {
         const std::string what = argc > 1 ? argv[1] : "";
         if (what == "rows" && argc == 10) return makeRows(argv);
         if (what == "choose" && argc == 5) return choose(argv);
+        if (what == "constants" && argc == 6) return constants(argv);
         if (what == "judge" && argc == 8) return verdict(argv);
-        throw std::runtime_error("rows HARNESS NUDGE_DATA CORPUS REC OUT TRACK TRIM FIRMWARE | choose SONGS ROWS SCORES | judge SONGS ROWS SCORES CORPUS OUT TESTSCORES");
+        throw std::runtime_error("rows HARNESS NUDGE_DATA CORPUS REC OUT TRACK TRIM FIRMWARE | choose SONGS ROWS SCORES | constants SONGS ROWS SCORES RUN | judge SONGS ROWS SCORES CORPUS OUT TESTSCORES");
     } catch (const std::exception& e) {
         std::fprintf(stderr, "nudge_sim: %s\n", e.what());
         return 1;
