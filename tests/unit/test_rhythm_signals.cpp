@@ -13,8 +13,8 @@
  *   9. The trust Q's rise time constant (2 s) within 10% (plan 4.11).
  *  10. Firmware-only choices pinned: the 88-bin cap's edge, lockSupport's 8 s exponential time constant.
  *  11. S1's re-open reads the last two ended cycles, both scored: cycles off the lock can't re-open it.
- *  12. The 2026-12-04 parity fixes (plan 4.5-4.7), each at its boundary: the event rings (the newest 96: the vote at
- *      the binding edge, every kick of the longest cycle S3 scores, events dropped at 32768 frames); S1 locks at every
+ *  12. The 2026-12-04 parity fixes (plan 4.5-4.7), each at its boundary: the event log (the vote over
+ *      a crowded window, every kick of the longest cycle S3 scores, nothing left after a clock jump); S1 locks at every
  *      decision cadence (acfPeriodMs 50-500) and its window spans T_switch; a re-open that ends keeps the older
  *      entries; the evidence boundary (125 frames, inclusive); exact 4% families, an exact 60% share, an event exactly
  *      8 s old and a 64-frame interval; S3's 30 s silence reset with the cycles off the lock.
