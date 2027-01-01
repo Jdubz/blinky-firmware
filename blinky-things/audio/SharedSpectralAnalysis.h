@@ -263,13 +263,6 @@ public:
     const float* getPreWhitenMagnitudes() const { return preWhitenMagnitudes_; }
 
     /**
-     * Get previous frame magnitudes (compressed-but-not-whitened).
-     * Saved after applyCompressor().
-     * Used internally for spectral flux computation.
-     */
-    const float* getPrevMagnitudes() const { return prevMagnitudes_; }
-
-    /**
      * The lowest BASS_MEL_BANDS mel bands, compressed + whitened: AudioTracker's bass energy (rhythm source 1), the
      * one reader. The others were computed every frame for nobody.
      * Valid after process() returns, until next process() call
@@ -306,21 +299,6 @@ public:
     }
 
     /**
-     * Get number of FFT bins
-     */
-    int getNumBins() const { return SpectralConstants::NUM_BINS; }
-
-    /**
-     * Get number of mel bands
-     */
-    int getNumMelBands() const { return SpectralConstants::NUM_MEL_BANDS; }
-
-    /**
-     * Check if we have a previous frame (for flux calculations)
-     */
-    bool hasPreviousFrame() const { return hasPrevFrame_; }
-
-    /**
      * The next window is not contiguous with the previous one (mic ring
      * overrun discarded samples). The next frame's flux is computed as if
      * there were no previous frame (0) instead of differencing across the
@@ -336,11 +314,6 @@ public:
         onsetSpliceFrames_ = SpectralConstants::ONSET_FRAMES_PER_FRAME +
                              SpectralConstants::ONSET_FFT_SIZE / SpectralConstants::ONSET_HOP;
     }
-
-    /**
-     * Get total spectral energy (sum of magnitudes)
-     */
-    float getTotalEnergy() const { return totalEnergy_; }
 
     /**
      * Get spectral centroid (center of mass of spectrum)
@@ -471,12 +444,6 @@ public:
         }
     }
 
-    /** Run the shape-feature computation on the currently-held
-     *  preWhitenMagnitudes_. The parity harness calls this after
-     *  setPreWhitenMagnitudesForTest(); production always runs it via
-     *  process(). */
-    void runShapeFeaturesForTest() { computeShapeFeaturesRaw(); }
-
     /** Run the full pre-compressor analysis chain on the currently-held
      *  preWhitenMagnitudes_. In order:
      *    1. computeRawMelBands     — mel output in rawMelBands_/linearMelBands_
@@ -560,7 +527,6 @@ private:
     float frameMeanAbs_ = 0.0f;  // getFrameMeanAbs
 
     // Derived features (computed from raw magnitudes)
-    float totalEnergy_;
     float spectralCentroid_;
     float spectralFlux_;
     float bassFlux_;           // Bass-only spectral flux (bins 1-6, kicks only)

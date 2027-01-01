@@ -20,7 +20,6 @@ struct AcfRefParams {
     float plpDecayRate;
     float syncopatedCandidateScale;
     float tempoPriorWidth;
-    bool foldFractional = true;  // plan 4g: fold the accent at the fractional period (AudioTracker::plpFoldFractional)
     // Plan 11: a beat peak's lag is the exact integer peak (the firmware since 2026-12-07). false: the rounded
     // parabola vertex it was before, kept as the named wrong variant of tests/unit/test_acf_peak_lag.cpp.
     bool exactPeakLag = true;
@@ -98,7 +97,6 @@ inline AcfRefDecision acfReferenceDecision(const float* const srcIn[3], const in
     static constexpr float OSS_FRAMES_PER_MIN = 62.5f * 60.0f;
     auto clampf = [](float v, float lo, float hi) { return v < lo ? lo : (v > hi ? hi : v); };
     const float plpDecayRate = prm.plpDecayRate;
-    const bool foldFractional = prm.foldFractional;
     const float syncopatedCandidateScale = prm.syncopatedCandidateScale;
     const float tempoPriorWidth = prm.tempoPriorWidth;
     static float scratchFold[MAX_PATTERN_LEN];
@@ -683,8 +681,7 @@ inline AcfRefDecision acfReferenceDecision(const float* const srcIn[3], const in
         float totalWeight = 0.0f;
         int epochs = 0;
         // As the firmware (plan 4g): epochs at multiples of the fractional period, read between samples.
-        const float step = foldFractional ? periodF : static_cast<float>(bestPeriod);
-        for (float start = static_cast<float>(ossCount_ - bestPeriod); start >= 0.0f; start -= step) {
+        for (float start = static_cast<float>(ossCount_ - bestPeriod); start >= 0.0f; start -= periodF) {
             float weight = expf(-plpDecayRate * epochs);
             for (int j = 0; j < bestPeriod; j++) {
                 const float idx = start + j;

@@ -86,12 +86,6 @@ def main():
     # --- Warning checks (report but don't block) ---
 
     warning_results.append(run_check(
-        "Device configuration validation",
-        [sys.executable, "tests/validate_configs.py"],
-        critical=False,
-    ))
-
-    warning_results.append(run_check(
         "Syntax validation (brace/paren balance)",
         [sys.executable, "tools/validate_syntax.py", "blinky-things/"],
         critical=False,

@@ -3,7 +3,6 @@
 #include "RhythmSignals.h"
 #include "RsOwnTime.h"
 #include "CostWindow.h"
-#include "S1Cycle.h"
 #include "TatumPeriod.h"
 #include "VerifierVote.h"
 #include "AudioControl.h"
@@ -206,10 +205,10 @@ public:
     using PhaseTraceHook = void (*)(void* ctx, char kind, uint32_t signalFrame, const double* v, int nv,
                                     const float* pattern, int n);
     void setPhaseTraceHook(PhaseTraceHook hook, void* ctx) { phaseTraceHook_ = hook; phaseTraceCtx_ = ctx; }
-    // Test hook (plan 5.3h, H2's invariants): once per decision, after H2 and 4c chose, with the snapshot's frame on
+    // Test hook (plan 5.3h, H2's invariants): once per decision, after H2 chose, with the snapshot's frame on
     // RhythmSignals' clock, H2's state (its tau and action), every scored candidate (fractional period, integer period,
-    // multiplier, score; n of them, in pass 2's order), the running best's fractional period (0: none), H2's decision
-    // (what S1 reads; 0: none) and the period put in force (0: none). Unset (the default, and every device build):
+    // multiplier, score; n of them, in pass 2's order), the running best's fractional period (0: none) and the
+    // period put in force (0: none). Unset (the default, and every device build):
     // nothing is called.
     struct TatumPeriodTrace {
         uint32_t snapSignalFrame;
@@ -219,7 +218,7 @@ public:
         const uint8_t* multiplier;
         const float* score;
         int n;
-        float unfilteredF, h2F, inForceF;
+        float unfilteredF, inForceF;
     };
     using TatumPeriodHook = void (*)(void* ctx, const TatumPeriodTrace& t);
     void setTatumPeriodHook(TatumPeriodHook hook, void* ctx) { tatumPeriodHook_ = hook; tatumPeriodCtx_ = ctx; }
@@ -378,7 +377,6 @@ public:
     void setFrameHook(FrameHook hook, void* ctx) { frameHook_ = hook; frameHookCtx_ = ctx; }
 
     const RhythmSignals& getRhythmSignals() const { return rhythmSignals_; }
-    const HitHistory& getHitHistory() const { return hits_; }
 #ifdef BLINKY_PLATFORM_ESP32S3
     using HitNudge = hitnudge::HitNudgeT<HitNudgeModel>;
     const HitNudge& getHitNudge() const { return hitNudge_; }
@@ -411,12 +409,7 @@ public:
 
     // PLP (Predominant Local Pulse)
     float plpDecayRate = 0.2f;         // Epoch-fold recency decay (sweep: 0.2 best plp@T+autoCorr)
-    float plpPhaseGain = 0.3f;         // Fraction of measured phase error removed per analysis (~every 100 ms)
-    // Fold the accent at the fractional period (coupled-rhythm plan 4g). The integer
-    // period put each older epoch (period - integer) frames off, shifting the accent by ~4x that with the
-    // recency weights: up to ~26 ms, by tempo (correlation 0.95 on synthetic tempos). false = the old fold.
-    bool plpFoldFractional = true;
-    // The accent's continuity prior (2026-12-23, coupled-rhythm plan section 9 "The beat phase on off-beat kicks"):
+    float plpPhaseGain = 0.3f;         // The accent's continuity prior (2026-12-23, coupled-rhythm plan section 9 "The beat phase on off-beat kicks"):
     // of the accent fold's peaks, the one nearest the accent the running phase predicts wins a tie, weighted by a
     // Gaussian of PHASE_PRIOR_SIGMA periods (Davies & Plumbley 2007's context-dependent state; BTrack's W2). Not on a
     // period jump (the phase snaps). false = the fold's largest value, as before (harness --no-phase-prior=1).
@@ -536,7 +529,6 @@ private:
     FluxOnsetDetector fluxDetector_;
     NNOnsetDetector<FrameOnsetNN> nnDetector_;
     OnsetDetector* detector_ = &fluxDetector_;
-    uint32_t lastSpectralFrameCount_ = 0;  // Track new frames via getFrameCount()
 
     // === OSS buffer (~12 seconds: 792 samples @ 62.5 Hz) ===
     // Sized for 3 epochs at MAX_PATTERN_LEN (264 × 3 = 792)
@@ -553,9 +545,6 @@ private:
     static constexpr float OSS_FRAMES_PER_MIN = OSS_FRAME_RATE * 60.0f;
     float ossBuffer_[OSS_BUFFER_SIZE] = {0};       // Ungated spectral flux (NN-independent, for ACF period detection)
     float ossLinear_[OSS_BUFFER_SIZE] = {0};        // Linearized ungated flux (for period detection)
-    // midFluxBuffer_ / highFluxBuffer_ removed — band selection tested in v82,
-    // regressed on 8-10/18 tracks. Broadband (ossBuffer_) is the sole source of the accent fold.
-    // Saves 6336 bytes RAM (2 × 792 floats).
     int ossWriteIdx_ = 0;
     int ossCount_ = 0;
 
@@ -584,7 +573,6 @@ private:
     float plpPhase_ = 0.0f;                     // 0→1 phase since the accent. Advanced 1/plpPeriodF_ per frame,
                                                 // pulled toward the measured accent position at each analysis.
     float plpPeriodF_ = 33.0f;                  // Fractional period (frames) refined from full-resolution ACF
-    float plpAccentBin_ = 0.0f;                 // Accent position in the end-aligned fold (bin P-1 = newest frame)
     bool phaseLocked_ = false;                  // First analysis snaps phase; later ones correct gradually
     bool skipNextWrap_ = false;                 // Phase stepped back across 0 — that beat was already counted
     float plpConfidence_ = 0.0f;                // The lock's evidence, 0-1 (1: locked at its bound)
@@ -708,9 +696,6 @@ private:
     int acfBestSource_ = 0;
     int acfBestMultiplier_ = 1;
     bool acfBestDerived_ = false;
-    // 4c (plan 5.3c; S1Cycle.h): the bests kept in S1's lock's family beside the running best above, which stays the
-    // unfiltered decision S1 reads; the host switch S1Cycle::mode() is OFF on the chips (nothing kept, as before)
-    S1Cycle s1c_;
     // H2 (plan 5.3h; TatumPeriod.h): the best kept among the candidates the tatum supports, beside the running best;
     // tatumPeriod 0 (the default) keeps nothing, as before
     TatumPeriod tp_;
