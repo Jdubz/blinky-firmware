@@ -182,6 +182,7 @@ public:
     // so the tie is decided by the sign, not by which came first (review, 2026-12-24).
     bool hitOffset(uint32_t frame, float& offsetFrames) const {
         if (!haveCur_ || curLen_ <= 0 || curPQ_ <= 0) return false;
+        if (predictedCount() == 0) return false;   // nothing predicted in this cycle: not a drum far from the last one's
         // the event relative to the cycle's start, Q16 (a signed 32-bit frame difference: events are recent)
         const int64_t e = (int64_t)(int32_t)(frame - curFrame_) * Q + curBackQ_;
         bool found = false;

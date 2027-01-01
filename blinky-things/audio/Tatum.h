@@ -1,6 +1,7 @@
 #pragma once
 
-// The hi-hat grid (tatum) as period evidence (docs/COUPLED_RHYTHM_PLAN_2026_12.md 4.16; reported only).
+// The hi-hat grid (tatum) as period evidence (docs/COUPLED_RHYTHM_PLAN_2026_12.md 4.16; reported, and read by the period
+// choice when tatumperiod is on).
 //
 // The tatum is the fastest regular pulse, usually hats on 8ths or 16ths. It stays regular when the kick is syncopated,
 // and a beat is a small whole number of tatums. Its evidence is the chip's high band (getHighFlux(), the 2-8 kHz
@@ -25,7 +26,8 @@
 //           lag or the other in shares set by the fraction, so a single lag reads only part of the peak; the pair
 //           reads all of it at any fraction (plan 4.16, the fractional-lag fix of 2026-12-26).
 //   tau     the shortest lag in TAU_MIN..TAU_MAX where r has a local maximum whose mass reaches R_FLOOR, with harmonic
-//           support: the mass at 2 tau and at 4 tau (rounded) reaches H_FLOOR. It is refined by the parabola through its
+//           support: the mass at 2 tau and at 4 tau (rounded) reaches H_FLOOR. And the strongest repeat in the beat range
+//           must be a whole number of taus (explains(), 2027-01-01). It is refined by the parabola through its
 //           neighbours, then again at the largest multiple that has its own peak in TAU_MIN..TAU_MAX (integer lags
 //           sample a fractional period's peak coarsely, and the error divides by the multiple).
 //   ok(P)   P halved until it is at most 80 frames (a held 2-beat cycle or a bar counts as its beat's family, R5), is
@@ -117,12 +119,12 @@ public:
                 const int L = c + OFF[j];
                 if (L >= TAU_MIN && L <= TAU_MAX && isPeak(r, L)) {
                     tau = parabola(r, L) / static_cast<float>(m);
-                    return true;
+                    return TATUM_MUTANT == 11 || explains(r, tau);
                 }
             }
         }
         tau = tau0;
-        return true;
+        return TATUM_MUTANT == 11 || explains(r, tau);
     }
 
     // P halved until it is at most REDUCE_MAX (exact: halving a float is exact). P > 0.
@@ -221,6 +223,20 @@ public:
             if (c < 2 || mass(r, c) < H_FLOOR) return false;
         }
         return true;
+    }
+    // The tatum is the pulse whose multiples explain the others (Klapuri 2006): the strongest repeat in the beat range
+    // is a whole number of taus, within a frame or 4%. Hats on every third 16th (3-3-2 patterns) pass the support test at 2 and
+    // 4 taus while the beat, 4/3 of one, repeats more strongly: that tau is not the grid, and its vote refused the true
+    // beat (2027-01-01: 15% of the time on trap, 8% on machine-drum).
+    static bool explains(R& r, float tau) {
+        int top = 0;
+        float best = 0.0f;
+        for (int L = static_cast<int>(VOTE_MIN); L <= static_cast<int>(REDUCE_MAX); L++)
+            if (isPeak(r, L) && mass(r, L) > best) best = mass(r, L), top = L;
+        if (!top) return true;
+        const float at = parabola(r, top), k = floorf(at / tau + 0.5f);
+        const float off = fabsf(at - k * tau);
+        return off <= 1.0f || off <= FAMILY_TOL * at;
     }
     // The peak lag of the parabola through r(lag - 1), r(lag), r(lag + 1), its offset clamped to +-0.5.
     static float parabola(R& r, int lag) {

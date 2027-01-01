@@ -1,10 +1,10 @@
 #pragma once
-// The drum events the un-biased pickers find: kicks, the kicks the kick evidence rejected afterwards, high-band events and
+// The drum events the un-biased pickers find: kicks, the kicks the kick evidence rejected afterwards and
 // the snare score's snares, one bit a frame each, for the last SPAN frames (17.4 s). One log, written by RhythmSignals and
 // read by everything that looks back over events: the tempo votes (S1, S2), the kick memory (S3) and the pattern lock.
 // The scored onset candidates are a separate list (HitHistory.h): each has a score, and is not one of these events.
 //
-// 556 B. C++11; no NaN (nothing here is a float).
+// 420 B. C++11; no NaN (nothing here is a float).
 //
 // Must-fail mutants (DE_MUTANT; tests/unit/test_drum_events.cpp; 0 in every real build): 1 old bits not cleared, 2 a jump
 // past SPAN not cleared, 3 a rejected kick still kept, 4 a skip a byte too far, 5 an event outside the span taken, 6 the
@@ -23,11 +23,10 @@ public:
     static constexpr int SPAN = 1088;
     static_assert(SPAN % 8 == 0, "the ring wraps at a byte");
     static constexpr int32_t NONE = INT32_MAX;
-    // HIGH_BAND: Arduino.h defines HIGH as a macro.
-    enum Kind : uint8_t { KICK = 0, REJECTED, HIGH_BAND, SNARE, KINDS };
-    // What a reader asks for: every kick event, those the kick evidence didn't reject (so far), or kicks and high-band
-    // events together (one a frame).
-    enum Want : uint8_t { KICKS = 0, KEPT_KICKS, KICKS_AND_HIGHS };
+    enum Kind : uint8_t { KICK = 0, REJECTED, SNARE, KINDS };
+    // What a reader asks for: every kick event, those the kick evidence didn't reject (so far), or the drums
+    // the lock checks itself on: kept kicks and snares together (one a frame).
+    enum Want : uint8_t { KICKS = 0, KEPT_KICKS, DRUMS };
 
     // Every frame, before its events: the log moves to `frame` (frames it skips are empty).
     void onFrame(uint32_t frame) {
@@ -102,7 +101,8 @@ private:
     }
     uint8_t byteOf(Want w, int i) const {
         if (w == KEPT_KICKS) return (uint8_t)(bits_[KICK][i] & (DE_MUTANT == 3 ? 0xFF : ~bits_[REJECTED][i]));
-        return w == KICKS ? bits_[KICK][i] : (uint8_t)(bits_[KICK][i] | bits_[HIGH_BAND][i]);
+        if (w == DRUMS) return (uint8_t)(byteOf(KEPT_KICKS, i) | bits_[SNARE][i]);
+        return bits_[KICK][i];
     }
 
     uint8_t bits_[KINDS][SPAN / 8] = {{0}};

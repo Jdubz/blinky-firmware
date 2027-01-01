@@ -11,7 +11,7 @@
  *      checks hold where NaN tests would be compiled away.
  *   5. A cycle too long for S3's bins is counted (the stream's s3x).
  *   9. (The trust Q's rise: gone with Q, plan 5.3t.)
- *  10. Firmware-only choices pinned: the 88-bin cap's edge, lockSupport's 8 s exponential time constant.
+ *  10. Firmware-only choices pinned: the longest cycle's edge, lockSupport's 8 s exponential time constant.
  *  11. S1's re-open reads the last two ended cycles, both scored: cycles off the lock can't re-open it.
  *  12. The 2026-12-04 parity fixes (plan 4.5-4.7), each at its boundary: the event log (the vote over
  *      a crowded window, every kick of the longest cycle S3 scores, nothing left after a clock jump); S1 locks at every
@@ -23,8 +23,9 @@
  *  15. S5, phase synchrony (plan 4.8): the cap (an uncapped copy must fail it), +40 ms settles at cos(0.4 pi) and
  *      +40 ms, beyond the clamp counts as the clamp, uniform offsets settle at -(1 - 200 ms / D) at two spacings, no
  *      clock; through RhythmSignals, kicks on the fold's positions reach the cap and no fold places nothing.
- *   7. The high-band picker fires at the scale of its real input (getHighFlux, a per-bin mean: peaks of 0.003-0.02
- *      on the reviews). Until 2026-12-03 HIGH_DELTA was the kick delta (0.02) and it never fired on the chip.
+ *  16. The 2027-01-01 audit (plan 5.3x), each with its must-fail mutant (RS_MUTANT 1-10): the silence clock counts time, S3
+ *      turns with the cycle's start, S1's pending switch and support, S5 and the evidence gate on kept kicks only, the
+ *      event votes.
  *
  * Compile and run (CI: pr-validation.yml, "Tracker Harness"):
  *   g++ -std=c++17 -O1 -I blinky-things tests/unit/test_rhythm_signals.cpp -o build/test_rhythm_signals
@@ -60,6 +61,7 @@ struct RhythmSignalsTest {
     static uint16_t beta(const RhythmSignals& r, int i) { return r.beta_[i]; }
     static void decide(RhythmSignals& r, uint32_t f, float g, bool reopen) { r.decide(f, g, reopen, true); }
     static float kickVote(const RhythmSignals& r, uint32_t now) { return RhythmSignals::ioiPeriod(r.ev_, DrumEvents::KICKS, now); }
+    static void pushSnare(RhythmSignals& r, uint32_t f) { r.ev_.add(DrumEvents::SNARE, f); }
     static void pushKick(RhythmSignals& r, uint32_t f) { r.ev_.onFrame(f), r.ev_.add(DrumEvents::KICK, f); }
     static uint32_t oldestWindowAge(const RhythmSignals& r) {
         const int newest = (r.winHead_ + RhythmSignals::SUP_WIN - 1) % RhythmSignals::SUP_WIN;
@@ -86,11 +88,11 @@ static void drive(RhythmSignals& r, uint32_t base, int frames, int period, float
 static bool same(float a, float b) { return a == b; }   // no NaN in RhythmSignals: plain equality
 
 // A cycle cut short by the next start (2026-12-08, a code review; plan 4.7): 30-frame cycles (16 bins of 1.875 frames)
-// with a kick on each start, no decisions (every cycle on the lock). The cycle from 1500 (kicks at 1500 and 1510) ends
-// at 1520, when the next one is reported (a forward phase correction): 20 frames heard, bins b with b x 1.875 < 20, so
-// bins 0-10. Only those are learned and scored (bins 11-15 neither hit nor miss), the kick at 1520 is the next cycle's
-// alone. Until the fix the window ran to 1520 + 10 - 1/2 bin: bins 12-15 were learned as misses never
-// heard and the kick at 1520 was a hit in bin 11 here and in bin 0 of the next cycle (repPred -0.06).
+// with a kick on each start, no decisions (every cycle on the lock). S3's cycle begins 4 frames before the accent, so a
+// kick on it is bin 2. The cycle from 1500 (kicks at 1500 and 1510) ends at 1520, when the next one is reported (a forward
+// phase correction): 20 frames heard, bins b with b x 1.875 < 20, so bins 0-10. Only those are learned and scored (bins
+// 11-15 neither hit nor miss), the kick at 1520 is the next cycle's alone. The bins then turn with the start (20 frames of
+// 30: 11 bins on), so old bin b is now b + 5.
 static void testCutShortCycleLearnsHeardBins() {
     RhythmSignals r;
     for (uint32_t f = 0; f <= 1500; f++) {
@@ -100,21 +102,21 @@ static void testCutShortCycleLearnsHeardBins() {
     for (uint32_t f = 1501; f <= 1520; f++) frame(r, f, f == 1510 || f == 1520);
     const int nb = RhythmSignalsTest::nb(r);
     CHECK(nb == 16, "30 frames are 16 bins (%d)", nb);
-    uint16_t a[88], b[88];
-    float p[88];
+    uint16_t a[RhythmSignals::MAX_BINS], b[RhythmSignals::MAX_BINS];
+    float p[RhythmSignals::MAX_BINS];
     for (int i = 0; i < nb; i++) {
         a[i] = RhythmSignalsTest::alpha(r, i);
         b[i] = RhythmSignalsTest::beta(r, i);
         p[i] = RhythmSignalsTest::p(r, i);
     }
-    // repPred over the heard bins 0-10 with hits at 0 and 5 (1510 / 1.875 = 5.33): each hit scores the best p within
-    // +-1 bin, each heard bin not within a bin of a hit (2, 3, 7-10) its miss
+    // repPred over the heard bins 0-10 with hits at 2 and 7 (14 / 1.875 = 7.47): each hit scores the best p within +-1
+    // bin, each heard bin not within a bin of a hit (0, 4, 5, 9, 10) its miss
     uint32_t sA = 0, sAll = 0;
     for (int i = 0; i < nb; i++) { sA += a[i]; sAll += a[i] + b[i]; }
     const float rr = (sA / 256.0f + 0.5f) / (sAll / 256.0f + 1.0f);
-    float ic = -log2f(fmaxf(fmaxf(p[15], p[0]), p[1])) - log2f(fmaxf(fmaxf(p[4], p[5]), p[6]));
+    float ic = -log2f(fmaxf(fmaxf(p[1], p[2]), p[3])) - log2f(fmaxf(fmaxf(p[6], p[7]), p[8]));
     float ic0 = -2.0f * log2f(rr);
-    const int gaps[6] = {2, 3, 7, 8, 9, 10};
+    const int gaps[5] = {0, 4, 5, 9, 10};
     for (int g : gaps) { ic -= log2f(1.0f - p[g]); ic0 -= log2f(1.0f - rr); }
     r.onCycle(HitHistory(), 1520, 0.0f, 30.0f);
     CHECK(r.hasRepPred(), "a cycle cut short is scored on the bins heard");
@@ -122,44 +124,160 @@ static void testCutShortCycleLearnsHeardBins() {
           1.0f - ic / ic0);
     bool heard = true, unheard = true;
     for (int i = 0; i < nb; i++) {
-        const int da = RhythmSignalsTest::alpha(r, i) - a[i], db = RhythmSignalsTest::beta(r, i) - b[i];
-        if (i <= 10) heard = heard && da + db == 256 && (da == 256) == (i == 0 || i == 5);
+        const int at = (i + 5) % nb;
+        const int da = RhythmSignalsTest::alpha(r, at) - a[i], db = RhythmSignalsTest::beta(r, at) - b[i];
+        if (i <= 10) heard = heard && da + db == 256 && (da == 256) == (i == 2 || i == 7);
         else unheard = unheard && da == 0 && db == 0;
     }
-    CHECK(heard, "bins 0-10 learned once each, hits at 0 and 5");
+    CHECK(heard, "bins 0-10 learned once each, hits at 2 and 7");
     CHECK(unheard, "bins 11-15, after the next start, neither hit nor miss");
-    const uint16_t a0 = RhythmSignalsTest::alpha(r, 0);
+    const uint16_t a0 = RhythmSignalsTest::alpha(r, 2);
     for (uint32_t f = 1521; f <= 1550; f++) frame(r, f, f == 1550);
     r.onCycle(HitHistory(), 1550, 0.0f, 30.0f);
-    CHECK(r.hasRepPred() && RhythmSignalsTest::alpha(r, 0) == a0 + 256,
-          "the next cycle learns the kick at 1520 in bin 0");
+    CHECK(r.hasRepPred() && RhythmSignalsTest::alpha(r, 2) == a0 + 256, "the next cycle learns the kick at 1520 in bin 2");
 }
 
-// A jitter-sized overlap (the next start 1 frame early, 0.53 bin): every bin is heard (15 x 1.875 < 29), but the kick
-// at the next start (1529, rel 29 >= 29 - 1/2 bin) is the next cycle's bin 0 only. Until the fix it was also a hit in
-// this cycle's bin 15.
+// A jitter-sized overlap (the next start 1 frame early, 0.53 bin): every bin is heard (15 x 1.875 < 29), but a kick where
+// the next cycle begins (1525, rel 29 >= 29 - 1/2 bin) is the next cycle's bin 0 only, not also a hit in this one's bin 15.
 static void testOverlapKickLearnedOnce() {
     RhythmSignals r;
     for (uint32_t f = 0; f <= 1500; f++) {
         frame(r, f, f % 30 == 0);
         if (f % 30 == 0) r.onCycle(HitHistory(), f, 0.0f, 30.0f);
     }
-    for (uint32_t f = 1501; f <= 1529; f++) frame(r, f, f == 1529);
+    for (uint32_t f = 1501; f <= 1529; f++) frame(r, f, f == 1525);
     const int nb = RhythmSignalsTest::nb(r);
-    uint16_t a[88], b[88];
+    uint16_t a[RhythmSignals::MAX_BINS], b[RhythmSignals::MAX_BINS];
     for (int i = 0; i < nb; i++) { a[i] = RhythmSignalsTest::alpha(r, i); b[i] = RhythmSignalsTest::beta(r, i); }
     r.onCycle(HitHistory(), 1529, 0.0f, 30.0f);
     bool once = true;
     for (int i = 0; i < nb; i++) {
         const int da = RhythmSignalsTest::alpha(r, i) - a[i], db = RhythmSignalsTest::beta(r, i) - b[i];
-        once = once && da + db == 256 && (da == 256) == (i == 0);
+        once = once && da + db == 256 && (da == 256) == (i == 2);
     }
-    CHECK(once, "every bin learned once, the hit at 0 only (bin 15: %d %d)", RhythmSignalsTest::alpha(r, 15) - a[15],
+    CHECK(once, "every bin learned once, the hit at 2 only (bin 15: %d %d)", RhythmSignalsTest::alpha(r, 15) - a[15],
           RhythmSignalsTest::beta(r, 15) - b[15]);
     const uint16_t a0 = RhythmSignalsTest::alpha(r, 0);
-    for (uint32_t f = 1530; f <= 1559; f++) frame(r, f, f == 1559);
+    for (uint32_t f = 1530; f <= 1559; f++) frame(r, f, false);
     r.onCycle(HitHistory(), 1559, 0.0f, 30.0f);
-    CHECK(RhythmSignalsTest::alpha(r, 0) == a0 + 256, "the next cycle learns the kick at 1529 in bin 0");
+    CHECK(RhythmSignalsTest::alpha(r, 0) == a0 + 256, "the next cycle learns the kick at 1525 in bin 0");
+}
+
+// --- The audit of 2027-01-01 (plan 5.3x) ---------------------------------------------------------------------------
+
+// The silence clock counts time, not periods: 12 s of silence in 240-frame cycles each cut short at 30 frames is 12 s (25
+// whole periods: 96 s), no new track; 35 s of it is one.
+static bool restartAfterCutCycles(uint32_t silence) {
+    RhythmSignals r;
+    drive(r, 0, 3000, 30, 240.0f, 240);
+    for (uint32_t f = 3000; f < 3000 + silence; f++) {
+        frame(r, f, false);
+        if ((f - 3000) % 30 == 0) r.onCycle(HitHistory(), f, 0.0f, 240.0f);
+    }
+    return r.snare().restartPending();
+}
+static void testSilenceClockCountsTime() {
+    CHECK(!restartAfterCutCycles(750), "12 s of silence in cut cycles: no new track");
+    CHECK(restartAfterCutCycles(2190), "35 s of silence in cut cycles: a new track");
+}
+
+// The cycle's start moves half a cycle while the music doesn't: S3's bins turn with it, so the kicks stay expected.
+static void testS3TurnsWithTheStart() {
+    RhythmSignals r;
+    const int kicks[2] = {0, 24};   // of every 60 frames: uneven, so a half-cycle turn can't match itself
+    float low = 1.0f;
+    for (uint32_t f = 0; f < 6000; f++) {
+        frame(r, f, (int)(f % 60) == kicks[0] || (int)(f % 60) == kicks[1]);
+        const bool moved = f >= 3030;
+        if (f % 60 == (moved ? 30u : 0u) || f == 3030) {
+            r.onCycle(HitHistory(), f, 0.0f, 60.0f);
+            if (f > 3030 && r.hasRepPred()) low = fminf(low, r.repPred());
+        }
+    }
+    CHECK(low > 0.8f, "the start moved half a cycle: repPred stays high (lowest %f)", low);
+}
+
+// An 8-beat cycle's memory folds onto its beat (165 frames: 88 bins, 11 a beat) and back, with no reset.
+static void testS3FoldsEightBeats() {
+    RhythmSignals r;
+    drive(r, 0, 165 * 20, 165, 165.0f, 165);
+    const int nb8 = RhythmSignalsTest::nb(r);
+    const float n8 = r.repN();
+    r.onCycle(HitHistory(), 165 * 20, 0.0f, 20.625f);
+    frame(r, 165 * 20, true);
+    for (uint32_t f = 1; f <= 21; f++) frame(r, 165 * 20 + f, false);
+    r.onCycle(HitHistory(), 165 * 20 + 21, 0.375f, 20.625f);
+    CHECK(nb8 == 88 && RhythmSignalsTest::nb(r) == 11 && r.repN() > 4.0f * n8, "8 beats %d bins, a beat %d; repN %f then %f",
+          nb8, RhythmSignalsTest::nb(r), n8, r.repN());
+}
+
+// S1: a switch waiting for the cycle's end is withdrawn when the old tempo comes back first, and a switch that happens
+// starts the new lock's support afresh.
+static void testPendingSwitchWithdrawnAndSupport() {
+    for (bool back : {true, false}) {
+        RhythmSignals r;
+        drive(r, 0, 3000, 30, 30.0f, 30);
+        const int lag[3] = {45, 45, 45};
+        const float str[3] = {0.5f, 0.5f, 0.5f};
+        uint32_t f = 3000;
+        for (; f < 3360; f++) { frame(r, f, f % 30 == 0); if (f % 6 == 0) r.onDecision(f, 45.0f, lag, str); }   // no cycle ends
+        if (back) for (; f < 3720; f++) { frame(r, f, f % 30 == 0); if (f % 6 == 0) r.onDecision(f, 30.0f, lag, str); }
+        const float old = r.lockSupport();
+        r.onCycle(HitHistory(), f, 0.0f, back ? 30.0f : 45.0f);
+        if (back) {
+            CHECK(r.switches() == 0 && r.lockPeriod() == 30.0f, "the old tempo came back first: %u switches, lock %f",
+                  r.switches(), r.lockPeriod());
+        } else {
+            CHECK(r.switches() == 1 && r.lockPeriod() == 45.0f && !r.hasLockSupport(), "switched: %u, lock %f, support %d (was %f)",
+                  r.switches(), r.lockPeriod(), r.hasLockSupport(), old);
+        }
+    }
+}
+
+// Kicks the kick evidence rejects (bass notes: nothing above the kick band) reach neither S5 nor the evidence gate; with a
+// column above it they do both.
+static void testRejectedKicksLeftOut() {
+    for (bool drum : {false, true}) {
+        RhythmSignals r;
+        HitHistory heard;
+        float a[PatternLockSignal::MAX_BINS], b[PatternLockSignal::MAX_BINS], bands[KickEvidence::NB];
+        for (uint32_t f = 0; f < 2000; f++) {
+            const bool k = f % 30 == 0;
+            for (int i = 0; i < KickEvidence::NB; i++) bands[i] = i < KickEvidence::U0 ? (k ? 4.0f : 1.0f) : (k && drum ? 64.0f : 1.0f);
+            r.onFrame(f, k ? 1.0f : 0.0f, 0.0f, k ? 20.0f : 0.0f, bands);
+            heard.onFrame(f);
+            if (k) heard.push(f, 1.0f);
+            if (k && f > 0) r.onCycle(heard, f, 0.0f, 30.0f, a, b);
+        }
+        CHECK(r.kickEvents() > 60, "the kick picker heard them: %u", r.kickEvents());
+        CHECK((r.syncEvents() > 50) == drum && (drum || r.syncEvents() == 0) && r.hasEvidence(1999) == drum,
+              "%s: %u placed, evidence %d", drum ? "drums" : "bass notes", (unsigned)r.syncEvents(), r.hasEvidence(1999));
+    }
+}
+
+// The event votes: a period between two frames is their mean, two events a frame or two apart are one, and a fast one
+// is doubled into the beat range (16ths of a 240-frame cycle: x32, past a family's reach).
+static void testEventVotesBetweenFrames() {
+    RhythmSignals r, pairs;
+    uint32_t f = 0;
+    for (int i = 0; i < 400; i++, f++) {
+        frame(r, f, false);
+        const double k = f / 7.5;
+        if (f >= (uint32_t)std::ceil(std::floor(k) * 7.5) && f < (uint32_t)std::ceil(std::floor(k) * 7.5) + 1) RhythmSignalsTest::pushSnare(r, f);
+        frame(pairs, f, false);
+        if (f % 20 == 0 || (f % 40 == 1)) RhythmSignalsTest::pushSnare(pairs, f);   // every other one doubled a frame on
+    }
+    CHECK(fabsf(r.drumVote(399) - 7.5f) < 0.1f, "every 7.5 frames: vote %f", r.drumVote(399));
+    CHECK(pairs.drumVote(399) == 20.0f, "pairs a frame apart: vote %f", pairs.drumVote(399));
+    const int none[3] = {0, 0, 0};
+    const float zero[3] = {0.0f, 0.0f, 0.0f};
+    RhythmSignals q;
+    for (uint32_t t = 0; t < 2400; t++) {
+        frame(q, t, t % 30 == 0);
+        if (t % 15 == 0) RhythmSignalsTest::pushSnare(q, t);
+        if (t % 6 == 0) q.onDecision(t, 240.0f, none, zero);
+    }
+    CHECK(q.hasAgree() && q.agree() == 1.0f, "kicks at 30 and drums at 15 agree with an 8-beat cycle of 240: %f", q.agree());
 }
 
 static void testUptime() {
@@ -195,11 +313,11 @@ static void testRemapAtCeilingKeepsP() {
     const int nb = RhythmSignalsTest::nb(r);
     CHECK(nb > 0, "S3 active");
     for (int i = 0; i < nb; i++) {                    // push every bin to the ceiling, kick bins all hits
-        const bool kickBin = (i == 0 || i == nb / 2);
+        const bool kickBin = (i == 2 || i == nb / 2 + 2);   // the seam: a kick on the accent is 4 frames in
         RhythmSignalsTest::setCounts(r, i, kickBin ? 51200 : 0, kickBin ? 0 : 51200);
     }
     drive(r, 60 * 400, 300, 30, 30.0f, 30);           // the period halves to 30: remap sums both halves
-    CHECK(RhythmSignalsTest::p(r, 0) > 0.9f, "kick bin p after the remap and a hit: %f", RhythmSignalsTest::p(r, 0));
+    CHECK(RhythmSignalsTest::p(r, 2) > 0.9f, "kick bin p after the remap and a hit: %f", RhythmSignalsTest::p(r, 2));
 }
 
 static void testOffLockReportsNan() {
@@ -274,63 +392,29 @@ static void testCycleStartedBeforeTheLockHasNone() {
 
 static void testLongCycleCounted() {
     RhythmSignals r;
-    drive(r, 0, 2000, 200, 200.0f, 200);              // 200-frame (3.2 s) cycles: more than 88 bins
+    drive(r, 0, 3000, 330, 330.0f, 330);              // 330-frame cycles: more than S3's bins (none is offered)
     CHECK(r.s3SkippedLong() > 0, "long cycles counted: %u", r.s3SkippedLong());
     CHECK(!r.hasRepPred(), "no repPred for them");
 }
 
-// The high-band picker at the scale of its real input (getHighFlux, a per-bin mean). Measured on the harness's frame
-// dumps of 8 corpus tracks against their ADTOF labels, lone hits (no other drum within 60 ms), peak getHighFlux
-// within 3 frames: lone snares median 0.0041, lone hats median 0.00176; the device-level pink noise of synthetic A9
-// stays in 0..0.00227 (median 0.00089). Base level: the tracks' median frame, about 0.0001. So at HIGH_DELTA
-// (0.002745, the snare fit) a median snare fires, a median hat on a quiet band doesn't, and noise can't (x - mean
-// never reaches the delta). Until 2026-12-03 the delta was the kick one (0.02) and the snares didn't fire either.
-static int highEventsOn(float hit, float base, bool noise) {
-    RhythmSignals r;
-    const int period = 30, n = 40;
-    uint32_t lcg = 12345u;
-    for (int f = 0; f < period * n; f++) {
-        float x = base;
-        if (noise) {
-            lcg = lcg * 1664525u + 1013904223u;
-            x = 0.00227f * static_cast<float>(lcg >> 8) / 16777216.0f;   // uniform in [0, 0.00227)
-        } else if (f % period == period - 1) {
-            x = hit;
-        }
-        // music present: a SuperFlux onset every period
-        r.onFrame(static_cast<uint32_t>(f), 0.0f, x, f % period == period - 1 ? 20.0f : 0.0f);
-    }
-    return static_cast<int>(r.highEvents()) + (r.kickEvents() ? 1000 : 0);   // no bass flux: never a kick event
-}
-
-static void testHighBandFiresAtRealScale() {
-    const int snares = highEventsOn(0.0041f, 0.0001f, false);
-    CHECK(snares == 40, "high-band events on 40 median snares: %d", snares);
-    const int hats = highEventsOn(0.00176f, 0.0001f, false);
-    CHECK(hats == 0, "high-band events on 40 median hats: %d", hats);
-    const int noise = highEventsOn(0.0f, 0.0f, true);
-    CHECK(noise == 0, "high-band events on device-level noise: %d", noise);
-    // A steady band (no transient) gives none.
-    RhythmSignals q;
-    for (int f = 0; f < 1200; f++) q.onFrame(static_cast<uint32_t>(f), 0.0f, 0.0041f, f % 30 == 0 ? 20.0f : 0.0f);
-    CHECK(q.highEvents() == 0, "high-band events on a steady band: %u", q.highEvents());
-}
-
 // Firmware-only choices of the design (these pin them):
 
-// S3 sees every kick of the longest cycle it scores (176 frames, 88 bins) at the densest the picker allows (one per 3
-// frames): 58 kicks, each learned as a hit in its own bin. The old 32-event ring kept the newest 32 (frames 24..117
-// learned misses). The event log keeps 17.4 s of them.
+// S3 sees every kick of the longest cycle the tracker offers (264 frames) at the densest the picker allows (one per 3
+// frames), each learned as a hit in its own bin.
 static void testS3SeesEveryKickOfALongCycle() {
     RhythmSignals r;
-    for (int f = 0; f <= 176; f++) {
-        if (f % 176 == 0) r.onCycle(HitHistory(), static_cast<uint32_t>(f), 0.0f, 176.0f);
+    int want = 0;
+    uint32_t seen = 0;
+    for (int f = 0; f <= 1000 + 264; f++) {
+        if (f == 1000 || f == 1264) r.onCycle(HitHistory(), static_cast<uint32_t>(f), 0.0f, 264.0f);
         frame(r, static_cast<uint32_t>(f), f % 3 == 0);
+        if (r.kickEvents() != seen && f >= 996 && f < 1259) want++;   // the cycle: 4 frames before its accent to 4 before the next
+        seen = r.kickEvents();
     }
     int hits = 0;
     for (int i = 0; i < RhythmSignalsTest::nb(r); i++) hits += RhythmSignalsTest::alpha(r, i) == 256;
-    CHECK(r.kickEvents() == 58 && RhythmSignalsTest::nb(r) == 88 && hits == 58,
-          "kicks %u, bins %d, bins that learned a hit %d (want 58)", r.kickEvents(), RhythmSignalsTest::nb(r), hits);
+    CHECK(want >= 87 && RhythmSignalsTest::nb(r) == 136 && hits == want, "kicks %d, bins %d, bins that learned a hit %d",
+          want, RhythmSignalsTest::nb(r), hits);
 }
 
 // The kick vote reads every event in its 8 s, however many (plan 4.6): 97 events in 494 frames. Intervals: 9 (the oldest),
@@ -373,28 +457,28 @@ static void testIoiBoundaries() {
     CHECK(voteOf(d, 5, 400) == 79.0f, "a 79-frame interval is in: vote %f", voteOf(d, 5, 400));
 }
 
-// S2's kick+snare vote and its evidence gate as the harness's --vote-dump reads them (kickHighVote, hasEvidence;
-// item 8's vote series since 2026-12-10, period_whatif.vote_series): kicks every 30 frames from frame 30 to 570 with a
-// high-band hit 15 frames after each, both through the real pickers (onFrame). The merged intervals are 15 frames (the
-// kicks alone would vote 30); too few intervals before the fifth event abstain (0); the gate holds while the last kick
-// (570) is at most 125 frames old, inclusive, and the vote itself still reads the rings after the gate closes.
-static void testKickHighVoteAndEvidence() {
+// S2's drum vote and its evidence gate as the harness's --vote-dump reads them: kicks every 30 frames from frame 30 to 570
+// with a snare 15 frames after each. The drums' interval is 15 frames (the kicks alone vote 30); too few intervals before
+// the fifth event abstain (0); the gate holds while the last kick (570) is at most 125 frames old, inclusive, and the vote
+// itself still reads the log after the gate closes.
+static void testDrumVoteAndEvidence() {
     RhythmSignals r;
     float v60 = -1.0f, v300 = -1.0f, v594 = -1.0f, kick300 = -1.0f;
     bool ev594 = false, ev695 = false, ev696 = true, ev0 = true;
     for (uint32_t f = 1; f < 800; f++) {
         const bool on = f % 30 == 0 && f < 600, hi = (f + 15) % 30 == 0 && f > 15 && f < 600;
-        r.onFrame(f, on ? 0.5f : 0.0f, hi ? 0.05f : 0.0f, (on || hi) ? 50.0f : 0.0f);
+        frame(r, f, on);
+        if (hi) RhythmSignalsTest::pushSnare(r, f);
         if (f == 1) ev0 = r.hasEvidence(f);
-        if (f == 60) v60 = r.kickHighVote(f);
-        if (f == 300) { v300 = r.kickHighVote(f); kick300 = RhythmSignalsTest::kickVote(r, f); }
-        if (f == 594) { v594 = r.kickHighVote(f); ev594 = r.hasEvidence(f); }
+        if (f == 60) v60 = r.drumVote(f);
+        if (f == 300) { v300 = r.drumVote(f); kick300 = RhythmSignalsTest::kickVote(r, f); }
+        if (f == 594) { v594 = r.drumVote(f); ev594 = r.hasEvidence(f); }
         if (f == 695) ev695 = r.hasEvidence(f);
         if (f == 696) ev696 = r.hasEvidence(f);
     }
     CHECK(!ev0, "no kick yet: no evidence");
     CHECK(v60 == 0.0f, "three events (two intervals) abstain: vote %f", v60);
-    CHECK(v300 == 15.0f && kick300 == 30.0f, "merged vote 15 (kicks alone 30): %f, %f", v300, kick300);
+    CHECK(v300 == 15.0f && kick300 == 30.0f, "the drums vote 15 (kicks alone 30): %f, %f", v300, kick300);
     CHECK(v594 == 15.0f && ev594, "the vote and the gate 24 frames after the last kick: %f, %d", v594, ev594 ? 1 : 0);
     CHECK(ev695 && !ev696, "the gate: 125 frames after the last kick in, 126 out (%d, %d)", ev695 ? 1 : 0, ev696 ? 1 : 0);
 }
@@ -412,15 +496,15 @@ static void testEventsAfterAJump() {
           "after it: vote %f, last kick %u", RhythmSignalsTest::kickVote(r, later), r.lastKickFrame());
 }
 
-// S3's bin cap (MAX_BINS 88, 32 ms bins): a 176-frame cycle has exactly 88 bins and is scored; 177 frames needs 92
-// and is skipped and counted (the stream's s3x).
+// The longest cycle the tracker offers (264 frames) has 136 bins and is scored; past S3's bins (320 frames) a cycle is skipped
+// and counted (the stream's s3x).
 static void testBinCapEdge() {
     RhythmSignals a, b;
-    drive(a, 0, 176 * 12, 176, 176.0f, 176);
-    drive(b, 0, 177 * 12, 177, 177.0f, 177);
-    CHECK(a.s3SkippedLong() == 0 && a.hasRepPred() && RhythmSignalsTest::nb(a) == 88,
-          "176 frames: skipped %u, has %d, bins %d", a.s3SkippedLong(), a.hasRepPred(), RhythmSignalsTest::nb(a));
-    CHECK(b.s3SkippedLong() > 0 && !b.hasRepPred(), "177 frames: skipped %u, has %d", b.s3SkippedLong(), b.hasRepPred());
+    drive(a, 0, 264 * 12, 264, 264.0f, 264);
+    drive(b, 0, 321 * 12, 321, 321.0f, 321);
+    CHECK(a.s3SkippedLong() == 0 && a.hasRepPred() && RhythmSignalsTest::nb(a) == 136,
+          "264 frames: skipped %u, has %d, bins %d", a.s3SkippedLong(), a.hasRepPred(), RhythmSignalsTest::nb(a));
+    CHECK(b.s3SkippedLong() > 0 && !b.hasRepPred(), "321 frames: skipped %u, has %d", b.s3SkippedLong(), b.hasRepPred());
 }
 
 // lockSupport is an exponential average with an 8 s time constant (SUPPORT_TAU; the reference's is an 8 s boxcar).
@@ -672,16 +756,16 @@ static bool snareRestartAfterSilence(uint32_t silence) {
 static void testSnareNormaliserRestartsWithS3sNewTrack() {
     CHECK(snareRestartAfterSilence(2190), "35 s of silence: the snare normaliser restart is pending");
     CHECK(!snareRestartAfterSilence(1250), "20 s of silence (a freeze): no snare restart");
-    // the silence's cycles four times a 50-frame lock (200 frames, past S3's bins): S3 stops, the clock doesn't
+    // the silence's cycles eight times a 50-frame lock (400 frames, past S3's bins): S3 stops, the clock doesn't
     {
         RhythmSignals r;
         drive(r, 0, 3000, 50, 50.0f, 50);
         CHECK(r.s3Active() && !r.snare().restartPending(), "locked at 50, S3 active");
         for (uint32_t f = 3000; f < 3000 + 2700; f++) {
             frame(r, f, false);
-            if ((f - 3000) % 200 == 0) r.onCycle(HitHistory(), f, 0.0f, 200.0f);
+            if ((f - 3000) % 400 == 0) r.onCycle(HitHistory(), f, 0.0f, 400.0f);
         }
-        CHECK(!r.s3Active() && r.snare().restartPending(), "43 s of silence in 200-frame cycles: S3 %d, pending %d",
+        CHECK(!r.s3Active() && r.snare().restartPending(), "43 s of silence in 400-frame cycles: S3 %d, pending %d",
               r.s3Active(), r.snare().restartPending());
     }
     RhythmSignals r;
@@ -772,12 +856,13 @@ static void testS3SparseSlotJitterJoinsOneBin() {
         else runCycle(r, f, 32, (i / 2) % 2 ? at17 : at16, 1);
     }
     r.onCycle(HitHistory(), f, 0.0f, 32.0f);
-    // the first hit (bin 8) stays (its neighbours expect no more); every hit at 9 then has bin 8 beside it expecting
-    // more and joins it: bin 8 learns 41 hits in 81 cycles, bin 9 none
-    const float p8 = RhythmSignalsTest::p(r, 8), p9 = RhythmSignalsTest::p(r, 9);
-    CHECK(RhythmSignalsTest::alpha(r, 8) == 41 * 256 && RhythmSignalsTest::alpha(r, 9) == 0,
-          "sparse jitter: alpha 8 %u, 9 %u (want 41 x 256, 0)", RhythmSignalsTest::alpha(r, 8), RhythmSignalsTest::alpha(r, 9));
-    CHECK(p8 >= 0.5f && p9 < 0.1f, "sparse jitter: p8 %f p9 %f", p8, p9);
+    // (S3's cycle starts 4 frames before the accent: bins 10 and 11.) The first hit (bin 10) stays (its neighbours expect
+    // no more); every hit at 11 then has bin 10 beside it expecting more and joins it: bin 10 learns 41 hits in 81
+    // cycles, bin 11 none
+    const float p10 = RhythmSignalsTest::p(r, 10), p11 = RhythmSignalsTest::p(r, 11);
+    CHECK(RhythmSignalsTest::alpha(r, 10) == 41 * 256 && RhythmSignalsTest::alpha(r, 11) == 0,
+          "sparse jitter: alpha 10 %u, 11 %u (want 41 x 256, 0)", RhythmSignalsTest::alpha(r, 10), RhythmSignalsTest::alpha(r, 11));
+    CHECK(p10 >= 0.5f && p11 < 0.1f, "sparse jitter: p10 %f p11 %f", p10, p11);
 }
 
 // --- the kick evidence (plan 4.25) ---------------------------------------------------------------------------------
@@ -1094,12 +1179,11 @@ int main() {
     testNoLockBeforeTheFirstLock();
     testCycleStartedBeforeTheLockHasNone();
     testLongCycleCounted();
-    testHighBandFiresAtRealScale();
     testAgreeNeedsKickEvents();
     testS3SeesEveryKickOfALongCycle();
     testKickVoteReadsEveryEvent();
     testIoiBoundaries();
-    testKickHighVoteAndEvidence();
+    testDrumVoteAndEvidence();
     testEventsAfterAJump();
     testBinCapEdge();
     testLockSupportTimeConstant();
@@ -1119,6 +1203,12 @@ int main() {
     testSynchronyKnownAnswers();
     testSynchronyInRhythmSignals();
     testVerifierKnownAnswers();
+    testSilenceClockCountsTime();
+    testS3TurnsWithTheStart();
+    testS3FoldsEightBeats();
+    testPendingSwitchWithdrawnAndSupport();
+    testRejectedKicksLeftOut();
+    testEventVotesBetweenFrames();
     std::printf("sizeof(RhythmSignals) %zu B, of which KickEvidence %zu B, SnareScore %zu B\n", sizeof(RhythmSignals),
                 sizeof(KickEvidence), sizeof(SnareScore));
     if (failures) {

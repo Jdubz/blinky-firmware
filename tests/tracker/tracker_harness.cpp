@@ -27,7 +27,7 @@
 //   normaliser at the first candidate after it.
 // --no-snare=1: the snare score off (L4: everything else byte-identical).
 // --vote-dump=PATH (with --signals-trace): after each tempo decision, frame,evidence,vote: S2's kick+snare vote as
-//   RhythmSignals computes it (kickHighVote: the mode of the merged kick and high-band event intervals, 0 when it
+//   RhythmSignals computes it (drumVote: the mode of the kept kicks' and snares' intervals, 0 when it
 //   abstains) and its evidence gate (a kick event at most 2 s back). Item 8's vote series (period_whatif) reads it.
 // The pattern lock signal (plan 4.27, RhythmSignals' PatternLockSignal; reported only): the rows end with
 //   pl_lock,pl_hits,pl_n,pl_next,pl_nmask (the lock, the hits among its last n <= 16 outcomes, the frames to the next
@@ -634,8 +634,16 @@ void hook(void*, const AudioTracker::TatumPeriodTrace& t) {
         double bestS = -1.0;
         for (int i = 0; i < t.n; i++) {
             const double P = t.periodF[i];
-            const double x = g_tatumPeriod == TatumPeriod::BEAT ? P / t.multiplier[i] : P;
-            const int in = inFamily(x, tp.tau());
+            int in = 0;
+            if (g_tatumPeriod == TatumPeriod::BEAT && t.longCycle[i]) {   // any multiplier with its beat in the beat range
+                for (double m : {2.0, 3.0, 4.0, 6.0, 8.0}) {
+                    if (P / m < 20.0 || P / m > 80.0) continue;
+                    const int k = inFamily(P / m, tp.tau());
+                    if (k && in != 1) in = k;
+                }
+            } else {
+                in = inFamily(g_tatumPeriod == TatumPeriod::BEAT ? P / t.multiplier[i] : P, tp.tau());
+            }
             if (in < 0) tie = true;
             if (in == 1 && t.score[i] > bestS) bestS = t.score[i], wantF = P;
         }
@@ -1066,12 +1074,11 @@ void hook(void*, char kind, const float* in, int n, const RhythmSignals& r) {
     for (int i = 0; i < n; i++) std::fprintf(out, ",%.9g", in[i]);
     // "not measured" prints nan (the harness isn't built with fast-math; the firmware uses the has...() flags)
     const auto v = [](bool have, float x) { return have ? static_cast<double>(x) : NAN; };
-    std::fprintf(out, "|%.9g,%d,%.9g,%.9g,%.9g,%.9g,%.9g,%u,%u,%u", r.lockPeriod(), r.locked() ? 1 : 0,
+    std::fprintf(out, "|%.9g,%d,%.9g,%.9g,%.9g,%.9g,%.9g,%u,%u", r.lockPeriod(), r.locked() ? 1 : 0,
                  v(r.hasLockSupport(), r.lockSupport()), v(r.hasAgree(), r.agree()), v(r.hasAgreeLock(), r.agreeLock()),
                  v(r.hasRepPred(), r.repPred()), v(r.hasRepN(), r.repN()),
-                 static_cast<unsigned>(r.switches()), static_cast<unsigned>(r.kickEvents()),
-                 static_cast<unsigned>(r.highEvents()));
-    // The kick evidence (plan 4.25), after the 10 fields above (the mirror reads those 10; the pattern-sequence table's
+                 static_cast<unsigned>(r.switches()), static_cast<unsigned>(r.kickEvents()));
+    // The kick evidence (plan 4.25), after the 9 fields above ( the pattern-sequence table's
     // 4 and the cycle choice's 3 sat between until 2026-12-08): decided, confirmed and abstained totals, the last decided
     // event's frame (-1: none yet), P (Q8 dB), n and flag, and kcf.
     const KickEvidence& ke = r.kickEvidence();
@@ -1082,7 +1089,7 @@ void hook(void*, char kind, const float* in, int n, const RhythmSignals& r) {
     if (voteOut && kind == 'D') {   // after the decision: the rings and the last kick are as onDecision read them
         const uint32_t f = static_cast<uint32_t>(in[0]);
         std::fprintf(voteOut, "%u,%d,%.9g\n", static_cast<unsigned>(f), r.hasEvidence(f) ? 1 : 0,
-                     static_cast<double>(r.kickHighVote(f)));
+                     static_cast<double>(r.drumVote(f)));
     }
 }
 }  // namespace SignalsTrace

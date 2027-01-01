@@ -560,7 +560,7 @@ def parse_trace(path):
         kind, ins = parts[0], [float(x) for x in parts[1:]]
         o = tail.split(",")
         outs = (float(o[0]), int(o[1]), float(o[2]), float(o[3]), float(o[4]), float(o[5]), float(o[6]),
-                int(o[7]), int(o[8]), int(o[9]))
+                int(o[7]), int(o[8]))
         out.append((kind, ins, outs))
     return out
 
@@ -569,7 +569,7 @@ def parse_trace(path):
 
 
 # trace output columns (parse_trace)
-O_L, O_LOCKED, O_SUP, O_AGREE, O_AGREE_L, O_REP, O_REPN, O_SW, O_KICKS, O_HIGHS = range(10)
+O_L, O_LOCKED, O_SUP, O_AGREE, O_AGREE_L, O_REP, O_REPN, O_SW, O_KICKS = range(9)
 
 
 @dataclass
@@ -615,7 +615,7 @@ def load(files: dict[str, Path]) -> Run:
                cycles=tracker_cycles(files["sig"], files["pl"]), decisions=kick_decisions(files["sig"]))
 
 
-KE_AT = 10   # the kick evidence's 8 trace fields follow the 10 outputs: decided total, ..., event frame, P, n, kick
+KE_AT = 9   # the kick evidence's 8 trace fields follow the 9 outputs: decided total, ..., event frame, P, n, kick
 
 
 def kick_decisions(sig: Path) -> list[tuple[int, int, bool]]:
@@ -645,11 +645,11 @@ def fw_event_rows(run: Run, col: int = O_KICKS) -> np.ndarray:
 
 
 def r3_check(base: dict[str, Path], bias0: dict[str, Path]) -> dict:
-    """R3 (plan 4.4): the firmware's kick and high-band events, and every input RhythmSignals reads per frame, are
+    """R3 (plan 4.4): the firmware's kick events, and every input RhythmSignals reads per frame, are
     byte-identical with the pattern bias at 0.3 (base) and 0. `bias_changed_onsets` says whether the bias changed
     the delivered onsets at all (the frame dump's pulse column), so a pass isn't vacuous where it is true."""
     fa, fb = _f_lines(base["sig"]), _f_lines(bias0["sig"])
-    ev = lambda lines: [ln.split("|")[1].split(",")[O_KICKS] + "," + ln.split("|")[1].split(",")[O_HIGHS] for ln in lines]  # noqa: E731
+    ev = lambda lines: [ln.split("|")[1].split(",")[O_KICKS] for ln in lines]  # noqa: E731
     pa = np.genfromtxt(base["frames"], delimiter=",", names=True)["pulse"] > 0
     pb = np.genfromtxt(bias0["frames"], delimiter=",", names=True)["pulse"] > 0
     first_ev = next((i for i, (x, y) in enumerate(zip(ev(fa), ev(fb))) if x != y), None)
@@ -1124,7 +1124,6 @@ FRAME_S = 1.0 / FPS
 @dataclass
 class Series:
     kicks: np.ndarray            # kick-event times (s)
-    highs: np.ndarray            # high-band event times (s)
     dec: list                    # per decision: (t, g, L, locked, agree, agree_lock, switches)
     cyc: list                    # per cycle scored: (cycle start t, repPred or nan, repN or nan, switches, period)
 
@@ -1140,8 +1139,7 @@ def series(run: Run) -> Series:
             if prev_c is not None:
                 cyc.append(((prev_c[0] - prev_c[1]) / FPS, o[O_REP], o[O_REPN], o[O_SW], prev_c[2]))
             prev_c = (ins[0], ins[1], ins[2])
-    return Series(kicks=t[fw_event_rows(run, O_KICKS)], highs=t[fw_event_rows(run, O_HIGHS)],
-                  dec=dec, cyc=cyc)
+    return Series(kicks=t[fw_event_rows(run, O_KICKS)], dec=dec, cyc=cyc)
 
 
 class Fail(AssertionError):
