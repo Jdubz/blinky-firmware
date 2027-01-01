@@ -5057,6 +5057,32 @@ S1 (`lp`, `lsup`), S2 (`agr`, `agl`), S3 (`rp`, `rn`), S5 (`sy`, `dph`) and the 
 
 **And the wiring:** a host build without the signals must give byte-identical hits, lock and LED inputs, or something does read them.
 
+**The result (2027-01-01): S3's `repPred`, `rn` and S1's lock pass; S2, S5 and the pumping score don't.** 3,889 cycles on the ESP32-S3, 3,900 on the nRF52840:
+
+| At the cycle's start | Partial correlation given E, ESP32-S3 (99%) | nRF52840 (99%) | Passes |
+|---|---|---|---|
+| S3 `repPred` | +0.320 [+0.173, +0.440] | +0.367 [+0.195, +0.484] | yes |
+| S3 `rn` | +0.358 [+0.155, +0.522] | +0.304 [+0.102, +0.465] | yes |
+| The cycle in force fits S1's lock (`lp`) | +0.141 [+0.043, +0.239] | +0.176 [+0.085, +0.276] | yes |
+| S1 `lsup` | +0.068 [-0.081, +0.205] | +0.081 [-0.070, +0.237] | no |
+| S2 `agr` | +0.232 [-0.022, +0.413] | +0.254 [+0.001, +0.443] | no |
+| S2 `agl` | +0.212 [-0.035, +0.394] | +0.204 [-0.019, +0.393] | no |
+| S5 `sy` | +0.128 [-0.085, +0.307] | +0.135 [-0.078, +0.345] | no |
+| S5 size of `dph` | -0.006 [-0.138, +0.195] | +0.005 [-0.137, +0.205] | no |
+| Pumping `dk` | -0.046 [-0.137, +0.054] | -0.036 [-0.126, +0.054] | no |
+| Pumping `pmp` | -0.035 [-0.242, +0.114] | -0.003 [-0.204, +0.143] | no |
+
+(E alone: +0.434 and +0.431.) Looked at afterwards, deciding nothing:
+
+- **Within a track** only two still add to E on both chips: `repPred` (+0.115, +0.130) and S1's fit (+0.111, +0.149). `rn` says which songs, not when.
+- **S2 is a near miss.** Given E and `repPred` its interval spans 0 on both chips (+0.181 [-0.040, +0.352], +0.158 [-0.033, +0.330]).
+- **S1's fit is rare:** 5-6% of cycles are off S1's lock, with F 0.27-0.29 against 0.76-0.77. E is under 0.5 on over half of them, and 82% come within two cycles of a jump between families. It mostly says "the cycle just jumped".
+- **No ready use.** E and `repPred` averaged by rank order the songs better (+0.052 [-0.040, +0.124], +0.094 [+0.004, +0.148]) and the moments within a song worse (-0.074, -0.045). `repPred` needs a fitted small weight, held out by track, before it can join the one confidence.
+
+**The wiring (host, both builds, 18 reviews plus 9 joins of song, 40 s of silence, song).** S1, S2, S3's memory, S5, the pumping score and the high-band events' log switched off in the source: every other column, the lock's records and the vote's dumps are byte-identical. One thing inside S3 is live: its silence clock restarts the snare score for a new song. It was kept as a clock alone; without it the hits after the silence change. So are the kick evidence (the lock's check skips the kicks it rejects), the snare events (the lock's check) and `pHit` (the vote), which the code's comments still call "reported only".
+
+**The cost.** State: S3's arrays 528 B, S1's window 384 B, pumping 236 B, the high-band log and picker 176 B, S5 12 B, of 3,896. Time: tens of microseconds a frame together. The large one is the parked nudge model on the ESP32-S3: about 2 ms a frame (2,006 and 2,114 us, read on the hat), and it reads S1, S2 and S3.
+
 ## 6. How correctness is measured (on all complete reviews)
 
 Truth is the human kicks and snares only.
