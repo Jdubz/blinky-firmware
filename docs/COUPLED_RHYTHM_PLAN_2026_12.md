@@ -4952,7 +4952,7 @@ Step 3's other condition holds: the tracker tests pass, noise and hats alone inc
 2. Reported beside it, deciding nothing: how often Water's gate (0.3) and Fire's (0.5) are open under each, and how well the lock predicts while they are.
 3. Hits, the lock and every other output are byte-identical to the branch before. The chip run below then holds for this step too.
 
-**The chip run** (#670 to #674 at a3703370, the box, mono, 18 reviews x 2 plays, both chips) against the 2026-12-31 run of 00c716af (3 plays; the same firmware as staging's before this stack). Paired over the tracks, each chip: drum F and PL_f may not lose by more than 0.01 on the mean, nor have an interval wholly below 0. No late LED frame, no audio overrun, no `[ASSERT]`. `rep`, `repS`, kick and snare recall are reported.
+**The chip run** (#670 to #674 and this step at bd58d30a, the box, mono, 18 reviews x 2 plays, both chips) against the 2026-12-31 run of 00c716af (3 plays; the same firmware as staging's before this stack). Paired over the tracks, each chip: drum F and PL_f may not lose by more than 0.01 on the mean, nor have an interval wholly below 0. No late LED frame, no audio overrun, no `[ASSERT]`. `rep`, `repS`, kick and snare recall are reported.
 
 **The result (2026-12-31, host). Q goes; `rhythmStrength` stays as it is.** 2,789 cycles, both builds the same:
 
@@ -4966,6 +4966,8 @@ Step 3's other condition holds: the tracker tests pass, noise and hats alone inc
 - Reported, deciding nothing: over 0.3 / 0.5, E is open on 87% / 84% of cycles and `periodicityStrength` on 96% / 71%. While they are shut the lock's F is 0.169 / 0.225 under E and 0.263 / 0.442 under `periodicityStrength`: E shuts on worse moments. It is a lead for the LED work, which is parked, and needs its own rule.
 - **Removed:** Q, its two fitted maps, the peakiness, `beatTrust`, `beatGate`, `beatgatetrust`, `SlotCache.h` (4b), `PatternBias.h`'s Q modes (4d; today's bias is now three lines in `pickOnset`), `bias_study.cpp`. The stream loses `fpk` and `tq`.
 - **Rule 3 holds:** every remaining output and dump is byte-identical on the 18 reviews, at -20 and -50 dB, on both builds. `beatGate` was `rhythmStrength` on every row, so the LEDs' input is unchanged too.
+
+**What the first chip flash found (2026-12-31).** The run was set for a3703370 and stopped before it played anything: the S3 came up unconfigured. #670 makes the settings record shorter, and on the S3 `Preferences::getBytes` returns nothing for a blob longer than the buffer, so the device's LED layout was lost with the settings. The nRF52840 reads its journal by prefix and kept it. Fixed in bd58d30a (`hal/esp32s3/BlobPrefix.h`, unit test and mutant in CI) and checked on the bench S3: stable b321, then bd58d30a, the config kept. The run uses bd58d30a; no number of a3703370 exists.
 
 ### 5.4 Loops: each one and why it is safe
 
