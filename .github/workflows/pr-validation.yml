@@ -691,7 +691,7 @@ jobs:
           echo "verifier mutant $m caught: $(grep -c FAIL build/ver_mutant_$m.txt) check(s) failed"
         done
         # the 2027-01-01 audit's must-fail mutants (RS_MUTANT, listed in RhythmSignals.h)
-        for m in $(seq 1 10); do
+        for m in $(seq 1 9); do
           g++ -std=c++17 -Wall -Wextra -Werror -O1 -DRS_MUTANT=$m -DARDUINO_ARCH_NRF52 -Iblinky-things tests/unit/test_rhythm_signals.cpp \
             -o build/test_rhythm_signals_r$m
           if build/test_rhythm_signals_r$m > build/rs_mutant_$m.txt; then

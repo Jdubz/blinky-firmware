@@ -91,6 +91,7 @@ public:
         if (mode_ == PERIOD || TP_MUTANT == 1) return Tatum::inVoteFamily(periodF, tau_);
         if (longCycle && TP_MUTANT != 6) {
             static const int LONG_MULTS[5] = {2, 3, 4, 6, 8};   // acfLongCandidates' MULTS, its beat in the beat range
+            // cppcheck-suppress useStlAlgorithm ; the core has no <algorithm> in this header
             for (int m : LONG_MULTS) {
                 const float b = periodF / static_cast<float>(m);
                 if (b >= Tatum::VOTE_MIN && b <= Tatum::REDUCE_MAX && Tatum::inVoteFamily(b, tau_)) return true;

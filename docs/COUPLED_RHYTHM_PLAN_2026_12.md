@@ -9881,15 +9881,14 @@ A cross-check, not truth: the archived consensus beat labels' downbeats agree wi
 
 ### 5.3x The reported signals audited (2027-01-01; the owner: check each for bugs and gaps, then measure again, before deleting any)
 
-5.3w judged code with faults in it. Each signal was read against its design and its real input on the chips' captures, and by an independent review. Every fix has a unit test and a must-fail mutant (`RS_MUTANT` 1-10, `TATUM_MUTANT` 11, `TP_MUTANT` 6).
+5.3w judged code with faults in it. Each signal was read against its design and its real input on the chips' captures, and by an independent review. Every fix has a unit test and a must-fail mutant (`RS_MUTANT` 1-9, `TATUM_MUTANT` 11, `TP_MUTANT` 6).
 
 | Where | The fault | Now |
 |---|---|---|
 | Hi-hat grid | A long cycle was held to the one multiplier the tempo prior picked (x6 for 8 beats at 125 BPM), so a true 8-beat cycle was refused | It passes if any multiplier it could have has its beat in the tatum's family |
 | Hi-hat grid | Hats on every third 16th passed as the grid: tau at 3/4 of a beat 15% of the time on trap, 8% on machine-drum, refusing the true beat | The strongest repeat in the beat range must be a whole number of taus |
 | S3 | Cycles over 176 frames were skipped and wiped its memory (35% of garage's cycles) | 160 bins: every cycle offered fits and folds onto its beat |
-| S3 | The accent moves by over 10% of a cycle in 10-28% of cycles on broken beats; the memory stayed where it was | The bins turn with the cycle's start |
-| S3 | The cycle was cut on the accent, splitting early kicks, and its last kicks had no evidence yet | It starts 4 frames before the accent |
+| S3 | The cycle was cut on the accent, splitting early kicks, and its last kicks had no evidence yet | It starts 2 bins (3.3-4 frames) before the accent |
 | S3's silence clock (live) | A cycle cut short counted its whole period, so the snare score restarted up to 4.9 s early | It counts time |
 | S1 | A pending switch was never withdrawn; the old lock's support carried over; rejected kicks counted as music | All three fixed |
 | S2 | It counted rejected kicks and hats; a fast interval was a whole frame (up to 14% off); events a frame apart counted twice; 8ths and 16ths fell outside an 8-beat family | Kept kicks and snares, the interval's mean, one hit, doubled into the beat range |
@@ -9898,16 +9897,18 @@ A cross-check, not truth: the archived consensus beat labels' downbeats agree wi
 
 The high-band event picker went: only S2 read it.
 
+**Tried and dropped: S3's memory turning with the cycle's start.** The accent moves by over 10% of a cycle in 10-28% of cycles on broken beats, and the memory stays on the accent. Turning it along gained nothing (`repPred` -0.003 on both builds) and broke two design tests: the start also moves in a breakdown and at a fill, where it says nothing about the music.
+
 **What the devices do is unchanged (host, both builds, against 2f882a8d).** Over the 18 reviews every pick, drum F and PL_f is the same; over 9 joins of song, 40 s of silence, song, only the reported signals' columns differ.
 
 **Measured again (host, the chips' measured mic paths, 18 reviews, 2,432 and 2,434 cycles), partial correlation given E (99%):**
 
 | | nRF52840 before | after | ESP32-S3 before | after |
 |---|---|---|---|---|
-| S3 `repPred` | +0.390 | +0.369 [+0.175, +0.476] | +0.402 | +0.377 [+0.166, +0.490] |
-| S3 `rn` | +0.321 | +0.225 [+0.078, +0.341] | +0.356 | +0.229 [+0.089, +0.315] |
-| S1 `lsup` | +0.347 | +0.325 [+0.115, +0.480] | +0.381 | +0.344 [+0.107, +0.502] |
-| The cycle fits S1's lock | +0.203 | +0.200 [+0.101, +0.271] | +0.168 | +0.174 [+0.087, +0.239] |
+| S3 `repPred` | +0.390 | +0.387 [+0.209, +0.482] | +0.402 | +0.403 [+0.172, +0.497] |
+| S3 `rn` | +0.321 | +0.238 [+0.090, +0.330] | +0.356 | +0.277 [+0.115, +0.360] |
+| S1 `lsup` | +0.347 | +0.327 [+0.115, +0.482] | +0.381 | +0.344 [+0.106, +0.502] |
+| The cycle fits S1's lock | +0.203 | +0.200 [+0.101, +0.271] | +0.168 | +0.175 [+0.087, +0.239] |
 | S2 `agr` | +0.258 | +0.225 [+0.016, +0.455] | +0.267 | +0.261 [+0.084, +0.402] |
 | S5 `sy` | +0.090 | +0.166 [+0.011, +0.370] | +0.130 | +0.187 [+0.023, +0.372] |
 

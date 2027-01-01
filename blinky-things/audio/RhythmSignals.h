@@ -40,10 +40,10 @@
 #endif
 
 // Must-fail mutants of the 2027-01-01 audit's fixes (tests/unit/test_rhythm_signals.cpp, built once per mutant by CI):
-// 1 the silence clock counts a cut cycle's whole period, 2 S3's bins don't turn with the cycle's start, 3 a pending switch
+// 1 the silence clock counts a cut cycle's whole period, 2 S3's cycle starts on the accent, 3 a pending switch
 // is never withdrawn, 4 the old lock's support kept after a switch, 5 rejected kicks reach S5 and the evidence gate, 6 the
 // event votes not doubled into the beat range, 7 an event vote is one whole frame, 8 events a frame apart counted as two,
-// 9 an 8-beat cycle's bins not a multiple of 8, 10 S3's cycle starts on the accent.
+// 9 an 8-beat cycle's bins not a multiple of 8.
 #ifndef RS_MUTANT
 #define RS_MUTANT 0
 #endif
@@ -116,10 +116,10 @@ public:
     static constexpr float BIN_FRAMES = 2.0f;                 // S3: bin width (frames, 32 ms)
     // S3: the longest cycle offered (264 frames, plan 5.3n), and a beat or a bar of it remapped up to it (33 frames x8)
     static constexpr int MAX_BINS = 160;
-    // S3's cycle begins 2 bins before the accent, so an early kick on it isn't cut into the cycle before (the lock's SEAM,
-    // plan 5.3q), and every kick it scores is at least KickEvidence::K frames old: its evidence is in.
-    static constexpr float S3_SEAM = RS_MUTANT == 10 ? 0.0f : 2.0f * BIN_FRAMES;
-    static_assert(RS_MUTANT || S3_SEAM >= KickEvidence::K, "every kick S3 scores has its evidence");
+    // S3's cycle begins 2 of its bins (3.3-4 frames) before the accent, so an early kick on it isn't cut into the cycle
+    // before (the lock's SEAM, plan 5.3q), and every kick it scores (half a bin earlier still) has its evidence:
+    // KickEvidence::K frames. Whole bins: a kick keeps the place in its bin it had from the accent.
+    static constexpr float SEAM_BINS = RS_MUTANT == 2 ? 0.0f : 2.0f;
     static constexpr uint16_t COUNT_CEIL_Q8 = 200 * 256;
     // At most one kick event per frame (MIN_GAP >= 1), each decided exactly K frames later: never more than K pending.
     static_assert(MIN_GAP >= 1 && KickEvidence::PENDING >= KickEvidence::K, "the kick evidence's queue holds every event");
@@ -340,8 +340,7 @@ public:
             switches_++;
         }
         if (havePrev_) {
-            scoreCycle(prevFrame_, prevBack_ + S3_SEAM, prevPeriod_, prevLock_, prevSw_, frame, back + S3_SEAM);
-            s3Align(frame, back);
+            scoreCycle(prevFrame_, prevBack_, prevPeriod_, prevLock_, prevSw_, frame, back);
             // S1's re-open reads the last two ENDED cycles, both scored (phase2_study.completed_reps): an unscored
             // cycle (off the lock, frozen, too long) ends the run, so a collapse from before a breakdown can't
             // re-open the lock after it.
@@ -406,7 +405,7 @@ private:
             prev = r;
         }
         if (nd < IOI_MIN_COUNT) return 0.0f;
-        int top = 0, best = 0;
+        int top = LO + 1, best = 0;
         for (int d = LO + 1; d < HI; d++) {
             const int c = counts[d] * 2 + counts[d - 1] + counts[d + 1];   // the frame itself weighs double
             if (c > best) best = c, top = d;
@@ -556,41 +555,6 @@ private:
         memset(gateN_, 0, sizeof(gateN_));
         haveEma_ = false;
         below_ = 0;
-    }
-
-    // The cycle that begins may start anywhere in S3's: the accent moved (up to a quarter of the cycles on broken beats,
-    // 2027-01-01) or a phase correction jumped. The bins turn with it, so each keeps its place in the music; a start
-    // within a bin of the expected one is the tempo's drift, followed as before. After a silence, or more than 4 cycles
-    // since the last start placed, the time says nothing: the accent is trusted.
-    void s3Align(uint32_t frame, float back) {
-        if (!s3Active_) { haveRef_ = false; return; }
-        const float gone = (float)(int32_t)(frame - refFrame_) + refBack_ - back;   // since the last start
-        if (haveRef_ && quiet_ < FREEZE && gone > 0.0f && gone <= 4.5f * cycle_) {
-            const float w = cycle_ / nb_;
-            float off = fmodf(gone, cycle_);
-            if (off > cycle_ * 0.5f) off -= cycle_;
-            if (fabsf(off) > w && RS_MUTANT != 2) {
-                int s = (int)lroundf(off / w) % nb_;
-                if (s < 0) s += nb_;
-                turn(alpha_, s);
-                turn(beta_, s);
-                turn(gateC_, s);
-                turn(gateN_, s);
-            }
-        }
-        haveRef_ = true;
-        refFrame_ = frame;
-        refBack_ = back;
-    }
-    template <typename T>
-    static void flip(T* x, int i, int j) {
-        for (; i < j; i++, j--) { const T t = x[i]; x[i] = x[j]; x[j] = t; }
-    }
-    template <typename T>
-    void turn(T* x, int s) const {   // x[i] becomes x[(i + s) % nb_]
-        flip(x, 0, s - 1);
-        flip(x, s, nb_ - 1);
-        flip(x, 0, nb_ - 1);
     }
 
     // periodF's multiple of the lock (1/8 to 8, a power of two; sameFamily's test), 0 with no lock or off its family.
@@ -828,6 +792,9 @@ private:
             }
             followLock(lockAtStart, swAtStart);
         }
+        const float seam = SEAM_BINS * periodF / nb_;
+        back += seam;
+        nextBack += seam;
         bool hits[MAX_BINS] = {false};
         bool conf[MAX_BINS] = {false};   // the bin's event not rejected by the kick evidence (so far: the kick gate)
         bool any = false;
@@ -963,8 +930,6 @@ private:
     float recentMax_ = 0.0f;
     int recentReps_ = 0;
     uint32_t prevFrame_ = 0;
-    uint32_t refFrame_ = 0;   // s3Align: the last cycle start placed on S3's bins
-    float refBack_ = 0.0f;
     float prevBack_ = 0.0f, prevPeriod_ = 0.0f, prevLock_ = 0.0f;
     uint32_t s3SkippedLong_ = 0;
     // the kick gate (plan 4.25): per S3 bin, the events learned there (n) and the confirmed ones (c), whole counts under
@@ -1027,7 +992,6 @@ private:
     bool haveRepN_ = false, havePrev_ = false, gateOn_ = true, keOn_ = true, snareOn_ = true;
     bool haveTau_ = false, tatumOk_ = false, haveTatumOk_ = false;
     bool haveAgreeT_ = false;
-    bool haveRef_ = false;
 };
 
 // R6 (plan 8; the owner's hard cap, 2026-12-07): all of RhythmSignals' state within 4 KB on the nRF52840, raised to

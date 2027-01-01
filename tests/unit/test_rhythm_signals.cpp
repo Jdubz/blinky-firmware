@@ -23,8 +23,8 @@
  *  15. S5, phase synchrony (plan 4.8): the cap (an uncapped copy must fail it), +40 ms settles at cos(0.4 pi) and
  *      +40 ms, beyond the clamp counts as the clamp, uniform offsets settle at -(1 - 200 ms / D) at two spacings, no
  *      clock; through RhythmSignals, kicks on the fold's positions reach the cap and no fold places nothing.
- *  16. The 2027-01-01 audit (plan 5.3x), each with its must-fail mutant (RS_MUTANT 1-10): the silence clock counts time, S3
- *      turns with the cycle's start, S1's pending switch and support, S5 and the evidence gate on kept kicks only, the
+ *  16. The 2027-01-01 audit (plan 5.3x), each with its must-fail mutant (RS_MUTANT 1-9): the silence clock counts time, S3
+ *      folds 8 beats onto one, S1's pending switch and support, S5 and the evidence gate on kept kicks only, the
  *      event votes.
  *
  * Compile and run (CI: pr-validation.yml, "Tracker Harness"):
@@ -88,11 +88,10 @@ static void drive(RhythmSignals& r, uint32_t base, int frames, int period, float
 static bool same(float a, float b) { return a == b; }   // no NaN in RhythmSignals: plain equality
 
 // A cycle cut short by the next start (2026-12-08, a code review; plan 4.7): 30-frame cycles (16 bins of 1.875 frames)
-// with a kick on each start, no decisions (every cycle on the lock). S3's cycle begins 4 frames before the accent, so a
+// with a kick on each start, no decisions (every cycle on the lock). S3's cycle begins 2 bins before the accent, so a
 // kick on it is bin 2. The cycle from 1500 (kicks at 1500 and 1510) ends at 1520, when the next one is reported (a forward
 // phase correction): 20 frames heard, bins b with b x 1.875 < 20, so bins 0-10. Only those are learned and scored (bins
-// 11-15 neither hit nor miss), the kick at 1520 is the next cycle's alone. The bins then turn with the start (20 frames of
-// 30: 11 bins on), so old bin b is now b + 5.
+// 11-15 neither hit nor miss), the kick at 1520 is the next cycle's alone.
 static void testCutShortCycleLearnsHeardBins() {
     RhythmSignals r;
     for (uint32_t f = 0; f <= 1500; f++) {
@@ -109,7 +108,7 @@ static void testCutShortCycleLearnsHeardBins() {
         b[i] = RhythmSignalsTest::beta(r, i);
         p[i] = RhythmSignalsTest::p(r, i);
     }
-    // repPred over the heard bins 0-10 with hits at 2 and 7 (14 / 1.875 = 7.47): each hit scores the best p within +-1
+    // repPred over the heard bins 0-10 with hits at 2 and 7 (2 + 10 / 1.875 = 7.33): each hit scores the best p within +-1
     // bin, each heard bin not within a bin of a hit (0, 4, 5, 9, 10) its miss
     uint32_t sA = 0, sAll = 0;
     for (int i = 0; i < nb; i++) { sA += a[i]; sAll += a[i] + b[i]; }
@@ -124,8 +123,7 @@ static void testCutShortCycleLearnsHeardBins() {
           1.0f - ic / ic0);
     bool heard = true, unheard = true;
     for (int i = 0; i < nb; i++) {
-        const int at = (i + 5) % nb;
-        const int da = RhythmSignalsTest::alpha(r, at) - a[i], db = RhythmSignalsTest::beta(r, at) - b[i];
+        const int da = RhythmSignalsTest::alpha(r, i) - a[i], db = RhythmSignalsTest::beta(r, i) - b[i];
         if (i <= 10) heard = heard && da + db == 256 && (da == 256) == (i == 2 || i == 7);
         else unheard = unheard && da == 0 && db == 0;
     }
@@ -179,22 +177,6 @@ static bool restartAfterCutCycles(uint32_t silence) {
 static void testSilenceClockCountsTime() {
     CHECK(!restartAfterCutCycles(750), "12 s of silence in cut cycles: no new track");
     CHECK(restartAfterCutCycles(2190), "35 s of silence in cut cycles: a new track");
-}
-
-// The cycle's start moves half a cycle while the music doesn't: S3's bins turn with it, so the kicks stay expected.
-static void testS3TurnsWithTheStart() {
-    RhythmSignals r;
-    const int kicks[2] = {0, 24};   // of every 60 frames: uneven, so a half-cycle turn can't match itself
-    float low = 1.0f;
-    for (uint32_t f = 0; f < 6000; f++) {
-        frame(r, f, (int)(f % 60) == kicks[0] || (int)(f % 60) == kicks[1]);
-        const bool moved = f >= 3030;
-        if (f % 60 == (moved ? 30u : 0u) || f == 3030) {
-            r.onCycle(HitHistory(), f, 0.0f, 60.0f);
-            if (f > 3030 && r.hasRepPred()) low = fminf(low, r.repPred());
-        }
-    }
-    CHECK(low > 0.8f, "the start moved half a cycle: repPred stays high (lowest %f)", low);
 }
 
 // An 8-beat cycle's memory folds onto its beat (165 frames: 88 bins, 11 a beat) and back, with no reset.
@@ -313,7 +295,7 @@ static void testRemapAtCeilingKeepsP() {
     const int nb = RhythmSignalsTest::nb(r);
     CHECK(nb > 0, "S3 active");
     for (int i = 0; i < nb; i++) {                    // push every bin to the ceiling, kick bins all hits
-        const bool kickBin = (i == 2 || i == nb / 2 + 2);   // the seam: a kick on the accent is 4 frames in
+        const bool kickBin = (i == 2 || i == nb / 2 + 2);   // the seam: a kick on the accent is 2 bins in
         RhythmSignalsTest::setCounts(r, i, kickBin ? 51200 : 0, kickBin ? 0 : 51200);
     }
     drive(r, 60 * 400, 300, 30, 30.0f, 30);           // the period halves to 30: remap sums both halves
@@ -856,7 +838,7 @@ static void testS3SparseSlotJitterJoinsOneBin() {
         else runCycle(r, f, 32, (i / 2) % 2 ? at17 : at16, 1);
     }
     r.onCycle(HitHistory(), f, 0.0f, 32.0f);
-    // (S3's cycle starts 4 frames before the accent: bins 10 and 11.) The first hit (bin 10) stays (its neighbours expect
+    // (S3's cycle starts 2 bins before the accent: bins 10 and 11.) The first hit (bin 10) stays (its neighbours expect
     // no more); every hit at 11 then has bin 10 beside it expecting more and joins it: bin 10 learns 41 hits in 81
     // cycles, bin 11 none
     const float p10 = RhythmSignalsTest::p(r, 10), p11 = RhythmSignalsTest::p(r, 11);
@@ -1204,7 +1186,6 @@ int main() {
     testSynchronyInRhythmSignals();
     testVerifierKnownAnswers();
     testSilenceClockCountsTime();
-    testS3TurnsWithTheStart();
     testS3FoldsEightBeats();
     testPendingSwitchWithdrawnAndSupport();
     testRejectedKicksLeftOut();
