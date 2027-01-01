@@ -5045,6 +5045,18 @@ Forbidden edges, collected: picked onsets into any estimator (R3); stored eviden
 - **It passes if 5.3m's five conditions hold,** with `grid` for `fill`: (1) PL_f's 95% interval above 0 on one chip and its low end above -0.01 on the other; (2) the same without the track that gains most; (3) the low ends of drum F and kickR50 above -0.01 on both; (4) wrong and locked up by no more than 0.02 on either; (5) no late frame in the music, no audio overrun.
 - **This run is the last.** If it passes, the grid is on for good and the switch goes. If it fails, `TatumPeriod.h`, `Tatum.h`, the setting, the stream's grid fields and their checks are deleted. December's result is not pooled with it: the tracker it measured is gone.
 
+### 5.3w What the reported signals know that the lock doesn't (written 2027-01-01, the owner's request; before any number)
+
+S1 (`lp`, `lsup`), S2 (`agr`, `agl`), S3 (`rp`, `rn`), S5 (`sy`, `dph`) and the pumping score (`dk`, `pmp`) steer nothing today. Each was built to tell the system something. The lock now has its own confidence, its evidence E (`plpc`). The question is what each still adds to it, on the chips.
+
+**The data:** job 699a69f1de82 (bd58d30a, the single tracker, 18 reviews x 2 plays, both chips), whose captures hold every field. The outcome of a cycle is the F of the lock's predictions for it against the labelled kicks and snares (50 ms), from 10 s on; a signal is read on the line that reports the cycle, so before its outcome. Cycles lost in the stream are left out.
+
+**The measure:** Spearman's rank correlation with the outcome, and the partial one given E, over all cycles pooled; the tracks resampled (10,000 draws). The same with each track's mean rank removed is reported beside it: pooled says which songs the lock handles, within a track says when.
+
+**The rule:** a signal knows something the lock doesn't if its partial correlation's 99% interval leaves out 0 on both chips, with the same sign. That earns it a designed use and a test, not a place. One that fails is a candidate for removal. The owner decides; the 54 plays of 4aefba9100eb's `today` rows repeat the measurement when that job is done.
+
+**And the wiring:** a host build without the signals must give byte-identical hits, lock and LED inputs, or something does read them.
+
 ## 6. How correctness is measured (on all complete reviews)
 
 Truth is the human kicks and snares only.
