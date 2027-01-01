@@ -4969,6 +4969,21 @@ Step 3's other condition holds: the tracker tests pass, noise and hats alone inc
 
 **What the first chip flash found (2026-12-31).** The run was set for a3703370 and stopped before it played anything: the S3 came up unconfigured. #670 makes the settings record shorter, and on the S3 `Preferences::getBytes` returns nothing for a blob longer than the buffer, so the device's LED layout was lost with the settings. The nRF52840 reads its journal by prefix and kept it. Fixed in bd58d30a (`hal/esp32s3/BlobPrefix.h`, unit test and mutant in CI) and checked on the bench S3: stable b321, then bd58d30a, the config kept. The run uses bd58d30a; no number of a3703370 exists.
 
+**The chip run's result (job 699a69f1de82, bd58d30a, 36 plays; base 52743c8366e1, 54 plays): passes on both chips.** New minus base over the 18 tracks, 95% CI:
+
+| | ESP32-S3 | nRF52840 |
+|---|---|---|
+| drum F | 0.781, −0.002 [−0.010, +0.006] | 0.776, +0.012 [+0.004, +0.021] |
+| PL_f | 0.500, +0.006 [−0.002, +0.014] | 0.501, +0.003 [−0.006, +0.013] |
+| on drum | +0.009 [+0.001, +0.018] | +0.022 [+0.012, +0.036] |
+| kick recall ±50 ms | 0.899, −0.015 [−0.027, −0.005] | 0.912, −0.008 [−0.016, −0.001] |
+| snare recall ±50 ms | 0.896, −0.012 [−0.028, +0.002] | 0.909, −0.003 [−0.011, +0.003] |
+| `rep` / `repS` | 0.000 / +0.007 | +0.007 / +0.018 |
+
+- **The cost is kicks:** both chips lose about one in a hundred, as the host said (#674: 0.721 to 0.711), for fewer hits that are not drums. The rule reports it and does not judge it.
+- **Audio overruns and `[ASSERT]`: none.**
+- **Late LED frames: none in the music, by inference.** `framesLate` rose by 143 (nRF52840) and 72 (S3) over the job, all "not staged". `json settings`, sent once before each play, costs about 4 and 2 each, measured alone on the idle chips; 36 plays account for the whole rise. Stable b321 does the same. The job does not read the counter per play, so the hardware test, which reads it while streaming, confirms it.
+
 ### 5.4 Loops: each one and why it is safe
 
 | Loop | Path | Type | Why it can't run away | Tested by |
