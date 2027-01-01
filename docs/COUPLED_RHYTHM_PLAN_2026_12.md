@@ -4984,6 +4984,23 @@ Step 3's other condition holds: the tracker tests pass, noise and hats alone inc
 - **Audio overruns and `[ASSERT]`: none.**
 - **Late LED frames: none in the music, by inference.** `framesLate` rose by 143 (nRF52840) and 72 (S3) over the job, all "not staged". `json settings`, sent once before each play, costs about 4 and 2 each, measured alone on the idle chips; 36 plays account for the whole rise. Stable b321 does the same. The job does not read the counter per play, so the hardware test, which reads it while streaming, confirms it.
 
+### 5.3u The fill-ins once more, on the single tracker (written 2027-01-01, the owner's go-ahead; before any number)
+
+5.3m's chip run failed on one condition: the nRF52840's drum F fell by 0.007 [-0.013, -0.001]. Its cause was not found. What it ran on is gone:
+
+- The nRF52840's microphone driver delivered each block 16 ms late, with clicks (#652).
+- The audio work that run suspected is a third less (#646, #648).
+- The predictor whose gaps were filled is replaced: the long cycle and beat sharing (#653), one tracker, one hit list, one picker (#675). It may already predict what the fill-ins added.
+- The box plays mono.
+
+One link is new: the lock's evidence is now the pattern bias's confidence (5.3t), and the lock judges its fill-ins. So they can move the hits through the bias as well as through the vote's memory.
+
+**The computer's check first (bugs and a sanity gate).** One build, `plfill` off and on, 18 reviews, both chips' host builds, clean audio at -50 dB. It goes to the chips if the mean PL_f gain is above 0 and drum F falls by no more than 0.005, on both.
+
+**The chips decide, by 5.3m's five conditions unchanged:** `today` {} against `fill` {plfill 1}, 18 reviews x 3 runs, both chips, no shadow stream, one firmware.
+
+**This run is the last.** If all five hold, the fill-ins replace today's rule and the switch is deleted. If one fails on either chip, the code is deleted. A second test of one idea has a second chance to pass by luck, so the conditions are not relaxed and there is no third.
+
 ### 5.4 Loops: each one and why it is safe
 
 | Loop | Path | Type | Why it can't run away | Tested by |
