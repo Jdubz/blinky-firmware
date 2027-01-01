@@ -756,7 +756,7 @@ jobs:
     - name: Hit history unit tests and mutants (UBSan; both chips)
       run: |
         for chip in ARDUINO_ARCH_NRF52 ESP32; do
-          g++ -std=c++17 -Wall -Wextra -Werror -O1 -g -fsanitize=undefined,address -fno-sanitize-recover=all -D$chip -Iblinky-things \
+          g++ -std=c++17 -Wall -Wextra -Werror -O1 -g -fsanitize=undefined,address -no-pie -fno-sanitize-recover=all -D$chip -Iblinky-things \
             tests/unit/test_hit_history.cpp -o build/test_hit_history_$chip
           build/test_hit_history_$chip
         done
@@ -827,7 +827,7 @@ jobs:
     - name: ESP32-S3 settings blob unit test and mutant (UBSan)
       run: |
         for m in 0 1; do
-          g++ -std=c++17 -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all \
+          g++ -std=c++17 -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined -no-pie -fno-sanitize-recover=all \
             -DBLOB_PREFIX_MUTANT=$m -Iblinky-things tests/unit/test_blob_prefix.cpp -o build/test_blob_prefix_m$m
         done
         build/test_blob_prefix_m0

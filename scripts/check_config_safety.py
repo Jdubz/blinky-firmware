@@ -44,7 +44,7 @@ def check_config_version_comments(config_h_path):
     if not m:
         error("SETTINGS_VERSION not found in ConfigStorage.h")
         return False
-    if not re.search(rf'//\s*Version {m.group(1)}:\s*\S', content):
+    if not re.search(rf'//[ \t]*Version {m.group(1)}:[ \t]*\S', content):
         error(f"SETTINGS_VERSION {m.group(1)} has no 'Version {m.group(1)}:' comment: say what changed")
         return False
     success(f"SETTINGS_VERSION {m.group(1)} is described")

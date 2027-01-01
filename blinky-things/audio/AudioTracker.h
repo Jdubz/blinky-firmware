@@ -409,7 +409,8 @@ public:
 
     // PLP (Predominant Local Pulse)
     float plpDecayRate = 0.2f;         // Epoch-fold recency decay (sweep: 0.2 best plp@T+autoCorr)
-    float plpPhaseGain = 0.3f;         // The accent's continuity prior (2026-12-23, coupled-rhythm plan section 9 "The beat phase on off-beat kicks"):
+    float plpPhaseGain = 0.3f;         // Fraction of measured phase error removed per analysis (~every 100 ms)
+    // The accent's continuity prior (2026-12-23, coupled-rhythm plan section 9 "The beat phase on off-beat kicks"):
     // of the accent fold's peaks, the one nearest the accent the running phase predicts wins a tie, weighted by a
     // Gaussian of PHASE_PRIOR_SIGMA periods (Davies & Plumbley 2007's context-dependent state; BTrack's W2). Not on a
     // period jump (the phase snaps). false = the fold's largest value, as before (harness --no-phase-prior=1).
