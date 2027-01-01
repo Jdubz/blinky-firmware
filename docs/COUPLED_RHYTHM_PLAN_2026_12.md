@@ -5039,6 +5039,12 @@ Forbidden edges, collected: picked onsets into any estimator (R3); stored eviden
 - **The mic path can be believed here:** with the grid off it reads drum F 0.784 / 0.787 and PL_f 0.481 / 0.472, where the chips measured 0.776 / 0.781 and 0.501 / 0.500 (5.3t).
 - **The cost, on or off:** about 72 us a frame on the nRF52840 and 37 on the ESP32-S3, the band's last 256 frames, two headers, a stream field and its checks. Nothing acts on the grid while `tatumperiod` is off: only the reported signals read it.
 
+**The chips decide (written 2027-01-01, the owner's go-ahead; before any number of it, and before the fill-ins' result).** The table above is the computer's; the only chip result is 5.3j's gain on the old tracker. So the grid runs once on this one, right after 5.3u's job: 2f882a8d, 18 reviews x 3 runs, both chips, no shadow stream.
+
+- **The configs:** `today` against `grid`, which adds {tatumperiod 1}. If the fill-ins passed 5.3u, {plfill 1} is on in both; if they failed, or their run isn't valid, it is off in both.
+- **It passes if 5.3m's five conditions hold,** with `grid` for `fill`: (1) PL_f's 95% interval above 0 on one chip and its low end above -0.01 on the other; (2) the same without the track that gains most; (3) the low ends of drum F and kickR50 above -0.01 on both; (4) wrong and locked up by no more than 0.02 on either; (5) no late frame in the music, no audio overrun.
+- **This run is the last.** If it passes, the grid is on for good and the switch goes. If it fails, `TatumPeriod.h`, `Tatum.h`, the setting, the stream's grid fields and their checks are deleted. December's result is not pooled with it: the tracker it measured is gone.
+
 ## 6. How correctness is measured (on all complete reviews)
 
 Truth is the human kicks and snares only.
