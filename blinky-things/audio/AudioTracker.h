@@ -173,6 +173,7 @@ public:
         int source;
         int multiplier;
         float strength;
+        int longLag[3];          // each source's candidate marked longCycle: its lag (0 none)
     };
     using AcfTraceHook = void (*)(void* ctx, const AcfTrace& trace);
     void setAcfTraceHook(AcfTraceHook hook, void* ctx) { acfTraceHook_ = hook; acfTraceCtx_ = ctx; }
@@ -216,6 +217,7 @@ public:
         const float* periodF;
         const int16_t* period;
         const uint8_t* multiplier;
+        const bool* longCycle;
         const float* score;
         int n;
         float unfilteredF, inForceF;
@@ -676,6 +678,7 @@ private:
         int source;
         int multiplier;   // 1=beat, 2/3/4=bar-level (6 and 8 too for a long repeat)
         bool derived;     // syncopation-derived (#166): score scaled by syncopatedCandidateScale
+        bool longCycle;   // from acfLongCandidates: measured whole, its multiplier the prior's pick, not a measured beat
     };
     static constexpr int ACF_TOP_N = 5;
     static constexpr int ACF_NUM_MULTIPLIERS = 4;
@@ -742,6 +745,7 @@ private:
     float acfScoredF_[ACF_MAX_CANDIDATES] = {};
     int16_t acfScoredP_[ACF_MAX_CANDIDATES] = {};
     uint8_t acfScoredM_[ACF_MAX_CANDIDATES] = {};
+    bool acfScoredL_[ACF_MAX_CANDIDATES] = {};
     float acfScoredS_[ACF_MAX_CANDIDATES] = {};
     int acfScoredN_ = 0;
 #endif

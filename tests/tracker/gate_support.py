@@ -560,7 +560,7 @@ def parse_trace(path):
         kind, ins = parts[0], [float(x) for x in parts[1:]]
         o = tail.split(",")
         outs = (float(o[0]), int(o[1]), float(o[2]), float(o[3]), float(o[4]), float(o[5]), float(o[6]),
-                int(o[7]), int(o[8]), int(o[9]))
+                int(o[7]), int(o[8]))
         out.append((kind, ins, outs))
     return out
 
@@ -569,7 +569,7 @@ def parse_trace(path):
 
 
 # trace output columns (parse_trace)
-O_L, O_LOCKED, O_SUP, O_AGREE, O_AGREE_L, O_REP, O_REPN, O_SW, O_KICKS, O_HIGHS = range(10)
+O_L, O_LOCKED, O_SUP, O_AGREE, O_AGREE_L, O_REP, O_REPN, O_SW, O_KICKS = range(9)
 
 
 @dataclass
@@ -615,7 +615,7 @@ def load(files: dict[str, Path]) -> Run:
                cycles=tracker_cycles(files["sig"], files["pl"]), decisions=kick_decisions(files["sig"]))
 
 
-KE_AT = 10   # the kick evidence's 8 trace fields follow the 10 outputs: decided total, ..., event frame, P, n, kick
+KE_AT = 9   # the kick evidence's 8 trace fields follow the 9 outputs: decided total, ..., event frame, P, n, kick
 
 
 def kick_decisions(sig: Path) -> list[tuple[int, int, bool]]:
@@ -645,11 +645,11 @@ def fw_event_rows(run: Run, col: int = O_KICKS) -> np.ndarray:
 
 
 def r3_check(base: dict[str, Path], bias0: dict[str, Path]) -> dict:
-    """R3 (plan 4.4): the firmware's kick and high-band events, and every input RhythmSignals reads per frame, are
+    """R3 (plan 4.4): the firmware's kick events, and every input RhythmSignals reads per frame, are
     byte-identical with the pattern bias at 0.3 (base) and 0. `bias_changed_onsets` says whether the bias changed
     the delivered onsets at all (the frame dump's pulse column), so a pass isn't vacuous where it is true."""
     fa, fb = _f_lines(base["sig"]), _f_lines(bias0["sig"])
-    ev = lambda lines: [ln.split("|")[1].split(",")[O_KICKS] + "," + ln.split("|")[1].split(",")[O_HIGHS] for ln in lines]  # noqa: E731
+    ev = lambda lines: [ln.split("|")[1].split(",")[O_KICKS] for ln in lines]  # noqa: E731
     pa = np.genfromtxt(base["frames"], delimiter=",", names=True)["pulse"] > 0
     pb = np.genfromtxt(bias0["frames"], delimiter=",", names=True)["pulse"] > 0
     first_ev = next((i for i, (x, y) in enumerate(zip(ev(fa), ev(fb))) if x != y), None)
@@ -692,10 +692,16 @@ def l4_check(on: dict[str, Path], off: dict[str, Path]) -> dict:
 PL_COLUMNS = ("pl_lock", "pl_hits", "pl_n", "pl_next", "pl_nmask")
 
 
-GATE_COLUMNS = ("rep_pred", "rep_n", *PL_COLUMNS)
+# S1 and S2 read the kept kicks and the snares (2027-01-01), and S1's re-open reads S3: with the kick evidence, the kick
+# gate or the snare score off these follow. Rows, then the trace's fields.
+S12_COLUMNS = ("lock_period", "lock_support", "agree", "agree_lock", "agree_t")
+S12_TRACE = frozenset({O_L, O_LOCKED, O_SUP, O_AGREE, O_AGREE_L, O_SW})
 
 
-GATE_TRACE = frozenset({5, 6})
+GATE_COLUMNS = ("rep_pred", "rep_n", *S12_COLUMNS, *PL_COLUMNS)
+
+
+GATE_TRACE = frozenset({O_REP, O_REPN}) | S12_TRACE
 
 
 def gate_l4_check(on: dict[str, Path], off: dict[str, Path]) -> dict:
@@ -776,13 +782,13 @@ def ke_fields(sig: Path) -> list[tuple]:
 
 def ke_l4_check(on: dict[str, Path], off: dict[str, Path], dumps: tuple | None = None) -> dict:
     """With the kick evidence off (--no-kick-evidence=1) every other output is byte-identical: the harness rows
-    without its 2 columns and the pattern's (the lock reads the gated kick events), the trace without its 8 fields and
-    the pattern's (inputs included), the pattern, frame and acf dumps, and any (on, off) dump pairs given. Runs at
+    without its 2 columns, the pattern's (the lock reads the gated kick events) and S1's to S3's, the trace without its 8
+    fields and those (inputs included), the pattern, frame and acf dumps, and any (on, off) dump pairs given. Runs at
     L4_BIAS: the bias reads the lock."""
     def rows(path):  # noqa: E306
         lines = Path(path).read_text().splitlines()
         head = lines[0].split(",")
-        keep = [i for i, c in enumerate(head) if c not in KE_COLUMNS + PATTERN_COLUMNS]
+        keep = [i for i, c in enumerate(head) if c not in KE_COLUMNS + PATTERN_COLUMNS + GATE_COLUMNS]
         return [",".join(ln.split(",")[i] for i in keep) for ln in lines]
 
     def trace(path):  # noqa: E306
@@ -790,7 +796,7 @@ def ke_l4_check(on: dict[str, Path], off: dict[str, Path], dumps: tuple | None =
         for ln in Path(path).read_text().splitlines():
             head, tail = ln.split("|")
             t = tail.split(",")
-            t = t[:KE_AT] + t[KE_AT + KE_N:]
+            t = [x for i, x in enumerate(t[:KE_AT]) if i not in GATE_TRACE] + t[KE_AT + KE_N:]
             out.append(head + "|" + ",".join(t))
         return out
     r = {"rows_identical": rows(on["rows"]) == rows(off["rows"]),
@@ -870,15 +876,22 @@ def rows_without(path: Path, drop=SNARE_COLUMNS) -> list[str]:
 
 
 def trace_without_pattern(path: Path) -> list[str]:
-    """The signals trace without what shows the pattern: its P lines (a cycle with a pattern)."""
-    return [ln for ln in Path(path).read_text().splitlines() if not ln.startswith("P")]
+    """The signals trace without what shows the pattern, its P lines (a cycle with a pattern), and without S1's and S2's
+    fields (they read the snares)."""
+    out = []
+    for ln in Path(path).read_text().splitlines():
+        if ln.startswith("P"):
+            continue
+        head, tail = ln.split("|")
+        out.append(head + "|" + ",".join(x for i, x in enumerate(tail.split(",")) if i not in S12_TRACE))
+    return out
 
 
 def snare_l4_check(on: dict[str, Path], off: dict[str, Path], also=()) -> dict:
     """L4: with the snare score off (--no-snare=1; no scored candidate, so no pattern) and the bias at 0 (L4_BIAS) the
     harness rows without the snare columns and the pattern's, the signals trace without the pattern's, and every other
     file both runs wrote (pairs in `also`), are byte-identical; the score ran in one run and not in the other."""
-    drop = (*SNARE_COLUMNS, *PATTERN_COLUMNS)
+    drop = (*SNARE_COLUMNS, *PATTERN_COLUMNS, *S12_COLUMNS)
     out = {"rows_identical": rows_without(on["rows"], drop) == rows_without(off["rows"], drop),
            "trace_identical": trace_without_pattern(on["sig"]) == trace_without_pattern(off["sig"])}
     for k, (a, b) in enumerate(also):
@@ -1124,7 +1137,6 @@ FRAME_S = 1.0 / FPS
 @dataclass
 class Series:
     kicks: np.ndarray            # kick-event times (s)
-    highs: np.ndarray            # high-band event times (s)
     dec: list                    # per decision: (t, g, L, locked, agree, agree_lock, switches)
     cyc: list                    # per cycle scored: (cycle start t, repPred or nan, repN or nan, switches, period)
 
@@ -1140,8 +1152,7 @@ def series(run: Run) -> Series:
             if prev_c is not None:
                 cyc.append(((prev_c[0] - prev_c[1]) / FPS, o[O_REP], o[O_REPN], o[O_SW], prev_c[2]))
             prev_c = (ins[0], ins[1], ins[2])
-    return Series(kicks=t[fw_event_rows(run, O_KICKS)], highs=t[fw_event_rows(run, O_HIGHS)],
-                  dec=dec, cyc=cyc)
+    return Series(kicks=t[fw_event_rows(run, O_KICKS)], dec=dec, cyc=cyc)
 
 
 class Fail(AssertionError):

@@ -20,6 +20,9 @@
 //               multiple of the grid. The multiplier (x1..x4, x3 included) stays free: the tatum says nothing about
 //               the bar, so no metre is assumed (owner: never assume 4/4). A 3:2, 5:4 or 8:5 beat (6, 5 or 6.4
 //               sixteenths) fails it.
+//               A long cycle (acfLongCandidates, plan 5.3n) was measured whole: its multiplier is only the tempo
+//               prior's pick, x6 for 8 beats at 125 BPM, so a true 8-beat cycle read as 4/3-beat "beats"
+//               and was refused (2027-01-01). It passes if any multiplier it could have has its beat in the family.
 //   PERIOD (2)  the whole period in the vote's family, after halving it into the beat range (plan 4.16's what-if H2,
 //               a secondary row): binary at every level, so a three-beat bar fails too (it assumes a duple metre).
 // Among the candidates kept, today's rule picks: pass 2's running best (the highest score, the first of equal ones),
@@ -35,7 +38,8 @@
 // Must-fail mutants (TP_MUTANT, tests/unit/test_tatum_period.cpp; 0 in every real build): 1 BEAT reading the whole
 // period (PERIOD's test: assumes the metre), 2 no abstain (none kept: no candidate, the last period kept), 3 H1 standing
 // in for the vote's family (Tatum::ok: whole multiples of the grid, so 6 sixteenths pass), 4 tau kept from an earlier
-// decision when absent at this one, 5 the beat at the integer period over the multiplier.
+// decision when absent at this one, 5 the beat at the integer period over the multiplier, 6 a long cycle held
+// to the multiplier picked for it.
 //
 // C++11 (the nRF52840 core's gnu++11); no NaN (-Ofast): "none" is a negative score.
 
@@ -63,6 +67,7 @@ public:
         uint8_t source = 0;
         uint8_t multiplier = 1;
         bool derived = false;
+        bool longCycle = false;
     };
 
     // A decision's snapshot: the mode and the tatum as measured there (have false: absent). The kept best starts empty.
@@ -80,20 +85,29 @@ public:
 
     // Does a candidate at periodF (its fractional period) with this multiplier pass the mode's test? false when not
     // acting.
-    bool passes(float periodF, int period, int multiplier) const {
+    bool passes(float periodF, int period, int multiplier, bool longCycle = false) const {
         if (!haveTau_ || !(periodF > 0.0f) || multiplier < 1) return false;
         if (TP_MUTANT == 3) return Tatum::ok(periodF, tau_);
         if (mode_ == PERIOD || TP_MUTANT == 1) return Tatum::inVoteFamily(periodF, tau_);
+        if (longCycle && TP_MUTANT != 6) {
+            static const int LONG_MULTS[5] = {2, 3, 4, 6, 8};   // acfLongCandidates' MULTS, its beat in the beat range
+            // cppcheck-suppress useStlAlgorithm ; the core has no <algorithm> in this header
+            for (int m : LONG_MULTS) {
+                const float b = periodF / static_cast<float>(m);
+                if (b >= Tatum::VOTE_MIN && b <= Tatum::REDUCE_MAX && Tatum::inVoteFamily(b, tau_)) return true;
+            }
+            return false;
+        }
         const float beat = (TP_MUTANT == 5 ? static_cast<float>(period) : periodF) / static_cast<float>(multiplier);
         return Tatum::inVoteFamily(beat, tau_);
     }
 
     // A scored candidate that would become the kept best (the caller then offers it whole).
-    bool wants(float periodF, int period, int multiplier, float score) const {
-        return score > best_.score && passes(periodF, period, multiplier);
+    bool wants(float periodF, int period, int multiplier, float score, bool longCycle = false) const {
+        return score > best_.score && passes(periodF, period, multiplier, longCycle);
     }
     void offer(const Best& b) {
-        if (wants(b.periodF, b.period, b.multiplier, b.score)) best_ = b;
+        if (wants(b.periodF, b.period, b.multiplier, b.score, b.longCycle)) best_ = b;
     }
 
     // Once every candidate is scored: which best is in force. inForce() is the kept best for A_KEPT, else nullptr

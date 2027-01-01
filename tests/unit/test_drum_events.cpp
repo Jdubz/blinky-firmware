@@ -1,5 +1,5 @@
 // The one log of drum events (blinky-things/audio/DrumEvents.h) against a plain list of the same events: random kicks,
-// rejections, high-band and snare events, single frames and jumps, every reader's every question, over the ring's
+// rejections and snare events, single frames and jumps, every reader's every question, over the ring's
 // wraps and the 32-bit clock's. Then known answers at its edges.
 #include <cstdio>
 #include <random>
@@ -51,13 +51,13 @@ static void testAgainstAList() {
                         const uint32_t x = from + (uint32_t)rel;
                         const auto kick = [&](uint32_t q) { return held(all, DrumEvents::KICK, q, f); };
                         const auto rej = [&](uint32_t q) { return held(all, DrumEvents::REJECTED, q, f); };
-                        const auto high = [&](uint32_t q) { return held(all, DrumEvents::HIGH_BAND, q, f); };
+                        const auto snare = [&](uint32_t q) { return held(all, DrumEvents::SNARE, q, f); };
                         int32_t want[3] = {DrumEvents::NONE, DrumEvents::NONE, DrumEvents::NONE};
                         for (int32_t q = last; q >= rel; q--) {
                             const uint32_t y = from + (uint32_t)q;
                             if (kick(y)) want[0] = q;
                             if (kick(y) && !rej(y)) want[1] = q;
-                            if (kick(y) || high(y)) want[2] = q;
+                            if ((kick(y) && !rej(y)) || snare(y)) want[2] = q;
                         }
                         asked++;
                         bool ok = r.kept(rel) == (kick(x) && !rej(x)) &&
@@ -92,9 +92,9 @@ static void testEdges() {
     j.onFrame(5), j.add(DrumEvents::KICK, 5), j.onFrame(5 + 3 * DrumEvents::SPAN);
     CHECK(!DrumEvents::Reader(j, j.last()).has(DrumEvents::KICK, 0) && j.first() == 5, "a jump of whole spans leaves nothing");
     DrumEvents a;   // a frame past the log, in range of its bytes
-    a.onFrame(100), a.add(DrumEvents::HIGH_BAND, 101);
+    a.onFrame(100), a.add(DrumEvents::SNARE, 101);
     a.onFrame(100 + 1);
-    CHECK(!DrumEvents::Reader(a, 101).has(DrumEvents::HIGH_BAND, 0), "an event ahead of the clock isn't taken");
+    CHECK(!DrumEvents::Reader(a, 101).has(DrumEvents::SNARE, 0), "an event ahead of the clock isn't taken");
     DrumEvents o;
     for (uint32_t f = 0; f < 2000; f++) o.onFrame(f);
     o.add(DrumEvents::KICK, 1999 - DrumEvents::SPAN);   // its slot is the newest frame's
@@ -104,7 +104,7 @@ static void testEdges() {
 int main() {
     testAgainstAList();
     testEdges();
-    CHECK(sizeof(DrumEvents) <= 556, "DrumEvents %zu B", sizeof(DrumEvents));
+    CHECK(sizeof(DrumEvents) <= 420, "DrumEvents %zu B", sizeof(DrumEvents));
     if (failures) return 1;
     std::printf("test_drum_events: all passed (%zu B)\n", sizeof(DrumEvents));
     return 0;

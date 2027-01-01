@@ -883,7 +883,7 @@ void AudioTracker::acfSnapshot(int periodFrames) {
                 if (own > family) family = own;
             }
             if (numCandidates < ACF_MAX_CANDIDATES) {
-                candidates[numCandidates++] = { 0.0f, cPeriod, beatPeaks[k].source, MULTIPLIERS[m], false };
+                candidates[numCandidates++] = { 0.0f, cPeriod, beatPeaks[k].source, MULTIPLIERS[m], false, false };
             }
         }
         for (int c = first; c < numCandidates; c++) candidates[c].acfStrength = family;
@@ -938,9 +938,9 @@ void AudioTracker::acfSnapshot(int periodFrames) {
                     if (dup >= 0) {
                         // At the same lag it is the same candidate (the same ACF, up to rounding): the first stays.
                         if (cP != candidates[dup].period && acf > rB(src, candidates[dup].period))
-                            candidates[dup] = { acf, cP, src, SYNC_MULT[m], true };
+                            candidates[dup] = { acf, cP, src, SYNC_MULT[m], true, false };
                     } else if (numCandidates < ACF_MAX_CANDIDATES) {
-                        candidates[numCandidates++] = { acf, cP, src, SYNC_MULT[m], true };
+                        candidates[numCandidates++] = { acf, cP, src, SYNC_MULT[m], true, false };
                     }
                 }
             }
@@ -1026,7 +1026,7 @@ int AudioTracker::acfLongCandidates(int n, const float* zeroLags) {
     // Eronen & Astola 2006). Located on the unbiased ACF, its strength the biased one (as ownPeak's), and scored by
     // pass 2 as the rest. Its multiplier (the prior's beat and the sqrt(m) penalty) is the one of MULTS with its beat
     // in the beat range that those two terms rate highest.
-    static constexpr int MULTS[] = { 2, 3, 4, 6, 8 };
+    static constexpr int MULTS[] = { 2, 3, 4, 6, 8 };   // as TatumPeriod's LONG_MULTS
     static_assert(MAX_PATTERN_LEN <= 8 * ACF_MAX_LAG && ACF_MAX_LAG >= 2 * ACF_MIN_LAG,
                   "every long lag has a multiplier with its beat in the beat range");
     for (int src = 0; src < ACF_SOURCES; src++) {
@@ -1056,6 +1056,10 @@ int AudioTracker::acfLongCandidates(int n, const float* zeroLags) {
             const float weight = expf(-0.5f * octaves * octaves) / sqrtf(static_cast<float>(m));
             if (weight > bestWeight) { bestWeight = weight; mult = m; }
         }
+        // A candidate already at this lag is the same measured cycle: its multiplier may be a beat peak's, but the grid
+        // may read any (TatumPeriod). Its score's fields stay.
+        for (int c = 0; c < n; c++)
+            if (acfCands_[c].source == src && acfCands_[c].period == lag) acfCands_[c].longCycle = true;
         // One rule for every same-source candidate within 10%: the higher own-lag ACF stays (as the derived bars').
         int dup = -1;
         for (int c = 0; c < n; c++) {
@@ -1063,10 +1067,10 @@ int AudioTracker::acfLongCandidates(int n, const float* zeroLags) {
         }
         if (dup >= 0) {
             if (lag != acfCands_[dup].period && strength > acfCentered(src, acfCands_[dup].period) / zeroLags[src])
-                acfCands_[dup] = { strength, lag, src, mult, false };
+                acfCands_[dup] = { strength, lag, src, mult, false, true };
         } else {
             BLINKY_ASSERT_ONCE(n < ACF_MAX_CANDIDATES, "AudioTracker: no room for a long candidate");
-            if (n < ACF_MAX_CANDIDATES) acfCands_[n++] = { strength, lag, src, mult, false };
+            if (n < ACF_MAX_CANDIDATES) acfCands_[n++] = { strength, lag, src, mult, false, true };
         }
     }
     return n;
@@ -1143,11 +1147,12 @@ void AudioTracker::acfScoreCandidates(int upTo) {
         acfScoredF_[acfScoredN_] = periodF;
         acfScoredP_[acfScoredN_] = static_cast<int16_t>(cPeriod);
         acfScoredM_[acfScoredN_] = static_cast<uint8_t>(cand.multiplier);
+        acfScoredL_[acfScoredN_] = cand.longCycle;
         acfScoredS_[acfScoredN_++] = score;
 #endif
         // H2 (plan 5.3h): a candidate the tatum supports that beats H2's kept best is kept beside the running best.
         const bool better = score > acfBestScore_;
-        const bool tKept = tp_.wants(periodF, cPeriod, cand.multiplier, score);
+        const bool tKept = tp_.wants(periodF, cPeriod, cand.multiplier, score, cand.longCycle);
         if (better || tKept) {
             // Phase from epoch-fold peak position (where the main accent falls).
             // Parabolic interpolation on the 3 bins around the peak gives sub-frame
@@ -1192,6 +1197,7 @@ void AudioTracker::acfScoreCandidates(int upTo) {
                 b.source = static_cast<uint8_t>(cSource);
                 b.multiplier = static_cast<uint8_t>(cand.multiplier);
                 b.derived = cand.derived;
+                b.longCycle = cand.longCycle;
                 tp_.offer(b);
             }
         }
@@ -1309,7 +1315,7 @@ void AudioTracker::acfDecide() {
     }
 #ifdef BLINKY_HOST_HARNESS
     if (tatumPeriodHook_) {
-        const TatumPeriodTrace tr{acfSnapSignalFrame_, &tp_, acfScoredF_, acfScoredP_, acfScoredM_, acfScoredS_,
+        const TatumPeriodTrace tr{acfSnapSignalFrame_, &tp_, acfScoredF_, acfScoredP_, acfScoredM_, acfScoredL_, acfScoredS_,
                                   acfScoredN_, unfilteredF,
                                   acfBestScore_ < 0.0f ? 0.0f : acfBestPeriodF_};
         tatumPeriodHook_(tatumPeriodCtx_, tr);
@@ -1336,6 +1342,8 @@ void AudioTracker::acfDecide() {
         if (acfTraceHook_) {
             AcfTrace tr = {};
             for (int s = 0; s < 3; s++) { tr.sources[s] = acfSource(s); tr.means[s] = acfSnapMean_[s]; tr.counts[s] = acfSnapCount_[s]; }
+            for (int c = 0; c < acfNumCands_; c++)
+                if (acfCands_[c].longCycle) tr.longLag[acfCands_[c].source] = acfCands_[c].period;
             tr.snapFrame = acfSnapFrame_;
             tr.applyFrame = frameClock_;
             tr.valid = false;
@@ -1471,6 +1479,8 @@ void AudioTracker::acfDecide() {
     if (acfTraceHook_) {
         AcfTrace tr = {};
         for (int s = 0; s < 3; s++) { tr.sources[s] = acfSource(s); tr.means[s] = acfSnapMean_[s]; tr.counts[s] = acfSnapCount_[s]; }
+        for (int c = 0; c < acfNumCands_; c++)
+            if (acfCands_[c].longCycle) tr.longLag[acfCands_[c].source] = acfCands_[c].period;
         tr.snapFrame = acfSnapFrame_;
         tr.applyFrame = frameClock_;
         tr.valid = true;

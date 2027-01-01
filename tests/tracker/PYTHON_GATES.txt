@@ -20,7 +20,6 @@ tests/tracker/test_phase_filter_harness.py
 tests/tracker/test_phase_prior_harness.py
 tests/tracker/test_picker_level_harness.py
 tests/tracker/test_rhythm_harness.py
-tests/tracker/test_rhythm_signals_harness.py
 tests/tracker/test_rhythm_signals_l2.py
 tests/tracker/test_rhythm_signals_l4_harness.py
 tests/tracker/test_snare_score_harness.py

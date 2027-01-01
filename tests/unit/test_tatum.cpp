@@ -9,7 +9,7 @@
  * Must-fail mutants (TATUM_MUTANT, CI builds each): 1 the beat-range search, 2 the largest peak instead of the
  * shortest, 3 no refinement at a multiple, 4 no floor, 5 no harmonic support, 6 no reduction, 7 no tolerance, 8 an
  * undoubled vote, 9 a peak's height read at its single largest lag (the fractional-lag defect), 10 the leaving
- * sample left in the running table.
+ * sample left in the running table, 11 a tau that doesn't explain the beat kept.
  *
  *   g++ -std=c++17 -Wall -Wextra -Werror -O1 -Iblinky-things tests/unit/test_tatum.cpp -o build/test_tatum
  */
@@ -315,7 +315,26 @@ static void testOkVoteFamily() {
           "triplet tatum: ok keeps the beat, the vote's family drops it");
 }
 
+// Hats on every third 16th (19.3 frames), restarting each bar, and quieter ones on the beat (25.7, four 16ths). The thirds
+// pass the support test, but the strongest repeat isn't a whole number of them: they aren't the grid. Until 2027-01-01 that
+// tau held throughout, and its vote refused the true beat.
+static void testBeatExplained() {
+    std::vector<float> x(1200, 1e-4f);
+    const double s = 25.7 / 4;
+    for (int k = 0; 3 + k * s < 1197; k++) {
+        const double t = 3 + k * s;
+        const int q = k % 16, i = static_cast<int>(t);
+        const double a = (q % 3 == 0 ? 0.015 : 0.0) + (q % 4 == 0 ? 0.01 : 0.0);
+        x[i] += static_cast<float>(a * (1 - (t - i)));
+        x[i + 1] += static_cast<float>(a * (t - i));
+    }
+    int thirds = 0;
+    for (float t : series(x)) thirds += std::fabs(t / (3 * s) - 1.0) < 0.05;
+    CHECK(thirds < 120, "the thirds taken for the grid on %d of 945 frames", thirds);
+}
+
 int main() {
+    testBeatExplained();
     testInput();
     testCentered();
     testWindowAndCausality();
