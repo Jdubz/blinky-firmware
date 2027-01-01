@@ -227,7 +227,6 @@ SharedSpectralAnalysis::SharedSpectralAnalysis()
     , melRunningMax_{}
     , smoothedGainDb_(0.0f)
     , frameRmsDb_(-200.0f)
-    , totalEnergy_(0.0f)
     , spectralCentroid_(0.0f)
     , spectralFlux_(0.0f)
     , bassFlux_(0.0f)
@@ -304,7 +303,6 @@ void SharedSpectralAnalysis::reset() {
     writeIndex_ = 0;
     frameReady_ = false;
     hasPrevFrame_ = false;
-    totalEnergy_ = 0.0f;
     spectralCentroid_ = 0.0f;
 
     // Clear all buffers
@@ -426,7 +424,7 @@ void SharedSpectralAnalysis::process() {
     applyCompressor();
 
     // Compute derived features (energy, centroid) from compressed magnitudes
-    // NOTE: totalEnergy_ and spectralCentroid_ reflect compressed-but-not-whitened
+    // NOTE: spectralCentroid_ reflects compressed-but-not-whitened
     // magnitudes, which getMagnitudes() also returns (no per-bin whitening, #182).
     computeDerivedFeatures();
 
@@ -919,7 +917,6 @@ void SharedSpectralAnalysis::computeDerivedFeatures() {
     // Every magnitude after the compressor is in this sum, so one test finds a NaN or Inf from the FFT, the noise
     // estimate or the gain. It is said and counted, and the value goes on.
     BLINKY_ASSERT_ONCE(finiteBits(energy), "compressed spectrum non-finite");
-    totalEnergy_ = energy;
 
     // Spectral centroid (centre of mass, in Hz). Silence has no spectral mass and no centroid: 0 says so.
     spectralCentroid_ = magSum > 0.0f ? weightedSum / magSum * SpectralConstants::BIN_FREQ_HZ : 0.0f;

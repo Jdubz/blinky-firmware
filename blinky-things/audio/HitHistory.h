@@ -11,7 +11,7 @@
 // 660 B on the nRF52840, 3860 B on the ESP32-S3. No NaN (-Ofast). C++11.
 //
 // Must-fail mutants (HH_MUTANT; tests/unit/test_hit_history.cpp; 0 in every real build): 1 old entries kept, 2 the newest
-// dropped when full, 3 an entry out of order taken, 4 the score not clamped, 5 p8() cut instead of rounded.
+// dropped when full, 3 an entry out of order taken, 4 the score cut instead of rounded, 5 p8() cut instead of rounded.
 
 #include <stdint.h>
 
@@ -38,7 +38,8 @@ public:
         last_ = frame;
         while (n_ > 0 && age(0) >= (uint32_t)KEEP && HH_MUTANT != 1) drop();
     }
-    // A scored candidate at `frame` (at most the newest frame heard, after the entry before it).
+    // A scored candidate at `frame` (at most the newest frame heard, after the entry before it); p is a probability, 0..1
+    // (AudioTracker asserts it).
 #ifdef BLINKY_PLATFORM_ESP32S3
     // low, strength: its share of low energy and its flux against the track's own, for the hit nudge.
     void push(uint32_t frame, float p, float low, float strength) {
@@ -53,9 +54,8 @@ public:
             drop();
         }
         const int i = at(n_);
-        const float q = HH_MUTANT == 4 ? p : p < 0.0f ? 0.0f : p > 1.0f ? 1.0f : p;
         frame_[i] = (uint16_t)frame;
-        p_[i] = (uint16_t)(int32_t)(q * 65535.0f + 0.5f);
+        p_[i] = (uint16_t)(int32_t)(p * 65535.0f + (HH_MUTANT == 4 ? 0.0f : 0.5f));
 #ifdef BLINKY_PLATFORM_ESP32S3
         low_[i] = low;
         strength_[i] = strength;

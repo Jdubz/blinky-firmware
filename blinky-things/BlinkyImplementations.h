@@ -93,11 +93,3 @@
 #elif defined(BLINKY_PLATFORM_ESP32S3)
   #include "hal/esp32s3/NimbleNus.cpp"     // NUS transport (core/comms/NusLink)
 #endif
-
-// Test implementations (only when testing enabled)
-#ifdef ENABLE_TESTING
-#include "tests/GeneratorTestRunner.cpp"
-#include "render/tests/EffectRendererTest.cpp"
-#include "effects/tests/GeneralEffectTests.cpp"
-#include "effects/tests/HueRotationEffectTest.cpp"
-#endif

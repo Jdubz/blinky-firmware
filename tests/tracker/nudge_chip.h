@@ -1,10 +1,11 @@
 #pragma once
 // The hit nudge's reports as an ESP32-S3 streamed them ("nud", blinky-things/audio/HitNudge.h write()), read, checked and
-// applied to the same run's lock cycles. Used by nudge_chip.cpp; known answers and must-fail mutants (NC_MUTANT 1-6, 0 in
+// applied to the same run's lock cycles. Used by nudge_chip.cpp; known answers and must-fail mutants (NC_MUTANT 1-7, 0 in
 // every real build): test_nudge_chip.cpp. Malformed input throws.
 //   1 an added prediction at the place itself, 2 the lock's kept answers dropped where the say drops nothing,
 //   3 the bins of a place not wrapped, 4 a place the chip didn't finish taken as empty,
-//   5 a moved addition on a place the lock predicts, 6 the additions not moved.
+//   5 a moved addition on a place the lock predicts, 6 the additions not moved,
+//   7 an addition before the seam left ahead of the cycle.
 #include <algorithm>
 #include <cmath>
 #include <map>
@@ -104,7 +105,11 @@ inline std::vector<double> predictions(const plc::Record& r, const Report& n) {
         if ((j >= n.done && NC_MUTANT != 4) || (j < n.done && ((n.say >> j) & 1u) && NC_MUTANT != 2)) out.push_back(static_cast<double>(b) / r.len * r.periodFrames());
     }
     for (int j = 0; j < n.done; j++)
-        if (((n.say >> j) & 1u) && !((n.own >> j) & 1u)) out.push_back(j * n.width - plc::SEAM + (NC_MUTANT == 1 ? 0.0 : n.offset[static_cast<size_t>(j)]));
+        if (((n.say >> j) & 1u) && !((n.own >> j) & 1u)) {
+            double at = j * n.width - plc::SEAM + (NC_MUTANT == 1 ? 0.0 : n.offset[static_cast<size_t>(j)]);
+            if (at < 0.0 && NC_MUTANT != 7) at += r.periodFrames();   // before the seam: the cycle's end, as the lock's bins
+            out.push_back(at);
+        }
     std::sort(out.begin(), out.end());
     return out;
 }

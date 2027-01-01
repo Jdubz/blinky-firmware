@@ -53,10 +53,9 @@ blinky-things/
 │   ├── EffectRenderer.{h,cpp}
 │   ├── FrameMetrics.h
 │   ├── LEDMapper.h
-│   ├── RenderPipeline.{h,cpp}
-│   └── tests/
+│   └── RenderPipeline.{h,cpp}
 ├── types/FrameClock.h             # Frame timing (absolute time, #259)
-└── tests/                         # On-device test helpers (ENABLE_TESTING builds)
+└── tests/                         # Flash-address and static-init checks
 ```
 
 Generator class names have no `Generator` suffix (`Fire`, not `FireGenerator`). `Fire` and `Water` derive from `ParticleGenerator` (`particles/ParticleGenerator.h`), which derives from `Generator`.
@@ -193,13 +192,12 @@ leds.show();
 
 - **Host (CI):** `tests/timing/timing_test.cpp` runs every generator under UBSan and checks absolute timing (the "Absolute Timing" job in `.github/workflows/pr-validation.yml`).
 - **Host (not in CI):** `tests/unit/` has older audio, fire and LED-mapper tests.
-- **On device, `ENABLE_TESTING` builds only:** `tests/GeneratorTestRunner`, `effects/tests/` and `render/tests/`. These aren't wired to serial commands; the old `generators` / `fire all` / `gen help` test commands no longer exist (`gen` now switches generators).
 
 ### Render safety
 
 Runaway brightness can overheat LED controllers and the supply, so a frame must never accumulate onto the previous one. The guard is structural: `RenderPipeline::render()` clears the matrix at the start of every frame (`render/RenderPipeline.cpp`; commit 7999748 fixed a missing `clear()`), and `PixelMatrix` stores 8-bit channels, so no pixel can exceed RGB(255,255,255). Don't remove that `clear()` or widen the channel type without a replacement bound.
 
-`blinky-things/tests/RenderPipelineSafetyTest.h` has checks for frame clearing, brightness bounds and colour accumulation, but nothing includes it: it doesn't run on the device or in CI. Wiring it into a host build is open.
+No test checks this: a host test of the clear and the bounds is open.
 
 ## Benefits of This Architecture
 

@@ -38,35 +38,18 @@ def info(msg):
     print(f"{Colors.BLUE}ℹ{Colors.END} {msg}")
 
 def check_config_version_comments(config_h_path):
-    """Ensure SETTINGS_VERSION has descriptive comment"""
-    with open(config_h_path, 'r') as f:
-        content = f.read()
-
-    # Find SETTINGS_VERSION line (was CONFIG_VERSION in older codebase)
-    match = re.search(r'SETTINGS_VERSION\s*=\s*(\d+)\s*;(.*)', content)
-    if not match:
+    """SETTINGS_VERSION's value has its own 'Version N:' comment saying what changed"""
+    content = Path(config_h_path).read_text()
+    m = re.search(r'SETTINGS_VERSION\s*=\s*(\d+)', content)
+    if not m:
         error("SETTINGS_VERSION not found in ConfigStorage.h")
         return False
+    if not re.search(rf'//[ \t]*Version {m.group(1)}:[ \t]*\S', content):
+        error(f"SETTINGS_VERSION {m.group(1)} has no 'Version {m.group(1)}:' comment: say what changed")
+        return False
+    success(f"SETTINGS_VERSION {m.group(1)} is described")
+    return True
 
-    version = int(match.group(1))
-    inline_comment = match.group(2).strip()
-
-    # Check for descriptive comment: inline or on the preceding line
-    if len(inline_comment) >= 20:
-        success(f"SETTINGS_VERSION {version} has descriptive comment")
-        return True
-
-    # Check preceding line for a version comment (e.g., "// Version 57: ...")
-    prev_line_match = re.search(
-        r'//\s*Version\s+' + str(version) + r'\s*:\s*(.{20,})\n\s*static\s.*SETTINGS_VERSION',
-        content
-    )
-    if prev_line_match:
-        success(f"SETTINGS_VERSION {version} has descriptive comment (preceding line)")
-        return True
-
-    warning(f"SETTINGS_VERSION {version} has minimal comment. Add details about struct changes.")
-    return False
 
 def check_static_assertions(config_h_path):
     """Verify static_assert for struct sizes exists"""
@@ -88,7 +71,7 @@ def check_static_assertions(config_h_path):
 
     return all_found
 
-def check_validation_coverage(config_h_path, config_cpp_path):
+def check_validation_coverage(config_h_path, ranges_path):
     """Ensure all config parameters have validation"""
     # Extract parameter names from StoredMicParams
     with open(config_h_path, 'r') as f:
@@ -116,28 +99,17 @@ def check_validation_coverage(config_h_path, config_cpp_path):
 
     info(f"Found {len(params)} parameters in StoredMicParams")
 
-    # Check if each parameter has validation in ConfigStorage.cpp
-    with open(config_cpp_path, 'r') as f:
-        cpp_content = f.read()
-
-    # Find loadConfiguration function
-    load_match = re.search(r'void\s+ConfigStorage::loadConfiguration\([^)]+\)\s*\{(.+?)^\}',
-                           cpp_content, re.DOTALL | re.MULTILINE)
-    if not load_match:
-        error("loadConfiguration() not found in ConfigStorage.cpp")
-        return False
-
-    load_body = load_match.group(1)
+    # Every stored setting's range is in StoredRanges.h (storedSettingsInRange)
+    ranges = Path(ranges_path).read_text()
 
     missing_validation = []
     for param in params:
-        # Check for validateFloat, validateUint32, or VALIDATE_INT call with this parameter
-        if not re.search(rf'(validate(Float|Uint32)\s*\([^,]*|VALIDATE_INT\s*\().*mic\.{param}', load_body):
+        if not re.search(rf'\bin\("[^"]*",\s*d\.mic\.{param}\b', ranges):
             missing_validation.append(param)
 
     if missing_validation:
         error(f"Missing validation for parameters: {', '.join(missing_validation)}")
-        error("Add validateFloat/validateUint32/VALIDATE_INT calls in loadConfiguration()")
+        error("Add its range to storedSettingsInRange() in StoredRanges.h")
         return False
 
     success(f"All {len(params)} parameters have validation")
@@ -162,21 +134,21 @@ def main():
     # Find project root
     root = Path(__file__).parent.parent
     config_h = root / "blinky-things" / "config" / "ConfigStorage.h"
-    config_cpp = root / "blinky-things" / "config" / "ConfigStorage.cpp"
+    ranges_h = root / "blinky-things" / "config" / "StoredRanges.h"
 
     if not config_h.exists():
         error(f"ConfigStorage.h not found at {config_h}")
         sys.exit(1)
 
-    if not config_cpp.exists():
-        error(f"ConfigStorage.cpp not found at {config_cpp}")
+    if not ranges_h.exists():
+        error(f"StoredRanges.h not found at {ranges_h}")
         sys.exit(1)
 
     # Critical checks (block build on failure)
     critical_checks = [
         ("SETTINGS_VERSION comments", lambda: check_config_version_comments(config_h)),
         ("Static assertions", lambda: check_static_assertions(config_h)),
-        ("Parameter validation", lambda: check_validation_coverage(config_h, config_cpp)),
+        ("Parameter validation", lambda: check_validation_coverage(config_h, ranges_h)),
     ]
 
     # Informational checks (warn but don't block)

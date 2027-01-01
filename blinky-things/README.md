@@ -21,23 +21,21 @@ blinky-things/
 ├── core/                          # Platform-neutral logic written once: led/, boot/,
 │                                  #   comms/NusLink (over hal/<platform>/ back ends)
 ├── config/                        # ConfigStorage (flash), SettingsRegistry, DeviceConfigLoader
-├── devices/                       # DeviceConfig struct; other *Config.h are legacy
+├── devices/                       # DeviceConfig struct
 ├── effects/                       # HueRotationEffect, NoOpEffect
-│   └── tests/                     # On-device effect tests (ENABLE_TESTING only)
 ├── generators/                    # Fire, Water, PlasmaGlobe ("lightning"), Audio
 ├── hal/                           # Platform detection, SafeBootWatchdog,
 │   │                              #   RebootFrequencyCounter, heap lock
 │   ├── hardware/                  # LED strip drivers (NeoPixel, nRF52 PWM), mic
 │   ├── interfaces/                # ILedStrip, IPdmMic, IGpio, IAdc, ISystemTime
-│   └── mock/                      # Mocks for host builds
+│   └── mock/                      # MockLedStrip, for host builds
 ├── inputs/                        # AdaptiveMic, SerialConsole, BatteryMonitor, IMUHelper
 ├── math/                          # SimplexNoise
 ├── ota/                           # Signed OTA: OtaManifest, OtaKeys, QspiOtaStaging
 ├── particles/                     # Particle, ParticlePool, ParticleGenerator base
 ├── physics/                       # Spawn regions, boundaries, forces, backgrounds
 ├── render/                        # RenderPipeline, EffectRenderer, LEDMapper
-│   └── tests/                     # On-device renderer tests (ENABLE_TESTING only)
-├── tests/                         # GeneratorTestRunner, safety/static-init checks
+├── tests/                         # Flash-address and static-init checks
 └── types/                         # PixelMatrix, BlinkyAssert, FrameClock, Version.h (generated)
 ```
 
@@ -85,4 +83,3 @@ Device layouts are not compiled in. Each device gets its config as JSON (from bl
 ## 🧪 Testing Architecture
 
 - **Host tests** (run in CI): see [tests/README.md](../tests/README.md). These are the tests that matter for new code.
-- **On-device tests** (`tests/`, `effects/tests/`, `render/tests/`): compiled only when `ENABLE_TESTING` is defined, which no current build does.

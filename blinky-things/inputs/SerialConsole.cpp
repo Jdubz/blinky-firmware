@@ -280,8 +280,6 @@ void SerialConsole::registerTrackerSettings() {
     // PLP pattern-learned pulse
     settings_.registerFloat("plpdecay", &audioCtrl_->plpDecayRate, "tracker",
         "Epoch-fold recency decay rate (0.3=1.2s half-life at 120bpm)", 0.05f, 1.0f, onParamChanged);
-    settings_.registerBool("plpfoldfrac", &audioCtrl_->plpFoldFractional, "tracker",
-        "Fold the accent at the fractional period (plan 4g; 0 = integer)");
     settings_.registerBool("plfill", &audioCtrl_->patternLockFill, "tracker",
         "Pattern lock: fill its gaps from hits repeated a bar apart with a high score (plan 5.3m; runtime only, off by default)");
     settings_.registerUint8("tatumperiod", &audioCtrl_->tatumPeriod, "tracker",
@@ -1401,7 +1399,6 @@ void SerialConsole::restoreDefaults() {
         audioCtrl_->audioAmp = 1.0f;
         audioCtrl_->nnProfile = false;
         audioCtrl_->plpDecayRate = 0.2f;
-        audioCtrl_->plpFoldFractional = true;  // plan 4g (runtime only, not persisted)
         audioCtrl_->patternLockFill = false;                                   // plan 5.3m (runtime only)
         audioCtrl_->tatumPeriod = TatumPeriod::OFF;                            // plan 5.3h (runtime only)
         // Pulse detection
