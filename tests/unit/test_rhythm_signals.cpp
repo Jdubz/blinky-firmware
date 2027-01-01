@@ -23,7 +23,7 @@
  *  15. S5, phase synchrony (plan 4.8): the cap (an uncapped copy must fail it), +40 ms settles at cos(0.4 pi) and
  *      +40 ms, beyond the clamp counts as the clamp, uniform offsets settle at -(1 - 200 ms / D) at two spacings, no
  *      clock; through RhythmSignals, kicks on the fold's positions reach the cap and no fold places nothing.
- *  16. The 2027-01-01 audit (plan 5.3x), each with its must-fail mutant (RS_MUTANT 1-9): the silence clock counts time, S3
+ *  16. The 2027-01-01 audit (plan 5.3x), each with its must-fail mutant (RS_MUTANT 1-10): the silence clock counts time, S3
  *      folds 8 beats onto one, S1's pending switch and support, S5 and the evidence gate on kept kicks only, the
  *      event votes.
  *
@@ -370,6 +370,31 @@ static void testCycleStartedBeforeTheLockHasNone() {
     for (uint32_t f = lockedAt + 27; f <= lockedAt + 56; f++) frame(r, f, f == lockedAt + 40);
     r.onCycle(HitHistory(), lockedAt + 56, 0.0f, 30.0f);            // scores the cycle that began after the lock: off it
     CHECK(!r.hasRepPred(), "the cycle that began after the lock at 45 is off it (has %d)", r.hasRepPred());
+}
+
+// Two cycles with different bin widths share one boundary: a 30-frame cycle (16 bins of 1.875 frames), then a 31-frame one
+// (16 of 1.9375), the second's accent at 1000 + phase. A kick on any frame around the seam is learned exactly once (from
+// their own widths the windows overlap by 0.09 frame one way and leave as much out the other way round).
+static void testSeamKickLearnedOnceAcrossBinWidths() {
+    for (int order = 0; order < 2; order++) {
+        const float first = order ? 31.0f : 30.0f, second = order ? 30.0f : 31.0f;
+        for (int phase = 0; phase < 64; phase++) {
+            for (uint32_t kick = 992; kick <= 1001; kick++) {
+                RhythmSignals r;
+                const float back = 1.0f - static_cast<float>(phase) / 64.0f;   // the second's accent, before frame 1001
+                const float at = 1001.0f - back;
+                for (uint32_t f = 0; f <= 1035; f++) {
+                    frame(r, f, f == kick);
+                    if (f == 1001) r.onCycle(HitHistory(), f, back, second);
+                    else if (f == 972) r.onCycle(HitHistory(), f, 972.0f - (at - first), first);
+                    else if (f == 1035) r.onCycle(HitHistory(), f, 1035.0f - (at + second), second);
+                }
+                int hits = 0;
+                for (int i = 0; i < RhythmSignalsTest::nb(r); i++) hits += RhythmSignalsTest::alpha(r, i) / 256;
+                CHECK(hits == 1, "%g then %g frames, accent %.3f, a kick at %u: learned %d times", first, second, at, kick, hits);
+            }
+        }
+    }
 }
 
 static void testLongCycleCounted() {
@@ -1160,6 +1185,7 @@ int main() {
     testLockHoldsAtX8();
     testNoLockBeforeTheFirstLock();
     testCycleStartedBeforeTheLockHasNone();
+    testSeamKickLearnedOnceAcrossBinWidths();
     testLongCycleCounted();
     testAgreeNeedsKickEvents();
     testS3SeesEveryKickOfALongCycle();

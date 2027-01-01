@@ -9894,7 +9894,7 @@ A cross-check, not truth: the archived consensus beat labels' downbeats agree wi
 
 ### 5.3x The reported signals audited (2027-01-01; the owner: check each for bugs and gaps, then measure again, before deleting any)
 
-5.3w judged code with faults in it. Each signal was read against its design and its real input on the chips' captures, and by an independent review. Every fix has a unit test and a must-fail mutant (`RS_MUTANT` 1-9, `TATUM_MUTANT` 11, `TP_MUTANT` 6).
+5.3w judged code with faults in it. Each signal was read against its design and its real input on the chips' captures, and by an independent review. Every fix has a unit test and a must-fail mutant (`RS_MUTANT` 1-10, `PL_MUTANT` 89, `TATUM_MUTANT` 11, `TP_MUTANT` 6).
 
 | Where | The fault | Now |
 |---|---|---|
@@ -9902,10 +9902,12 @@ A cross-check, not truth: the archived consensus beat labels' downbeats agree wi
 | Hi-hat grid | Hats on every third 16th passed as the grid: tau at 3/4 of a beat 15% of the time on trap, 8% on machine-drum, refusing the true beat | The strongest repeat in the beat range must be a whole number of taus |
 | S3 | Cycles over 176 frames were skipped and wiped its memory (35% of garage's cycles) | 160 bins: every cycle offered fits and folds onto its beat |
 | S3 | The cycle was cut on the accent, splitting early kicks, and its last kicks had no evidence yet | It starts 2 bins (3.3-4 frames) before the accent |
+| S3 | Two cycles with different bin widths met at different frames: a kick there was learned twice or not at all | The next cycle begins where the last one stopped reading |
+| Hi-hat grid | A measured long cycle at a beat candidate's own lag wasn't marked as one (19,436 of 23,581 decisions on `edm/` had such a mark missing) | Marked; the ACF gate compares the marks with the reference's |
 | S3's silence clock (live) | A cycle cut short counted its whole period, so the snare score restarted up to 4.9 s early | It counts time |
 | S1 | A pending switch was never withdrawn; the old lock's support carried over; rejected kicks counted as music | All three fixed |
 | S2 | It counted rejected kicks and hats; a fast interval was a whole frame (up to 14% off); events a frame apart counted twice; 8ths and 16ths fell outside an 8-beat family | Kept kicks and snares, the interval's mean, one hit, doubled into the beat range |
-| S5 | It timed every bass-flux event, and the kick evidence keeps only 3-58% of them; a cycle with no prediction was timed against the last one's | Kept kicks and snares, only where something is predicted |
+| S5 | It timed every bass-flux event, and the kick evidence keeps only 3-58% of them; a cycle with no prediction was timed against the last one's | Kept kicks and snares, only where its own cycle predicts something (a drum settles 2-4 frames late, so that can be the cycle before) |
 | Pumping | Its 32-event verdict carried into the next song | Cleared at a new track |
 
 The high-band event picker went: only S2 read it.
@@ -9918,16 +9920,16 @@ The high-band event picker went: only S2 read it.
 
 | | nRF52840 before | after | ESP32-S3 before | after |
 |---|---|---|---|---|
-| S3 `repPred` | +0.390 | +0.387 [+0.209, +0.482] | +0.402 | +0.403 [+0.172, +0.497] |
-| S3 `rn` | +0.321 | +0.238 [+0.090, +0.330] | +0.356 | +0.277 [+0.115, +0.360] |
+| S3 `repPred` | +0.390 | +0.390 [+0.216, +0.483] | +0.402 | +0.395 [+0.161, +0.495] |
+| S3 `rn` | +0.321 | +0.229 [+0.089, +0.320] | +0.356 | +0.277 [+0.115, +0.360] |
 | S1 `lsup` | +0.347 | +0.327 [+0.115, +0.482] | +0.381 | +0.344 [+0.106, +0.502] |
 | The cycle fits S1's lock | +0.203 | +0.200 [+0.101, +0.271] | +0.168 | +0.175 [+0.087, +0.239] |
 | S2 `agr` | +0.258 | +0.225 [+0.016, +0.455] | +0.267 | +0.261 [+0.084, +0.402] |
-| S5 `sy` | +0.090 | +0.166 [+0.011, +0.370] | +0.130 | +0.187 [+0.023, +0.372] |
+| S5 `sy` | +0.090 | +0.154 [+0.009, +0.367] | +0.130 | +0.177 [+0.011, +0.365] |
 
 - **S5 now clears 0 on both builds;** before, it didn't. The change itself is inside the noise, and within a track it still adds nothing.
 - **No other signal changed by more than the noise.** The repairs make them right, not more informative. S3 is absent on 10% of cycles instead of 13%.
 - **Pumping has no fault to blame.** On its own purpose, telling labelled kicks from other bass events, its dip scores AUROC 0.46 on both builds (0.5 is chance; the kick evidence scores 0.67 and 0.68).
-- **The repaired grid (host), on less off:** PL_f +0.004 [-0.003, +0.012] and +0.004 [-0.002, +0.015], where the faulty one gave about 0. Drum F unchanged.
+- **The repaired grid (host), on less off:** PL_f +0.004 [-0.003, +0.012] and +0.004 [-0.002, +0.015], where the faulty one gave about 0. Drum F unchanged. The missing marks hardly ever changed the chosen period: PL_f is the same to 0.0005 with and without them.
 
 The chips decide, with the run of 5.3v as amended. Nothing is deleted before it.

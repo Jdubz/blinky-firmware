@@ -43,7 +43,7 @@
 // 1 the silence clock counts a cut cycle's whole period, 2 S3's cycle starts on the accent, 3 a pending switch
 // is never withdrawn, 4 the old lock's support kept after a switch, 5 rejected kicks reach S5 and the evidence gate, 6 the
 // event votes not doubled into the beat range, 7 an event vote is one whole frame, 8 events a frame apart counted as two,
-// 9 an 8-beat cycle's bins not a multiple of 8.
+// 9 an 8-beat cycle's bins not a multiple of 8, 10 two cycles' windows not joined (each from its own bin width).
 #ifndef RS_MUTANT
 #define RS_MUTANT 0
 #endif
@@ -88,7 +88,7 @@ public:
     static constexpr int MIN_GAP = 3;            // picker: frames between events (50 ms)
     static constexpr float KICK_DELTA = 0.02f;   // bass-flux picker delta (leave-one-track-out fit, phase 2)
     static constexpr uint32_t PRESENCE_FRAMES = 125;   // events count within 2 s after an onset candidate
-    static constexpr uint32_t EVIDENCE_FRAMES = 125;   // S1 and S2: a kick event at most 2 s (125 frames) back
+    static constexpr uint32_t EVIDENCE_FRAMES = 125;   // S1 and S2: a kept kick or a snare at most 2 s (125 frames) back
     static constexpr int32_t IOI_WINDOW = 500;   // the votes' window: events less than 8 s (500 frames) old
     // Intervals in [100 ms, 1.28 s): up to the longest beat lag the ACF votes search (80 frames), so a kick every two
     // beats below 117 BPM still votes (until 2026-12-08 the range ended at 1.024 s, 64 frames, and those abstained).
@@ -220,7 +220,7 @@ public:
     const PatternLockSignal& patternLock() const { return pl_; }
     void setPatternLockFill(bool on) { pl_.setFill(on); }   // plan 5.3m, the setting plfill
     // S2's kick+snare vote at a decision (plan 4.6; onDecision's fifth vote): the mode of the intervals between the drums the lock
-    // counts (kept kicks and snares), 0 when it abstains. hasEvidence: a kick event at most 2 s back (S1's and S2's evidence gate).
+    // counts (kept kicks and snares), 0 when it abstains. hasEvidence: a kept kick or a snare at most 2 s back (S1's and S2's evidence gate).
     // Host reads (the harness's --vote-dump, item 8's family series): the chip's own vote, no mirror.
     float drumVote(uint32_t frame) const { return ioiPeriod(ev_, DrumEvents::DRUMS, frame); }
     bool hasEvidence(uint32_t frame) const { return haveKick_ && frame - lastKick_ <= EVIDENCE_FRAMES; }
@@ -293,7 +293,7 @@ public:
     // 5.3h), reported as is; nullptr (H2 off, the default): measured here on the window as it stands.
     void onDecision(uint32_t frame, float g, const int srcLag[3], const float srcStr[3],
                     const Tatum::Measured* tauIn = nullptr) {
-        // A kick event at most 2 s back, inclusive (plan 4.5): age <= 125 frames.
+        // A kept kick or a snare at most 2 s back, inclusive (plan 4.5): age <= 125 frames.
         const bool evidence = hasEvidence(frame);
         float votes[6];   // the three sources, the two event votes, and the tatum's
         int nv = 0;
@@ -805,16 +805,26 @@ private:
         // The cycle collects from half a bin before its start to half a bin before its end: a kick just before the next
         // start is the next cycle's bin 0 (repetition.py cycle_hits), never this cycle's too.
         const float half = periodF / nb_ * 0.5f;
+        // The half bin and the seam are this cycle's: with another bin width the last cycle's window ended elsewhere, so
+        // this one begins where that one stopped (no kick learned twice), or up to a bin before its own start (none lost
+        // between them). Kick frames are whole: collectedTo_ is the first one no cycle has read.
         const DrumEvents::Reader rd(ev_, startFrame);
-        for (int32_t r = rd.next(DrumEvents::KICKS, (int32_t)floorf(-half - back), rd.maxRel); r != DrumEvents::NONE;
+        int32_t from = (int32_t)ceilf(-half - back);
+        const int32_t left = (int32_t)(collectedTo_ - startFrame);
+        if (haveCollected_ && (float)(from - left) * nb_ <= periodF && RS_MUTANT != 10) from = left;
+        collectedTo_ = startFrame + (uint32_t)(int32_t)ceilf(end - half - back);
+        haveCollected_ = true;
+        for (int32_t r = rd.next(DrumEvents::KICKS, from, rd.maxRel); r != DrumEvents::NONE;
              r = rd.next(DrumEvents::KICKS, r + 1, rd.maxRel)) {
             const float rel = (float)r + back;
             if (rel >= end - half) break;
-            if (rel < -half) continue;
             int b = (int)lroundf(rel / periodF * nb_);
             if (b < 0) b = 0;
             if (b > nb_ - 1) b = nb_ - 1;
-            if (b >= nh) continue;   // past the next start (the float edge against the integer count): unheard
+            if (b >= nh) {   // past the next start (the float edge against the integer count): the next cycle's
+                collectedTo_ = startFrame + (uint32_t)r;
+                break;
+            }
             hits[b] = true;
             if (rd.kept(r)) conf[b] = true;
             any = true;
@@ -904,7 +914,7 @@ private:
     // pickers and events
     PeakPicker<PRE_AVG> kickPick_;
     uint32_t lastPresence_ = 0;
-    DrumEvents ev_;                   // the kick, high-band and snare events
+    DrumEvents ev_;                   // the kick and snare events
     uint32_t lastKick_ = 0;           // S1's evidence
     uint32_t kickTotal_ = 0;
     // S1
@@ -982,6 +992,7 @@ private:
     bool haveVer_ = false;
     float verP_ = 0.0f;
     uint32_t verFrame_ = 0, verPicks_ = 0, verOverflow_ = 0;
+    uint32_t collectedTo_ = 0;    // S3: the first frame whose kicks no cycle has read (scoreCycle)
     uint32_t verN_[3] = {0, 0, 0};      // by VerifyStatus
 
     // Small members last, together (R6, 2026-12-07: each lone bool between 4-byte members padded 3 bytes)
@@ -991,7 +1002,7 @@ private:
     bool haveAgree_ = false, haveAgreeLock_ = false, s3Active_ = false, haveEma_ = false, haveRep_ = false;
     bool haveRepN_ = false, havePrev_ = false, gateOn_ = true, keOn_ = true, snareOn_ = true;
     bool haveTau_ = false, tatumOk_ = false, haveTatumOk_ = false;
-    bool haveAgreeT_ = false;
+    bool haveAgreeT_ = false, haveCollected_ = false;
 };
 
 // R6 (plan 8; the owner's hard cap, 2026-12-07): all of RhythmSignals' state within 4 KB on the nRF52840, raised to

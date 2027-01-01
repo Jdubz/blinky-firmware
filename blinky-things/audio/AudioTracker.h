@@ -173,6 +173,7 @@ public:
         int source;
         int multiplier;
         float strength;
+        int longLag[3];          // each source's candidate marked longCycle: its lag (0 none)
     };
     using AcfTraceHook = void (*)(void* ctx, const AcfTrace& trace);
     void setAcfTraceHook(AcfTraceHook hook, void* ctx) { acfTraceHook_ = hook; acfTraceCtx_ = ctx; }

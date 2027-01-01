@@ -95,7 +95,7 @@ public:
     uint32_t rejected() const { return rejected_; }
     bool full() const { return count_ == WINDOW; }
 
-    // tau in frames on the window as it stands; false (tau untouched) when absent.
+    // tau in frames on the window as it stands; false when absent (tau then means nothing).
     bool compute(float& tau) const {
         if (!full()) return false;
         R r(*this);

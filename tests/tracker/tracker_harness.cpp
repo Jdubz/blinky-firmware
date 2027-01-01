@@ -500,6 +500,7 @@ void hook(void*, const AudioTracker::AcfTrace& t) {
     for (int src = 0; src < 3; src++) std::fprintf(out, ",%d,%.9g", lag2[src], r2[src]);
     for (int src = 0; src < 3; src++) std::fprintf(out, ",%d", lagGrid[src]);
     for (int src = 0; src < 3; src++) std::fprintf(out, ",%.3g", rtol[src]);
+    for (int src = 0; src < 3; src++) std::fprintf(out, ",%d,%d", t.longLag[src], r.longLag[src]);
     std::fputc('\n', out);
 }
 }  // namespace AcfTraceDump
@@ -1602,7 +1603,8 @@ int main(int rawArgc, char** rawArgv) {
                      "new_mult,ref_mult,new_src,ref_src,new_period_f,ref_period_f,new_accent,ref_accent,"
                      "new_phase,ref_phase,new_strength,ref_strength,src0_lag,src0_r,src1_lag,src1_r,src2_lag,src2_r,"
                      "src0_lag2,src0_r2,src1_lag2,src1_r2,src2_lag2,src2_r2,"
-                     "src0_lag_grid,src1_lag_grid,src2_lag_grid,src0_rtol,src1_rtol,src2_rtol\n");
+                     "src0_lag_grid,src1_lag_grid,src2_lag_grid,src0_rtol,src1_rtol,src2_rtol,"
+                     "new_long0,ref_long0,new_long1,ref_long1,new_long2,ref_long2\n");
         AcfTraceDump::tracker = &tracker;
         tracker.setAcfTraceHook(AcfTraceDump::hook, nullptr);
     }

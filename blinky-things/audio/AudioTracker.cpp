@@ -1056,6 +1056,10 @@ int AudioTracker::acfLongCandidates(int n, const float* zeroLags) {
             const float weight = expf(-0.5f * octaves * octaves) / sqrtf(static_cast<float>(m));
             if (weight > bestWeight) { bestWeight = weight; mult = m; }
         }
+        // A candidate already at this lag is the same measured cycle: its multiplier may be a beat peak's, but the grid
+        // may read any (TatumPeriod). Its score's fields stay.
+        for (int c = 0; c < n; c++)
+            if (acfCands_[c].source == src && acfCands_[c].period == lag) acfCands_[c].longCycle = true;
         // One rule for every same-source candidate within 10%: the higher own-lag ACF stays (as the derived bars').
         int dup = -1;
         for (int c = 0; c < n; c++) {
@@ -1338,6 +1342,8 @@ void AudioTracker::acfDecide() {
         if (acfTraceHook_) {
             AcfTrace tr = {};
             for (int s = 0; s < 3; s++) { tr.sources[s] = acfSource(s); tr.means[s] = acfSnapMean_[s]; tr.counts[s] = acfSnapCount_[s]; }
+            for (int c = 0; c < acfNumCands_; c++)
+                if (acfCands_[c].longCycle) tr.longLag[acfCands_[c].source] = acfCands_[c].period;
             tr.snapFrame = acfSnapFrame_;
             tr.applyFrame = frameClock_;
             tr.valid = false;
@@ -1473,6 +1479,8 @@ void AudioTracker::acfDecide() {
     if (acfTraceHook_) {
         AcfTrace tr = {};
         for (int s = 0; s < 3; s++) { tr.sources[s] = acfSource(s); tr.means[s] = acfSnapMean_[s]; tr.counts[s] = acfSnapCount_[s]; }
+        for (int c = 0; c < acfNumCands_; c++)
+            if (acfCands_[c].longCycle) tr.longLag[acfCands_[c].source] = acfCands_[c].period;
         tr.snapFrame = acfSnapFrame_;
         tr.applyFrame = frameClock_;
         tr.valid = true;

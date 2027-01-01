@@ -87,6 +87,7 @@ struct AcfRefDecision {
     float candStrength[43];
     int candMult[43];
     bool candDerived[43];
+    int longLag[3];          // each source's measured long cycle among the candidates: its lag (0 none)
     float candPeriodF[43];   // the fractional period pass 2 folds each at (its integer period without fractionalPass2)
 };
 
@@ -456,6 +457,9 @@ inline AcfRefDecision acfReferenceDecision(const float* const srcIn[3], const in
         const ScoredCandidate add = { clampf(strength, 0.0f, 1.0f), lag, src, mult, false };
         if (dup < 0) candidates[numCandidates++] = add;
         else if (candidates[dup].period != lag && rS(src, lag) > rS(src, candidates[dup].period)) candidates[dup] = add;
+        // measured whole, whichever step listed a candidate at that lag
+        for (int c = 0; c < numCandidates; c++)
+            if (candidates[c].source == src && candidates[c].period == lag) out.longLag[src] = lag;
     }
 
     static_assert(MAX_CANDIDATES == 43, "AcfRefDecision's candidate arrays");
