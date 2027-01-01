@@ -2,10 +2,7 @@
 #include "../types/BlinkyAssert.h"
 #include "../types/FiniteBits.h"
 #include "HostCostHook.h"
-#include "BpmJump.h"
-#include "SeedTemplates.h"
 #include "FoldLinear.h"
-#include "PatternBias.h"
 #include <math.h>
 #include <string.h>
 #include <new>  // std::nothrow (the shadow record's store)
@@ -24,10 +21,6 @@ static void* externalRam(size_t bytes) { return heap_caps_malloc(bytes, MALLOC_C
 // PULSE_MIN_LEVEL=0.03, PULSE_ONSET_FLOOR=0.1
 
 static constexpr float TWO_PI_F = 6.28318530718f;
-
-// Cold-start template bank (SeedTemplates.h): used ONLY for 1-bar seeding
-// during cold start, not for runtime matching or caching.
-static_assert(SLOT_BINS == SEED_TEMPLATE_BINS, "SLOT_BINS must match SEED_TEMPLATE_BINS for cosine similarity");
 
 static inline float clampf(float v, float lo, float hi) {
     if (v < lo) return lo;
@@ -87,7 +80,6 @@ bool AudioTracker::begin(uint32_t sampleRate) {
     // instant triggers on first update (nowMs >> 0 would fire immediately)
     uint32_t now = time_.millis();
     onsetDensityWindowStart_ = now;
-    resetSlots();
 
     return true;
 }
@@ -111,20 +103,6 @@ void AudioTracker::end() {
 
 int AudioTracker::getHwGain() const {
     return mic_.getHwGain();
-}
-
-void AudioTracker::resetSlots() {
-    for (int i = 0; i < SLOT_COUNT; i++) {
-        memset(slots_[i].bins, 0, sizeof(slots_[i].bins));
-        slots_[i].confidence = 0.0f;
-        slots_[i].totalBars = 0;
-        slots_[i].age = 0;
-        slots_[i].valid = false;
-        slots_[i].seeded = false;
-    }
-    memset(currentDigest_, 0, sizeof(currentDigest_));
-    activeSlot_ = -1;
-    lastSlotCheckBeat_ = 0;
 }
 
 uint32_t AudioTracker::discardSetupBacklog() {
@@ -276,26 +254,7 @@ const AudioControl& AudioTracker::update(float dt) {
     // song as fast or faster (2.1-12.0 s vs 2.7-12.3 s). When music stops,
     // rhythm confidence falls as the analysis buffers fill with room noise.
 
-    // Smoothed normalized level for PLP confidence gating (~1 s EMA). A
-    // single instantaneous sample often lands in the sidechain dip between
-    // kicks and reads ~0, repeatedly collapsing confidence.
-    {
-        float a = 1.0f - expf(-dt / 1.0f);
-        levelEnv_ += a * (mic_.getLevel() - levelEnv_);
-    }
-
-    // 4. Pattern slot cache: check every bar (4 beats)
-    if ((beatCount_ & 3) == 0 && beatCount_ != lastSlotCheckBeat_) {
-        lastSlotCheckBeat_ = beatCount_;
-        if (plpConfidence_ > 0.1f) {
-            checkPatternSlots();
-#ifdef BLINKY_HOST_HARNESS
-            if (phaseTraceHook_) phaseTraceHook_(phaseTraceCtx_, 'S', signalFrame_, nullptr, 0, plpPattern_, plpPatternLen_);
-#endif
-        }
-    }
-
-    // 5. Output synthesis
+    // 4. Output synthesis
     synthesizeOutputs(dt, nowMs);
 
     if (framesThisUpdate_ > 0) updateCost_.add(costUs(costNow() - updateStartTicks_), time_.millis());
@@ -322,15 +281,18 @@ void AudioTracker::processFrame(bool mayRunExpensive, float elapsedFrames) {
     const OnsetEvidence ev = detector_->process(spectral_, params, mayRunExpensive);
 
     // --- Discrete onset + activation: shared peak picking and gates ---
-    float pulse = pickOnset(ev, params);
-    lastPickPulse_ = pulse;
+    pickOnset(ev, params);
+    lastPickPulse_ = 0.0f;
+    for (int i = 0; i < framePickN_; i++) lastPickPulse_ = fmaxf(lastPickPulse_, framePicks_[i].pulse);
     // 4e (VerifierVote.h, plan 5.3g): with the vote on, the frame's onset is decided after the frame's snare step
     // (below); off, it goes out here as before. A held onset still goes out if the vote is switched off.
     BLINKY_ASSERT_ONCE(verifierVote < VerifierVote::MODES, "AudioTracker: verifierVote out of range");
     const bool voteOn = verifierVote != VerifierVote::OFF || vote_.holding();
     if (!voteOn) {
         vote_.idle();
-        emitOnset(pulse, currentFrameEndUs_, signalFrame_);
+        if (framePickN_ == 0) emitOnset(0.0f, currentFrameEndUs_, signalFrame_);
+        for (int i = 0; i < framePickN_; i++) emitOnset(framePicks_[i].pulse, framePicks_[i].us, framePicks_[i].frame);
+        lastFramePulse_ = lastPickPulse_;
     }
 
     // --- Rhythm buffers ---
@@ -338,7 +300,6 @@ void AudioTracker::processFrame(bool mayRunExpensive, float elapsedFrames) {
     // Hi-hats/snares in the high band create non-periodic ACF peaks that
     // overwhelm the kick pattern (especially in breakbeat/DnB).
     float bassFlux = spectral_.getBassFlux();
-    const uint32_t kicksBefore = rhythmSignals_.kickEvents();   // 4f: a kick event this frame (phaseS5Event)
     if (rhythmSignalsEnabled) {
         const uint32_t xRs = time_.costExceptions();
         const uint32_t tRs = time_.costTicks();
@@ -349,7 +310,8 @@ void AudioTracker::processFrame(bool mayRunExpensive, float elapsedFrames) {
         KickEvidence::bandMeans(spectral_.getPreWhitenMagnitudes(), rawBands);
         const uint32_t tBands = time_.costTicks();
         const uint32_t ke0 = RsProfile::acc()[RsProfile::KICK_EVIDENCE];
-        rhythmSignals_.onFrame(signalFrame_, bassFlux, spectral_.getHighFlux(), spectral_.getSuperFlux(), rawBands);
+        hits_.onFrame(signalFrame_);
+        rhythmSignals_.onFrame(signalFrame_, bassFlux, spectral_.getHighFlux(), candidatePulse_, rawBands);
         const uint32_t tEnd = time_.costTicks();
         const uint32_t ke = RsProfile::acc()[RsProfile::KICK_EVIDENCE] - ke0;
         // cppcheck-suppress knownConditionTrueFalse ; a hardware counter: it moves when an interrupt lands
@@ -358,40 +320,43 @@ void AudioTracker::processFrame(bool mayRunExpensive, float elapsedFrames) {
         if (ke) rsSpan(RS_STAGE_KICK_EVIDENCE, ke, cleanF);
         rsSpan(RS_STAGE_PICKERS, (tEnd - tBands) - ke, cleanF);
         rsFrameUs_ += tEnd - tRs;
-        // The snare score (stage D, reported only): the un-biased shadow picker's candidates and this frame's spectrum,
+        // The snare score (stage D, reported only): the picker's candidates and this frame's spectrum,
         // the inputs the host harness's frame dump records under the same names.
-        const SnareFrame sf{unbiasedPulse_, spectral_.getMagnitudes(), onsetActivation_, spectral_.getSuperFlux(),
+        const SnareFrame sf{candidatePulse_, spectral_.getMagnitudes(), onsetActivation_, spectral_.getSuperFlux(),
                             spectral_.getSpectralFlux(), bassFlux, spectral_.getHighFlux(), spectral_.getRawHFC(),
                             spectral_.getRawFlatness(), spectral_.getRawCrest(), spectral_.getSpectralCentroid(),
                             spectral_.getRawRolloff(), spectral_.getRawSpectralFlux(),
                             spectral_.getSnareNoiseBandFlux(), spectral_.getSnareBandFluxSum()};
         const uint32_t xSn = time_.costExceptions();
         const uint32_t tSn = time_.costTicks();
-        if (pulse > 0.0f) rhythmSignals_.onPick(signalFrame_);   // the onset verifier: before its candidate's step
-        if (VV_MUTANT == 9 && voteOn) voteFrame(pulse);   // mutant 9: the vote before the snare step
-#ifdef BLINKY_PLATFORM_ESP32S3
+        for (int i = 0; i < framePickN_; i++) rhythmSignals_.onPick(framePicks_[i].frame);   // the onset verifier: before the step
+        if (VV_MUTANT == 9 && voteOn) voteFrame();   // mutant 9: the vote before the snare step
         const uint32_t decided = rhythmSignals_.snare().decided();
-#endif
         rhythmSignals_.onSnareFrame(signalFrame_, sf);
         snFrameUs_ = time_.costTicks() - tSn;
-#ifdef BLINKY_PLATFORM_ESP32S3
+        // the one list of recent hits: the pattern lock, the vote's memory and the hit nudge read it (HitHistory.h)
         const SnareScore& sn = rhythmSignals_.snare();
-        if (sn.decided() != decided && sn.lastScored()) hitNudge_.onCandidate(sn.lastFrame(), sn.pHit(), sn.hitLow(), sn.hitStrength());
+        if (sn.decided() != decided && sn.lastScored()) {
+#ifdef BLINKY_PLATFORM_ESP32S3
+            hits_.push(sn.lastFrame(), sn.pHit(), sn.hitLow(), sn.hitStrength());
+#else
+            hits_.push(sn.lastFrame(), sn.pHit());
 #endif
+        }
         // cppcheck-suppress knownConditionTrueFalse ; a hardware counter: it moves when an interrupt lands
         rsSpan(RS_STAGE_SNARE, snFrameUs_, time_.costExceptions() == xSn);
         rsFrameUs_ += snFrameUs_;
 #ifdef BLINKY_HOST_HARNESS
         if (signalsTraceHook_) {
             float in[4 + KickEvidence::NB] = {static_cast<float>(signalFrame_), bassFlux, spectral_.getHighFlux(),
-                                              spectral_.getSuperFlux()};
+                                              candidatePulse_};
             for (int b = 0; b < KickEvidence::NB; b++) in[4 + b] = rawBands[b];
             signalsTraceHook_(signalsTraceCtx_, 'F', in, 4 + KickEvidence::NB, rhythmSignals_);
         }
 #endif
     }
     // 4e: the vote, after the snare step has started the candidate at a pick's frame (or decided a held pick's)
-    if (voteOn && VV_MUTANT != 9) voteFrame(pulse);
+    if (voteOn && VV_MUTANT != 9) voteFrame();
 
     float bassContrast;
     if (odfContrast == 2.0f) {
@@ -411,7 +376,7 @@ void AudioTracker::processFrame(bool mayRunExpensive, float elapsedFrames) {
     addOssSample(bassContrast);
     pushRhythmSample(0, bassContrast);
 
-    // Bass energy (PLP dual-source AND energy synthesis). Mel bands 0-5
+    // Bass energy (an ACF source and energy synthesis). Mel bands 0-5
     // cover the bass region (mel band indices, not FFT bins).
     const float* mel = spectral_.getBassMelBands();  // member array, never null
     cachedBassEnergy_ = 0.0f;
@@ -446,11 +411,8 @@ void AudioTracker::processFrame(bool mayRunExpensive, float elapsedFrames) {
     // --- Phase step for THIS frame (before analysis, so a correction made
     // below refers to the frame just added — the newest bin of the fold) ---
     advancePlpPhase(elapsedFrames);
-    // 4f (PhaseS5.h): the kick event this frame, if any, against the predictions placed by the phase just advanced
-    // (its frame's end, where S5 places it too).
-    if (rhythmSignals_.kickEvents() != kicksBefore) phaseS5Event();
 
-    // --- ACF period detection + PLP pattern analysis, cadence in frames ---
+    // --- ACF period detection, cadence in frames ---
     // Warmup: 100 frames (1.6 s); ACF_MAX_LAG (80) is the hard minimum.
     // A decision starts every acfPeriodFrames and is spread over that cycle
     // (runAcfJob), so no single frame carries the whole analysis.
@@ -472,13 +434,12 @@ void AudioTracker::processFrame(bool mayRunExpensive, float elapsedFrames) {
     // Incremental ACF: the tables take this frame's samples, except while a
     // decision still has to read them at its snapshot (until acfDecide). Then
     // they catch up.
-    if (!acfJobActive_ || acfJobDecided_) {
+    if (!acfJobActive_) {
         const int pending = acfTable_[0].pending();
         if (pending > 0) {
             const uint32_t tu = costNow();
-            // Up to 3 per frame, 1 in the frame that runs PLP (the heaviest
-            // step), all before a snapshot.
-            const int n = startDecision ? -1 : (acfPlpDue() ? 1 : 3);
+            // Up to 3 per frame, all before a snapshot.
+            const int n = startDecision ? -1 : 3;
             for (int src = 0; src < 3; src++) acfTable_[src].applyPending(n);
             acfTablesChanged();
             acfStageCost_[ACF_STAGE_UPDATE].add(costUs(costNow() - tu), time_.millis());
@@ -491,7 +452,7 @@ void AudioTracker::processFrame(bool mayRunExpensive, float elapsedFrames) {
 #ifdef BLINKY_PLATFORM_ESP32S3
     if (hitNudge_.active()) {   // one place of the cycle in hand, after the frame's own work
         const uint32_t tNudge = costNow();
-        hitNudge_.step();
+        hitNudge_.step(hits_);
         const uint32_t us = costUs(costNow() - tNudge);
         hitNudge_.took(us);
         nudgeCost_.add(us, time_.millis());
@@ -586,11 +547,11 @@ void AudioTracker::acfTablesChanged() {
 }
 
 // Copy a circular buffer's last `count` samples, oldest first (two runs, no
-// modulo per element; also into out2 if given), and return their float sum
+// modulo per element), and return their float sum
 // in that order: the same sum the mean-subtraction loop used to take. One
 // pass, and not a plain copy, so it is not turned into a memcpy call
 // (newlib-nano's is the size-optimized byte loop).
-static float linearizeRing(const float* ring, int size, int writeIdx, int count, float* out, float* out2) {
+static float linearizeRing(const float* ring, int size, int writeIdx, int count, float* out) {
     const int start = (writeIdx - count + size) % size;
     const int first = (size - start < count) ? size - start : count;
     float sum = 0.0f;
@@ -598,23 +559,14 @@ static float linearizeRing(const float* ring, int size, int writeIdx, int count,
     for (int i = 0; i < first; i++) {
         const float v = src[i];
         out[i] = v;
-        if (out2) out2[i] = v;
         sum += v;
     }
     for (int i = first; i < count; i++) {
         const float v = ring[i - first];
         out[i] = v;
-        if (out2) out2[i] = v;
         sum += v;
     }
     return sum;
-}
-
-bool AudioTracker::acfPlpDue() const {
-    if (!acfJobActive_ || !acfJobDecided_) return false;
-    const int plpSlot = acfJobGroups_ + 2;
-    const int last = acfJobPeriodFrames_ - 1;
-    return (plpSlot < last ? plpSlot : last) <= acfJobOffset_;
 }
 
 void AudioTracker::runAcfJob(bool finishAll) {
@@ -623,46 +575,35 @@ void AudioTracker::runAcfJob(bool finishAll) {
     //   k = 0        snapshot + pass 1 + candidates (acfSnapshot, already run)
     //   k = 1..G     pass 2, a third of the candidates each (at P >= 6)
     //   k = G + 1    refinement + accent fold: the decision is applied
-    //   k = G + 2    PLP
     // Each slot is clamped to P - 1, so a decision always finishes inside its
     // own cycle (P = 1 runs everything in the snapshot frame, as before).
     // The table is held at the snapshot until the decision is applied, then
     // catches up (processFrame). Typical device cost per frame at P = 6
     // (14 candidates): ~1.6 ms at k = 0 (catch-up, linearize, pass 1,
-    // syncopation), ~0.8 ms at k = 1..3, ~1.1 ms at k = 4, PLP (1-2 ms) at
-    // k = 5; the whole decision was 17-19.5 ms in one frame before.
+    // syncopation), ~0.8 ms at k = 1..3, ~1.1 ms at k = 4; the whole decision was
+    // 17-19.5 ms in one frame before.
     const int k = finishAll ? 1 << 20 : acfJobOffset_;
     const int last = acfJobPeriodFrames_ - 1;
     auto slot = [last](int s) { return s < last ? s : last; };
-    if (!acfJobDecided_) {
-        for (int g = 0; g < acfJobGroups_; g++) {
-            if (slot(1 + g) > k) break;
-            const int groupEnd = (acfNumCands_ * (g + 1)) / acfJobGroups_;
-            if (groupEnd > acfNextCand_) {
-                const uint32_t t0 = costNow();
-                acfScoreCandidates(groupEnd);
-                const uint32_t dt = costNow() - t0;
-                acfJobPass2Ticks_ += dt;
-                acfJobTicks_ += dt;
-            }
-        }
-        if (slot(acfJobGroups_ + 1) <= k) {
-            const uint32_t nowMs = time_.millis();
-            acfStageCost_[ACF_STAGE_PASS2].add(costUs(acfJobPass2Ticks_), nowMs);
-            acfDecide();
-            acfJobDecided_ = true;
-            const uint32_t acfUs = costUs(acfJobTicks_);
-            acfCost_.add(acfUs, time_.millis());
-            lastAcfDurationMs_ = acfUs / 1000;  // Profile: ACF only ([FPS] log)
+    for (int g = 0; g < acfJobGroups_; g++) {
+        if (slot(1 + g) > k) break;
+        const int groupEnd = (acfNumCands_ * (g + 1)) / acfJobGroups_;
+        if (groupEnd > acfNextCand_) {
+            const uint32_t t0 = costNow();
+            acfScoreCandidates(groupEnd);
+            const uint32_t dt = costNow() - t0;
+            acfJobPass2Ticks_ += dt;
+            acfJobTicks_ += dt;
         }
     }
-    if (acfJobDecided_ && slot(acfJobGroups_ + 2) <= k) {
-        const uint32_t t0 = costNow();
-        updatePlpAnalysis();
-        const uint32_t dt = costUs(costNow() - t0);
-        lastPlpMs_ = dt / 1000;                 // Profile: PLP analysis only
-        plpCost_.add(dt, time_.millis());
+    if (slot(acfJobGroups_ + 1) <= k) {
+        const uint32_t nowMs = time_.millis();
+        acfStageCost_[ACF_STAGE_PASS2].add(costUs(acfJobPass2Ticks_), nowMs);
+        acfDecide();
         acfJobActive_ = false;
+        const uint32_t acfUs = costUs(acfJobTicks_);
+        acfCost_.add(acfUs, time_.millis());
+        lastAcfDurationMs_ = acfUs / 1000;  // Profile: ACF only ([FPS] log)
     }
     acfJobOffset_++;
 }
@@ -710,17 +651,15 @@ void AudioTracker::acfSnapshot(int periodFrames) {
     acfSnapCount_[0] = ossCount_;
     acfSnapCount_[1] = bassCount_;
     acfSnapCount_[2] = nnCount_;
-    acfSnapLevelEnv_ = levelEnv_;  // PLP's confidence gate reads the level at the snapshot
 
-    // Linearize all source circular buffers into class members. The raw
-    // OSS copy (epochFoldLinear_) is the PLP epoch-fold source.
+    // Linearize all source circular buffers into class members.
     float sums[3];
-    sums[0] = linearizeRing(ossBuffer_, OSS_BUFFER_SIZE, ossWriteIdx_, ossCount_, ossLinear_, epochFoldLinear_);
-    sums[1] = linearizeRing(bassBuffer_, BASS_BUFFER_SIZE, bassWriteIdx_, bassCount_, bassLinear_, nullptr);
-    sums[2] = linearizeRing(nnOnsetBuffer_, NN_BUFFER_SIZE, nnWriteIdx_, nnCount_, nnLinear_, nullptr);
+    sums[0] = linearizeRing(ossBuffer_, OSS_BUFFER_SIZE, ossWriteIdx_, ossCount_, ossLinear_);
+    sums[1] = linearizeRing(bassBuffer_, BASS_BUFFER_SIZE, bassWriteIdx_, bassCount_, bassLinear_);
+    sums[2] = linearizeRing(nnOnsetBuffer_, NN_BUFFER_SIZE, nnWriteIdx_, nnCount_, nnLinear_);
 
     // Mean-subtract each source IN-PLACE (removes DC for clean epoch folds).
-    // NOTE: pass 2, the accent fold and updatePlpAnalysis() read these.
+    // NOTE: pass 2 and the accent fold read these.
     float* sources[3] = { ossLinear_, bassLinear_, nnLinear_ };
     const int* sourceCounts = acfSnapCount_;
     for (int src = 0; src < 3; src++) {
@@ -1061,7 +1000,6 @@ void AudioTracker::acfSnapshot(int periodFrames) {
 #endif
 
     acfJobActive_ = true;
-    acfJobDecided_ = false;
     acfJobOffset_ = 0;
     acfJobPeriodFrames_ = periodFrames;
     int groups = periodFrames - 3;
@@ -1545,17 +1483,7 @@ void AudioTracker::acfDecide() {
     if (framesSinceAccent < 0.0f) framesSinceAccent += static_cast<float>(bestPeriod);
     float targetPhase = (framesSinceAccent + acfJobPhaseFrames_) / periodF;
     targetPhase -= floorf(targetPhase);
-    // 4f (PhaseS5.h): under ON the fold's pull is weighted down by the live synchrony; OFF and EVENTS keep today's.
-    const PhaseS5::Mode ps5 = PhaseS5::mode();
-    const float ps5W = PhaseS5::weight(phaseSync_);
-    const float foldGain = PhaseS5::foldGain(ps5, plpPhaseGain, ps5W);
-    correctPlpPhase(targetPhase, periodJump ? 1.0f : foldGain);
-#ifdef BLINKY_HOST_HARNESS
-    if (PhaseS5::hook()) {
-        const float v[4] = {periodJump ? 1.0f : foldGain, ps5W, plpPhaseGain, periodJump ? 1.0f : 0.0f};
-        PhaseS5::hook()('D', signalFrame_, v, 4);
-    }
-#endif
+    correctPlpPhase(targetPhase, periodJump ? 1.0f : plpPhaseGain);
     phaseLocked_ = true;
 #ifdef BLINKY_HOST_HARNESS
     if (phaseTraceHook_) {
@@ -1592,13 +1520,6 @@ void AudioTracker::acfDecide() {
     newBpm = clampf(newBpm, bpmMin, bpmMax);
     bpm_ = bpm_ * tempoSmoothing + newBpm * (1.0f - tempoSmoothing);
 
-    // Invalidate pattern slots on a tempo jump (BpmJump.h)
-    if (prevBpm_ > 0.0f && BpmJump::resetsSlots(prevBpm_, newBpm, tempoSmoothing)) {
-        resetSlots();
-        slotResets_++;
-    }
-    prevBpm_ = bpm_;
-
     const uint32_t tEnd = costNow();
     const uint32_t nowMs = time_.millis();
     acfStageCost_[ACF_STAGE_REFINE].add(costUs(tAccent - tRefine), nowMs);
@@ -1607,26 +1528,13 @@ void AudioTracker::acfDecide() {
 }
 
 // ============================================================================
-// PLP (Predominant Local Pulse) — Dual-Source Pattern Extraction
+// Cycles: the phase clock, the rhythm signals' cycle and its pattern
 // ============================================================================
 
 void AudioTracker::addBassSample(float bassEnergy) {
     bassBuffer_[bassWriteIdx_] = bassEnergy;
     bassWriteIdx_ = (bassWriteIdx_ + 1) % BASS_BUFFER_SIZE;
     if (bassCount_ < BASS_BUFFER_SIZE) bassCount_++;
-}
-
-float AudioTracker::trustToGate(float q) {
-    // Q onto the rhythmStrength scale the generators' thresholds use, monotone and piecewise linear through the
-    // points where each threshold opens the same share of windows on the reviews (plan 4.11):
-    // Water 0.3 <-> Q 0.051, Fire 0.5 <-> Q 0.462.
-    static const float QX[4] = {0.0f, 0.051f, 0.462f, 1.0f};
-    static const float GY[4] = {0.0f, 0.3f, 0.5f, 1.0f};
-    if (!(q > 0.0f)) return 0.0f;
-    if (q >= 1.0f) return 1.0f;
-    int i = 0;
-    while (i < 2 && q > QX[i + 1]) i++;
-    return GY[i] + (q - QX[i]) * (GY[i + 1] - GY[i]) / (QX[i + 1] - QX[i]);
 }
 
 void AudioTracker::signalsCycle(float period, uint32_t laterAccents) {
@@ -1639,24 +1547,17 @@ void AudioTracker::signalsCycle(float period, uint32_t laterAccents) {
     if (!rhythmSignalsEnabled) return;
     const uint32_t xRs = time_.costExceptions();
     const uint32_t tRs = time_.costTicks();
-    // Fold peakiness of the pattern the coming cycle is predicted with (at the cycle start: plan 4a found it a
-    // better trust input there than at each analysis).
-    if (plpPatternLen_ > 0) {
-        rhythmSignals_.onPattern(plpPattern_, plpPatternLen_);
-#ifdef BLINKY_HOST_HARNESS
-        if (signalsTraceHook_) signalsTraceHook_(signalsTraceCtx_, 'P', plpPattern_, plpPatternLen_, rhythmSignals_);
-#endif
-    }
-    // The pattern lock's fold borrows updatePlpAnalysis' buffers: never in use across calls (all on this task).
+    // The pattern lock's fold uses the tracker's scratch: never in use across calls (all on this task).
     // cppcheck-suppress knownConditionTrueFalse  // equal today; the assert guards a later change
     static_assert(PatternLockSignal::MAX_BINS <= MAX_PATTERN_LEN, "the pattern lock's fold fits the scratch buffers");
-    // and the tracker's pattern fits the pattern lock's reference mask (its predicted bins at this report)
-    // cppcheck-suppress knownConditionTrueFalse  // equal today; the assert guards a later change
-    static_assert(MAX_PATTERN_LEN <= PatternLockSignal::MAX_BINS, "the tracker's pattern fits the pattern lock's mask");
     rhythmSignals_.setPatternLockFill(patternLockFill);
     const uint32_t pl0 = RsProfile::acc()[RsProfile::PATTERN_LOCK];
-    rhythmSignals_.onCycle(signalFrame_, back, period, scratchRaw_, scratchVar_,
-                           plpPatternLen_ > 0 ? plpPattern_ : nullptr, plpPatternLen_);
+    rhythmSignals_.onCycle(hits_, signalFrame_, back, period, scratchRaw_, scratchVar_);
+    takePattern();
+#ifdef BLINKY_HOST_HARNESS
+    if (plpPatternLen_ > 0 && signalsTraceHook_)   // the pattern of the cycle that begins
+        signalsTraceHook_(signalsTraceCtx_, 'P', plpPattern_, plpPatternLen_, rhythmSignals_);
+#endif
 #ifdef BLINKY_PLATFORM_ESP32S3
     nudgeCycle();
 #endif
@@ -1665,7 +1566,7 @@ void AudioTracker::signalsCycle(float period, uint32_t laterAccents) {
     rsFrameUs_ += dCy;
     // cppcheck-suppress knownConditionTrueFalse ; a hardware counter: it moves when an interrupt lands
     const bool cleanC = time_.costExceptions() == xRs;
-    rsSpan(RS_STAGE_S3, dCy - pl, cleanC);   // S3, peakiness, trust, S1's switch: the whole cycle less the pattern lock
+    rsSpan(RS_STAGE_S3, dCy - pl, cleanC);   // S3, S1's switch: the whole cycle less the pattern lock
     rsSpan(RS_STAGE_PATTERN_LOCK, pl, cleanC);
     // A cycle longer than S3's 88 bins (2.8 s) isn't measured: by design (slow bar-length locks, and the periods the
     // ACF decides in silence), not a fault, so not a [FALLBACK] (the hardware test fails on those). It is visible:
@@ -1690,21 +1591,22 @@ void AudioTracker::nudgeCycle() {
     hitnudge::Cycle c;
     c.cycle = rec.cycle;
     c.frame = rec.frame;
-    c.start = static_cast<double>(rec.frame) - rec.backQ / 65536.0;
+    c.lead = PatternLockSignal::SEAM;   // the places start at the accent, as the estimate
+    c.start = static_cast<double>(rec.frame) - rec.backQ / 65536.0 - c.lead;
     c.period = rec.pQ / 65536.0;
     c.locked = rec.locked;
     c.evidence = pl.lockEvidence();
     c.hits = pl.hits();
     c.checked = pl.historyLength();
-    const bool haveS[hitnudge::SIGNALS] = {r.hasLockSupport(), r.hasAgree(), r.hasAgreeLock(), r.hasRepPred(), r.hasPeakiness(), r.hasTrust()};
-    const float s[hitnudge::SIGNALS] = {r.lockSupport(), r.agree(), r.agreeLock(), r.repPred(), r.peakiness(), r.trust()};
+    const bool haveS[hitnudge::SIGNALS] = {r.hasLockSupport(), r.hasAgree(), r.hasAgreeLock(), r.hasRepPred(), false, false};   // the last two signals went (plan 5.3t): not measured
+    const float s[hitnudge::SIGNALS] = {r.lockSupport(), r.agree(), r.agreeLock(), r.repPred(), 0.0f, 0.0f};
     for (int i = 0; i < hitnudge::SIGNALS; i++) c.have[i] = haveS[i], c.signal[i] = s[i];
     // The lock's estimate stays in the scratch its fold used until the next analysis; this is the same call.
     const float bar = PatternLockSignal::barF(pl.cyclePeriod());
     c.bar = static_cast<double>(bar);
     c.estimate = scratchRaw_;
     c.nb = pl.lastEpochs() >= 2 ? static_cast<int>(bar) : 0;
-    hitNudge_.begin(c, rec.len, [&rec](int b) { return (rec.mask[b / 8] >> (b % 8)) & 1; });
+    hitNudge_.begin(c, hits_, rec.len, [&rec](int b) { return (rec.mask[b / 8] >> (b % 8)) & 1; });
 }
 #endif
 
@@ -1755,223 +1657,25 @@ float AudioTracker::acfEpochWeight(int k) {
     return w;
 }
 
-void AudioTracker::updatePlpAnalysis() {
-    // --- 1. Use raw period from ACF (not BPM-smoothed) ---
-    int patLen = plpBestPeriod_;
-    if (patLen < 2) patLen = 2;
-    if (patLen > MAX_PATTERN_LEN) patLen = MAX_PATTERN_LEN;
-    // plpPatternLen_ is committed only once plpPattern_ holds a pattern of
-    // that length (below) — an early return here used to leave the new
-    // length paired with the old pattern's contents.
-    // Reads the analysis snapshot (acfSnapshot): the same window the period
-    // came from, whichever frame of the cycle this runs in.
-    const int ossCount = acfSnapCount_[0];
-    const int nnCount = acfSnapCount_[2];
-    if (ossCount < patLen * 2) return;
-
-    // --- 2. Epoch fold for pattern extraction ---
-    // Epoch-fold the bass-flux OSS (epochFoldLinear_, a copy of rhythm source 0: bass flux
-    // ^ odfContrast) at the ACF period, fractional since plan 4g. (Mid/high flux bands
-    // were tried as the fold source and regressed on 8-10/18 tracks.) Ungated by onsets,
-    // NN-independent (Grosche 2011).
-    //
-    // Improvements over basic mean fold:
-    //   1. NN-confidence-weighted epochs (high NN activation = more trustworthy)
-    //   2. Per-bin reliability from coefficient of variation (consistent events
-    //      like kick-on-1 preserved, random events smoothed toward mean)
-    //   3. Winsorized mean: drop most extreme epoch per bin before averaging
-    //   4. Cross-correlation with NN fold for pattern validation
-    {
-        int count = ossCount;  // epochFoldLinear_: raw OSS, linearized at the snapshot
-
-        // Count epochs for Winsorized mean
-        // Epoch k starts k periods before the newest one: at the fractional period (4g) when the period
-        // is the decision's (patLen not clamped), else at the integer patLen.
-        const float step = (plpFoldFractional && patLen == plpBestPeriod_ && plpPeriodF_ > 1.0f)
-                               ? plpPeriodF_ : static_cast<float>(patLen);
-        int numEpochs = 0;
-        for (float start = static_cast<float>(count - patLen); start >= 0.0f; start -= step) numEpochs++;
-        if (numEpochs < 2) return;
-
-        // Epoch fold with NN-confidence weighting + collect per-epoch values for Winsorizing
-        float* perBinVariance = scratchVar_;
-        memset(perBinVariance, 0, patLen * sizeof(float));
-        const float decayFactor = expf(-plpDecayRate);
-
-        // Stack buffer for Winsorized mean: store per-epoch values per bin
-        // Process one bin at a time to limit stack usage (6 floats + 6 floats weights)
-        static constexpr int MAX_EPOCHS = 12;
-        float epochVals[MAX_EPOCHS];
-        float epochWeights[MAX_EPOCHS];
-        FoldLinear::Epoch epochs[MAX_EPOCHS];   // the fold source, one reader per epoch
-        int actualEpochs = (numEpochs < MAX_EPOCHS) ? numEpochs : MAX_EPOCHS;
-
-        // First pass: compute weights (recency × level "confidence"). Source 2
-        // holds mic level since #155; mean-subtracted above, so this term is
-        // ~0 and the weight is ~0.5 x recency in both modes.
-        {
-            float w = 1.0f;
-            int ep = 0;
-            for (float start = static_cast<float>(count - patLen); start >= 0.0f && ep < actualEpochs; start -= step) {
-                // Mean source-2 (mic level) value for this epoch
-                float nnMean = 0.0f;
-                if (nnCount >= count) {
-                    FoldLinear::Epoch level(nnLinear_, start);
-                    for (int j = 0; j < patLen; j++) nnMean += level.at(j);
-                    nnMean /= patLen;
-                }
-                epochWeights[ep] = w * (0.5f + clampf(nnMean, 0.0f, 0.5f));
-                epochs[ep] = FoldLinear::Epoch(epochFoldLinear_, start);
-                w *= decayFactor;
-                ep++;
-            }
-        }
-
-        // Second pass: Winsorized weighted fold per bin
-        float* patternRaw = scratchRaw_;  // every bin < patLen written below before read
-        float foldMean = 0.0f;
-
-        for (int j = 0; j < patLen; j++) {
-            // Collect this bin's value across all epochs
-            for (int e = 0; e < actualEpochs; e++) epochVals[e] = epochs[e].at(j);
-
-            // Winsorize: find min/max indices and exclude them from weighted sum
-            // (only when we have enough epochs to afford dropping 2)
-            float wSum = 0.0f, wTotal = 0.0f;
-            float wSumSq = 0.0f;
-            if (actualEpochs >= 4) {
-                // Note: when all values are equal, minIdx==maxIdx==0 and only
-                // one epoch is skipped instead of two. Harmless: flat signal
-                // means zero variance regardless of epoch count.
-                int minIdx = 0, maxIdx = 0;
-                for (int e = 1; e < actualEpochs; e++) {
-                    if (epochVals[e] < epochVals[minIdx]) minIdx = e;
-                    if (epochVals[e] > epochVals[maxIdx]) maxIdx = e;
-                }
-                for (int e = 0; e < actualEpochs; e++) {
-                    if (e == minIdx || e == maxIdx) continue;
-                    wSum += epochVals[e] * epochWeights[e];
-                    wSumSq += epochVals[e] * epochVals[e] * epochWeights[e];
-                    wTotal += epochWeights[e];
-                }
-            } else {
-                for (int e = 0; e < actualEpochs; e++) {
-                    wSum += epochVals[e] * epochWeights[e];
-                    wSumSq += epochVals[e] * epochVals[e] * epochWeights[e];
-                    wTotal += epochWeights[e];
-                }
-            }
-
-            float mean = (wTotal > 0) ? wSum / wTotal : 0.0f;
-            float meanSq = (wTotal > 0) ? wSumSq / wTotal : 0.0f;
-            float variance = meanSq - mean * mean;
-            if (variance < 0.0f) variance = 0.0f;
-
-            patternRaw[j] = mean;
-            perBinVariance[j] = variance;
-            foldMean += mean;
-        }
-        foldMean /= patLen;
-
-        // Per-bin reliability: coefficient of variation.
-        // Low CV = consistent event (kick on 1) → keep raw value.
-        // High CV = random event (ghost note) → blend toward fold mean.
-        float minVal = 1e30f, maxVal = -1e30f;
-        float reliabilitySum = 0.0f;
-        float reliabilityWeightSum = 0.0f;
-        for (int j = 0; j < patLen; j++) {
-            float mean = patternRaw[j];
-            float variance = perBinVariance[j];
-
-            float cv = (mean > 0.01f) ? sqrtf(variance) / mean : 1.0f;
-            float reliability = 1.0f / (1.0f + cv * cv);
-            patternRaw[j] = mean * reliability + foldMean * (1.0f - reliability);
-
-            reliabilitySum += reliability * mean;
-            reliabilityWeightSum += mean;
-
-            if (patternRaw[j] < minVal) minVal = patternRaw[j];
-            if (patternRaw[j] > maxVal) maxVal = patternRaw[j];
-        }
-        plpMeanReliability_ = (reliabilityWeightSum > 0.01f)
-            ? reliabilitySum / reliabilityWeightSum : 0.0f;
-
-        // Normalize to [0, 1] using min-max
-        float range = maxVal - minVal;
-        if (range > 1e-10f) {
-            for (int j = 0; j < patLen; j++) {
-                float normalized = (patternRaw[j] - minVal) / range;
-                plpPattern_[j] = (plpNovGain != 1.0f) ? powf(normalized, plpNovGain) : normalized;
-            }
-        } else {
-            for (int j = 0; j < patLen; j++) plpPattern_[j] = 0.0f;
-        }
-        plpPatternLen_ = patLen;
-
-        // Cross-correlation with the source-2 fold (mic level since #155, not
-        // the NN) for pattern validation. High agreement = the flux pattern
-        // matches the energy envelope. Low = noise-driven.
-        if (nnCount >= patLen * 2) {
-            float* nnFold = scratchNN_;
-            memset(nnFold, 0, patLen * sizeof(float));
-            float nnWeight = 0.0f;
-            float w = 1.0f;
-            for (float start = static_cast<float>(nnCount - patLen); start >= 0.0f; start -= step) {
-                FoldLinear::addRuns(nnFold, nnLinear_, start, patLen, w);
-                nnWeight += w;
-                w *= decayFactor;
-                if (w < 0.01f) break;
-            }
-            if (nnWeight > 0) {
-                for (int j = 0; j < patLen; j++) nnFold[j] /= nnWeight;
-            }
-            float agreement = cosineSimilarity(plpPattern_, nnFold, patLen);
-            // Modulate confidence: low agreement reduces trust in the pattern
-            plpNNAgreement_ = plpNNAgreement_ * 0.7f + clampf(agreement, 0.0f, 1.0f) * 0.3f;
-        }
-
-        // Rotate to ACCENT-ALIGNED storage: bin 0 = accent. The fold above is
-        // end-aligned (bin P-1 = newest frame), so its rotation changes every
-        // analysis as frames arrive. Reading it by phase, comparing it with
-        // cached slots, or matching it to the seed templates (accent at bin
-        // 0) all require a stable origin. acfDecide() measured the accent on
-        // the same end-aligned fold at the same period, so its bin applies.
-        if (patLen == plpBestPeriod_) {
-            int shift = static_cast<int>(plpAccentBin_ + 0.5f) % patLen;
-            if (shift < 0) shift += patLen;
-            if (shift != 0) {
-                // In-place left rotation by `shift` (three reversals): no
-                // temporary buffer on the 4 KB loop stack.
-                auto reverse = [this](int lo, int hi) {  // [lo, hi)
-                    for (--hi; lo < hi; ++lo, --hi) {
-                        float t = plpPattern_[lo]; plpPattern_[lo] = plpPattern_[hi]; plpPattern_[hi] = t;
-                    }
-                };
-                reverse(0, shift);
-                reverse(shift, patLen);
-                reverse(0, patLen);
-            }
-        }
+// The pattern of the cycle that begins: the pattern lock's (PatternLockSignal::predict), read before the next analysis
+// overwrites the scratch it was folded in. The only pattern there is: the LEDs' pulse, the picker's bias, the
+// confidence and the predictions all come from it.
+void AudioTracker::takePattern() {
+    const PatternLockSignal& pl = rhythmSignals_.patternLock();
+    patternCycles_ = static_cast<uint8_t>(pl.lastMultiple());
+    plpPatternLen_ = 0;
+    plpConfidence_ = 0.0f;
+    if (pl.lastEpochs() < 2) return;   // no bars to fold yet: no pattern
+    plpPatternLen_ = static_cast<int>(PatternLockSignal::barF(pl.cyclePeriod()));
+    memcpy(plpPattern_, scratchRaw_, plpPatternLen_ * sizeof(float));
+    plpConfidence_ = pl.lockEvidence() / PatternLockSignal::LOCK_A;
 #ifdef BLINKY_HOST_HARNESS
-        // Where this pattern's bin 0 sits, on RhythmSignals' clock: the fold is end-aligned at the snapshot
-        // (acfJobPhaseFrames_ frames ago), bin patLen - 1 its newest frame; rotated, bin 0 is the accent, placed as the
-        // phase target places it (fractional accent bin). Unrotated, bin 0 is the oldest frame of the newest epoch.
-        if (phaseTraceHook_) {
-            const bool rotated = patLen == plpBestPeriod_;
-            const double v[2] = {static_cast<double>(signalFrame_) - acfJobPhaseFrames_ - (patLen - 1) +
-                                     (rotated ? plpAccentBin_ : 0.0f),
-                                 rotated ? 1.0 : 0.0};
-            phaseTraceHook_(phaseTraceCtx_, 'A', signalFrame_, v, 2, plpPattern_, patLen);
-        }
-#endif
+    if (phaseTraceHook_) {
+        const double v[2] = {static_cast<double>(lastCycleFrame_) - static_cast<double>(lastCycleBack_),
+                             static_cast<double>(PatternLockSignal::barF(pl.cyclePeriod()))};
+        phaseTraceHook_(phaseTraceCtx_, 'A', signalFrame_, v, 2, plpPattern_, plpPatternLen_);
     }
-
-    // --- 3. PLP confidence from ACF strength + steep signal gate ---
-    float acfConf = clampf(acfPeakStrength_, 0.0f, 1.0f);
-    // Smoothed (~1 s) level, not one instantaneous sample — see update().
-    float signalPresence = clampf((acfSnapLevelEnv_ - plpSignalFloor * 0.5f) / (plpSignalFloor * 0.5f), 0.0f, 1.0f);
-    float targetConf = acfConf * signalPresence * (0.5f + 0.5f * plpNNAgreement_);
-    plpConfidence_ += (targetConf - plpConfidence_) * plpConfAlpha;
+#endif
 }
 
 void AudioTracker::countBeat() {
@@ -2014,41 +1718,6 @@ void AudioTracker::correctPlpPhase(float targetPhase, float gain) {
     plpPhase_ = p;
 }
 
-void AudioTracker::phaseS5Event() {
-    // 4f (PhaseS5.h, plan 5.3f): the kick event's live offset from the fold's predicted kicks, the accuracy w of the
-    // events before it, then the bounded coupling. OFF runs none of it on the chips; the harness's hook reads it in any
-    // mode (OFF and its hook move nothing).
-    const PhaseS5::Mode m = PhaseS5::mode();
-#ifdef BLINKY_HOST_HARNESS
-    const bool traced = PhaseS5::hook() != nullptr;
-#else
-    const bool traced = false;
-#endif
-    // cppcheck-suppress knownConditionTrueFalse ; traced is the harness's hook (false on the chips), mode() a host switch
-    if (m == PhaseS5::OFF && !traced) return;
-    if (!phaseLocked_ || !(plpPeriodF_ > 1.0f)) return;   // no phase yet: nothing places the event
-    float off = 0.0f;
-    const float pos = (PS5_MUTANT == 4 && haveCycle_)
-                          ? static_cast<float>(signalFrame_ - lastCycleFrame_) + lastCycleBack_   // the cycle's start
-                          : plpPhase_ * plpPeriodF_;
-    if (!PhaseS5::liveOffset(rhythmSignals_.patternLock(), pos, plpPeriodF_, off)) return;
-    const float offMs = off * PhaseS5::FRAME_MS;
-    float w = PhaseS5::weight(phaseSync_);
-    phaseSync_.update(offMs);
-    if (PS5_MUTANT == 2) w = PhaseS5::weight(phaseSync_);
-    const float corrMs = m == PhaseS5::OFF ? 0.0f : PhaseS5::eventCorrectionMs(w, offMs);
-#ifdef BLINKY_HOST_HARNESS
-    if (traced) {   // before the correction: a forward crossing reports a cycle, which moves the fold's bins on
-        const float v[6] = {plpPhase_, plpPeriodF_, off, w, corrMs, phaseSync_.s};
-        PhaseS5::hook()('E', signalFrame_, v, 6);
-    }
-#endif
-    if (corrMs != 0.0f) correctPlpPhase(plpPhase_ - corrMs / (PhaseS5::FRAME_MS * plpPeriodF_), 1.0f);
-#ifdef BLINKY_HOST_HARNESS
-    if (traced) PhaseS5::hook()('A', signalFrame_, &plpPhase_, 1);
-#endif
-}
-
 void AudioTracker::advancePlpPhase(float frames) {
     // `frames` of phase at the fractional period: the real time this
     // spectral frame covers on the sample clock (1.0 normally; more after an
@@ -2071,15 +1740,13 @@ void AudioTracker::advancePlpPhase(float frames) {
 }
 
 float AudioTracker::patternValueAt(float phase) const {
-    // plpPattern_ is accent-aligned (bin 0 = accent), so phase indexes it
-    // directly.
-    int patLen = plpPatternLen_;
-    if (patLen <= 1) return 0.5f;
-    float idx = phase * static_cast<float>(patLen);
-    int i0 = static_cast<int>(idx) % patLen;
-    float frac = idx - floorf(idx);
-    int i1 = (i0 + 1) % patLen;
-    return clampf(plpPattern_[i0] * (1.0f - frac) + plpPattern_[i1] * frac, 0.0f, 1.0f);
+    // The pattern is a bar from the cycle's start (bin 0 = accent); this cycle is its first of patternCycles_.
+    const int patLen = plpPatternLen_;
+    if (patLen <= 1) return 0.0f;
+    const float idx = phase * static_cast<float>(patLen) / static_cast<float>(patternCycles_);
+    const int i0 = static_cast<int>(idx) % patLen;
+    const float frac = idx - floorf(idx);
+    return clampf(plpPattern_[i0] * (1.0f - frac) + plpPattern_[(i0 + 1) % patLen] * frac, 0.0f, 1.0f);
 }
 
 // ============================================================================
@@ -2123,14 +1790,14 @@ float AudioTracker::voteBarF() const {
 #endif
 }
 
-// 4e (VerifierVote.h, plan 5.3g): the vote on this frame's pick and any held one. Without the rhythm signals there is
-// no score: the vote passes the pick and flushes a held one (OFF).
-void AudioTracker::voteFrame(float pulse) {
+// 4e (VerifierVote.h, plan 5.3g): the vote on this frame's picks and any held one. Without the rhythm signals there is
+// no score: the vote passes the picks and flushes a held one (OFF).
+void AudioTracker::voteFrame() {
     const VerifierVote::Mode m =
         rhythmSignalsEnabled ? static_cast<VerifierVote::Mode>(verifierVote) : VerifierVote::OFF;
     const uint32_t anomalies = vote_.anomalies();
     VerifierVote::Emitted e;
-    vote_.step(m, pulse, signalFrame_, currentFrameEndUs_, rhythmSignals_.snare(), e, voteBarF());
+    vote_.step(m, framePicks_, framePickN_, signalFrame_, currentFrameEndUs_, rhythmSignals_.snare(), hits_, e, voteBarF());
     BLINKY_ASSERT_ONCE(vote_.anomalies() == anomalies,
                        "AudioTracker: the verifier vote held two picks or lost a held pick's candidate (onset kept)");
     // every emission into the onset list, in order with its own time; the frame's pulse is the stronger
@@ -2139,7 +1806,7 @@ void AudioTracker::voteFrame(float pulse) {
     lastFramePulse_ = e.strongest();
 }
 
-float AudioTracker::pickOnset(const OnsetEvidence& ev, const OnsetDetectorParams& params) {
+void AudioTracker::pickOnset(const OnsetEvidence& ev, const OnsetDetectorParams& params) {
     // Runs exactly once per spectral frame (processFrame), for whichever
     // detector produced `ev` (OnsetDetector.h): one peak picker and one set
     // of gates, so swapping the detector changes only the evidence.
@@ -2155,7 +1822,7 @@ float AudioTracker::pickOnset(const OnsetEvidence& ev, const OnsetDetectorParams
         odfPeakHold_ *= odfPeakHoldDecay;
     }
 
-    float pulseStrength = 0.0f;
+    framePickN_ = 0;
 
     if (ev.count == 0) {
         // No new evidence this frame (an expensive detector skipped it):
@@ -2163,43 +1830,20 @@ float AudioTracker::pickOnset(const OnsetEvidence& ev, const OnsetDetectorParams
         // duplicate-sample peak loss. The gap (W5) still counts the skipped
         // frame's time, so it lasts the same at any loop rate.
         const uint32_t skipped = static_cast<uint32_t>(detector_->evidenceRate());
-        if (pickerStepsSinceOnset_ < UINT32_MAX / 2) pickerStepsSinceOnset_ += skipped;
-        if (shadowStepsSinceOnset_ < UINT32_MAX / 2) shadowStepsSinceOnset_ += skipped;
-        unbiasedPulse_ = 0.0f;
-        return 0.0f;
+        pickerSteps_ += skipped;
+        candidatePulse_ = 0.0f;
+        return;
     }
 
     // --- Shared gate, as a delta multiplier ---
-    // Rhythm-pattern bias: while the PLP pattern is confident, raise the
+    // Rhythm-pattern bias: while the pattern is confident, raise the
     // threshold at positions where it predicts no hit. Soft (scaled by
     // confidence and pattern level), never a hard gate; onsetPatternBias 0
     // turns it off. One value per spectral frame (the PLP phase steps per
     // spectral frame).
-    float patternBias = 1.0f;
-    // 4d (plan 5.3e; PatternBias.h): a host switch, the chips run OFF (today's rule, below, unchanged)
-    const PatternBias::Mode biasMode = PatternBias::mode();
-    // cppcheck-suppress knownConditionTrueFalse ; a host switch: the harness sets it, the chips never do
-    if (biasMode != PatternBias::OFF && rhythmSignalsEnabled) {
-        PatternBias::Inputs in;
-        patternBias = PatternBias::multiplier(biasMode, onsetPatternBias, rhythmSignals_, plpConfidence_,
-                                              plpPulseValue_, plpPhase_, plpPeriodF_, in);
-#ifdef BLINKY_HOST_HARNESS
-        if (PatternBias::hook) PatternBias::hook(biasMode, onsetPatternBias, in, plpPhase_, plpPeriodF_, patternBias,
-                                                 rhythmSignals_);
-#endif
-    } else {
-        // at the pattern's minimum 1 + onsetPatternBias x confidence, at its maximum 1; only above CONF_MIN confidence
-        patternBias = PatternBias::today(onsetPatternBias, plpConfidence_, plpPulseValue_);
-#ifdef BLINKY_HOST_HARNESS
-        if (PatternBias::hook) {
-            PatternBias::Inputs in;
-            in.conf = plpConfidence_;
-            in.v = clampf(plpPulseValue_, 0.0f, 1.0f);
-            PatternBias::hook(PatternBias::OFF, onsetPatternBias, in, plpPhase_, plpPeriodF_, patternBias,
-                              rhythmSignals_);
-        }
-#endif
-    }
+    // At the pattern's minimum 1 + onsetPatternBias x confidence, at its maximum 1; only above BIAS_MIN_CONFIDENCE.
+    const float patternBias = plpConfidence_ > BIAS_MIN_CONFIDENCE
+        ? 1.0f + onsetPatternBias * plpConfidence_ * (1.0f - clampf(plpPulseValue_, 0.0f, 1.0f)) : 1.0f;
 
     // --- Online peak picking (Boeck, Krebs & Schedl 2012; AudioTracker.h) ---
     // One step per ODF value, at the detector's rate. On the ODF at step t:
@@ -2210,70 +1854,62 @@ float AudioTracker::pickOnset(const OnsetEvidence& ev, const OnsetDetectorParams
     // windows keep their length in time (32 / 96 / 32 ms; the paper's online
     // values are 30 / 100 / 30 ms).
     const int rate = detector_->evidenceRate();
-    // The windows index odfHistory_, so a setting past their range is refused: no onsets, said and counted.
+    // The windows index the picker's history, so a setting past their range is refused: no onsets, said and counted.
     const bool windowsOk = rate >= 1 && rate <= ONSET_EVIDENCE_MAX && ev.count <= ONSET_EVIDENCE_MAX &&
                            onsetMaxFrames <= PICKER_WINDOW_MAX_FRAMES &&
                            detector_->averageFrames(params) <= PICKER_WINDOW_MAX_FRAMES;
     BLINKY_ASSERT_ONCE(windowsOk, "onset picker: evidence rate or window out of range (no onsets)");
-    if (!windowsOk) return 0.0f;
+    if (!windowsOk) return;
     const int w1 = onsetMaxFrames * rate;
     const int w3 = detector_->averageFrames(params) * rate;
     const uint32_t w5 = static_cast<uint32_t>(onsetMinGapFrames) * static_cast<uint32_t>(rate);
     const int steps = ev.count;
 
     float maxAct = 0.0f;
-    float shadowPulse = 0.0f;
+    float candidate = 0.0f;
     float bestOdf = 0.0f, bestMean = 0.0f;   // the frame's largest ODF step and its mean (reported only)
     for (int s = 0; s < steps; s++) {
         const float o = ev.odf[s];
         const float delta = detector_->delta(params);  // from the steps before this one
-        bool isMax = true;
-        for (int k = 0; k < w1 && isMax; k++) isMax = (o >= odfHistory_[k]);
-        float mean = 0.0f;
-        if (w3 > 0) {
-            float sum = o;
-            for (int k = 0; k < w3; k++) sum += odfHistory_[k];
-            mean = sum / static_cast<float>(w3 + 1);
-        }
-        const float threshold = mean + delta * patternBias;
+        // A candidate: the picker without the pattern bias, so what the snare score, the hit history and the lock learn from
+        // never depends on the pattern (R3).
+        const bool isCandidate = onsetPicker_.step(o, delta, w1, w3, w5 + 1, ++pickerSteps_);
+        const float mean = onsetPicker_.mean();
         if (s == 0 || o > bestOdf) {
             bestOdf = o;
             bestMean = mean;
         }
-        if (pickerStepsSinceOnset_ < UINT32_MAX / 2) pickerStepsSinceOnset_++;
-        const bool gapOk = pickerStepsSinceOnset_ > w5;
 
         // Activation against the ungated threshold: onset strength and the
         // pulse envelope, on the same 0-1 scale whichever detector runs.
         const float act = clampf(detector_->activation(o, mean, delta), 0.0f, 1.0f);
         if (act > maxAct) maxAct = act;
 
-        // The un-biased shadow (snare stage D, SNARE_DETECTION_RESEARCH_2026_12.md 9 D.2): the same step without the
-        // pattern bias, with its own gap. It reads the same ODF history and touches nothing the picker uses, so the
-        // picks above are unchanged; at onsetPatternBias 0 it equals them step for step. Reported-only signals read it.
-        if (shadowStepsSinceOnset_ < UINT32_MAX / 2) shadowStepsSinceOnset_++;
-        if (isMax && o > 0.0f && o >= mean + delta && shadowStepsSinceOnset_ > w5) {
-            if (act > shadowPulse) shadowPulse = act;
-            shadowStepsSinceOnset_ = 0;
+        if (isCandidate) {
+            candidate = fmaxf(candidate, act);
+            candidateOpen_ = true;
+            candidateFrame_ = signalFrame_;
+            candidateUs_ = currentFrameEndUs_;
         }
 
-        if (isMax && o > 0.0f && o >= threshold && gapOk) {
-            if (act > pulseStrength) pulseStrength = act;
-            pickerStepsSinceOnset_ = 0;
+        // A pick: the candidate also clears the threshold the bias raises where the pattern expects no hit. With no
+        // look-ahead a candidate is often the first step of a rise, so one refused there stays open: a higher peak in
+        // its gap that clears it makes the candidate a pick, at the candidate's own time.
+        if (candidateOpen_ && onsetPicker_.peak() && o > 0.0f && o >= mean + delta * patternBias) {
+            candidateOpen_ = false;
+            BLINKY_ASSERT_ONCE(framePickN_ < 2, "onset picker: more than two picks in a frame (dropped)");
+            if (framePickN_ < 2) framePicks_[framePickN_++] = {act, candidateFrame_, candidateUs_};
             lastPulseFrame_ = frameClock_;  // no look-ahead: this step is the peak
             hadOnset_ = true;
 
             // T1.4/T1.5 — gate state + spectral features at every onset, for
-            // offline TP/FP analysis. Bits are "which gate came close":
-            //   bit 1 — pattern bias raised the threshold (off-pattern position)
-            //   bits 0, 2, 3 — bass-ratio / crest / beat-grid gates, deleted
-            //               with the online picker (#280); never set
+            // offline TP/FP analysis. Bit 1: the pattern bias raised the threshold (off-pattern position).
             lastPulseGateMask_ = 0;
             if (patternBias > 1.05f) lastPulseGateMask_ |= 0x02;
             // Bass share of the weighted flux: a feature only (the gate is gone).
             const float broadbandFlux = spectral_.getSpectralFlux();
             const float bassRatio = (broadbandFlux > 0.001f) ? spectral_.getBassFlux() / broadbandFlux : 0.5f;
-            lastPulseFeaturesFrame_ = signalFrame_;
+            lastPulseFeaturesFrame_ = candidateFrame_;
             lastPulseFeatures_.flatness = spectral_.getRawFlatness();
             lastPulseFeatures_.rawFlux = spectral_.getRawSpectralFlux();
             lastPulseFeatures_.centroid = spectral_.getSpectralCentroid();
@@ -2285,164 +1921,12 @@ float AudioTracker::pickOnset(const OnsetEvidence& ev, const OnsetDetectorParams
             lastPulseFeatures_.plpConfidence = plpConfidence_;
         }
 
-        for (int k = ONSET_HISTORY_MAX - 1; k > 0; k--) odfHistory_[k] = odfHistory_[k - 1];
-        odfHistory_[0] = o;
         detector_->stepped(o);
     }
     onsetActivation_ = maxAct;
-    unbiasedPulse_ = shadowPulse;
+    candidatePulse_ = candidate;
     pickerOdf_ = bestOdf;
     pickerMean_ = bestMean;
-
-    return pulseStrength;
-}
-
-// ============================================================================
-// Pattern Slot Cache (v82): PLP pattern caching for instant section recall
-// ============================================================================
-
-void AudioTracker::resamplePattern(const float* src, int srcLen, float* dst, int dstLen) {
-    if (srcLen <= 0) { memset(dst, 0, dstLen * sizeof(float)); return; }
-    for (int i = 0; i < dstLen; i++) {
-        float srcPos = static_cast<float>(i) / dstLen * srcLen;
-        int idx0 = static_cast<int>(srcPos) % srcLen;
-        float frac = srcPos - floorf(srcPos);
-        int idx1 = (idx0 + 1) % srcLen;
-        dst[i] = src[idx0] * (1.0f - frac) + src[idx1] * frac;
-    }
-}
-
-float AudioTracker::cosineSimilarity(const float* a, const float* b, int len) {
-    float dot = 0.0f, normA = 0.0f, normB = 0.0f;
-    for (int i = 0; i < len; i++) {
-        dot += a[i] * b[i];
-        normA += a[i] * a[i];
-        normB += b[i] * b[i];
-    }
-    float denom = sqrtf(normA) * sqrtf(normB);
-    return (denom > 1e-10f) ? dot / denom : 0.0f;
-}
-
-int AudioTracker::allocateSlot() {
-    // Find first invalid slot
-    for (int i = 0; i < SLOT_COUNT; i++) {
-        if (!slots_[i].valid) return i;
-    }
-    // All valid — evict oldest (highest age)
-    int oldest = 0;
-    for (int i = 1; i < SLOT_COUNT; i++) {
-        if (slots_[i].age > slots_[oldest].age) oldest = i;
-    }
-    // Clear the evicted slot
-    memset(slots_[oldest].bins, 0, sizeof(slots_[oldest].bins));
-    slots_[oldest].valid = false;
-    slots_[oldest].totalBars = 0;
-    slots_[oldest].confidence = 0.0f;
-    slots_[oldest].seeded = false;
-    return oldest;
-}
-
-void AudioTracker::checkPatternSlots() {
-    if (plpPatternLen_ < 2) return;
-
-    // 1. Resample current PLP pattern to 16-bin digest
-    resamplePattern(plpPattern_, plpPatternLen_, currentDigest_, SLOT_BINS);
-
-    // 2. Compare against all valid slots
-    int bestSlot = -1;
-    float bestSim = 0.0f;
-    for (int i = 0; i < SLOT_COUNT; i++) {
-        if (!slots_[i].valid) continue;
-        float sim = cosineSimilarity(currentDigest_, slots_[i].bins, SLOT_BINS);
-        if (sim > bestSim) {
-            bestSim = sim;
-            bestSlot = i;
-        }
-    }
-
-    // 3. Decision logic
-    if (bestSlot >= 0 && bestSlot != activeSlot_ && bestSim > slotSwitchThreshold) {
-        // INSTANT RECALL: previously-seen section returned
-        activeSlot_ = bestSlot;
-        // Refresh LRU ages
-        for (int i = 0; i < SLOT_COUNT; i++) {
-            if (slots_[i].valid && i != activeSlot_ && slots_[i].age < UINT8_MAX) slots_[i].age++;
-        }
-        slots_[activeSlot_].age = 0;
-        // Blend cached pattern into PLP (slotSeedBlend controls mix ratio)
-        float* tempPattern = scratchFold_;  // member scratch: keeps 1 KB off the loop stack
-        resamplePattern(slots_[activeSlot_].bins, SLOT_BINS, tempPattern, plpPatternLen_);
-        for (int j = 0; j < plpPatternLen_; j++) {
-            plpPattern_[j] = tempPattern[j] * slotSeedBlend + plpPattern_[j] * (1.0f - slotSeedBlend);
-        }
-        // Confidence boost
-        plpConfidence_ = fmaxf(plpConfidence_, slots_[activeSlot_].confidence * 0.8f);
-
-    } else if (bestSlot == activeSlot_ && bestSim > slotNewThreshold && plpConfidence_ > slotSaveMinConf) {
-        // REINFORCE active slot with current PLP pattern
-        for (int i = 0; i < SLOT_BINS; i++) {
-            slots_[activeSlot_].bins[i] =
-                slots_[activeSlot_].bins[i] * (1.0f - slotUpdateRate) +
-                currentDigest_[i] * slotUpdateRate;
-        }
-        slots_[activeSlot_].totalBars++;
-        slots_[activeSlot_].confidence = plpConfidence_;
-        slots_[activeSlot_].age = 0;  // Keep active slot fresh for LRU
-
-    } else if (bestSim < slotNewThreshold && plpConfidence_ > slotSaveMinConf) {
-        // NEW SECTION: allocate a new slot
-        int newSlot = allocateSlot();
-        memcpy(slots_[newSlot].bins, currentDigest_, sizeof(currentDigest_));
-        slots_[newSlot].confidence = plpConfidence_;
-        slots_[newSlot].totalBars = 1;
-        slots_[newSlot].valid = true;
-        slots_[newSlot].age = 0;
-        slots_[newSlot].seeded = false;
-        // Age all other slots
-        for (int i = 0; i < SLOT_COUNT; i++) {
-            if (i != newSlot && slots_[i].valid && slots_[i].age < UINT8_MAX) slots_[i].age++;
-        }
-        activeSlot_ = newSlot;
-
-    } else if (activeSlot_ < 0 && plpConfidence_ > slotSaveMinConf) {
-        // FIRST SLOT: no active slot yet, create one
-        activeSlot_ = 0;
-        memcpy(slots_[0].bins, currentDigest_, sizeof(currentDigest_));
-        slots_[0].confidence = plpConfidence_;
-        slots_[0].totalBars = 1;
-        slots_[0].valid = true;
-        slots_[0].age = 0;
-        slots_[0].seeded = false;
-    }
-
-    // 4. Template seeding for new/young slots (one-shot, reuses SEED_TEMPLATES)
-    if (activeSlot_ >= 0 && slots_[activeSlot_].valid && !slots_[activeSlot_].seeded &&
-        slots_[activeSlot_].totalBars >= 1 && slots_[activeSlot_].totalBars <= 3) {
-        float bestTemplateSim = 0.0f;
-        int bestTemplate = -1;
-        for (int t = 0; t < NUM_SEED_TEMPLATES; t++) {
-            float sim = cosineSimilarity(slots_[activeSlot_].bins, SEED_TEMPLATES[t], SLOT_BINS);
-            if (sim > bestTemplateSim) {
-                bestTemplateSim = sim;
-                bestTemplate = t;
-            }
-        }
-        if (bestTemplate >= 0 && bestTemplateSim > 0.50f) {
-            // Blend template into slot (use slotSeedBlend for consistency with recall path)
-            float seedBlend = slotSeedBlend;
-            for (int i = 0; i < SLOT_BINS; i++) {
-                slots_[activeSlot_].bins[i] =
-                    (1.0f - seedBlend) * slots_[activeSlot_].bins[i] + seedBlend * SEED_TEMPLATES[bestTemplate][i];
-            }
-            // Also seed PLP pattern
-            float* tempPattern = scratchFold_;  // member scratch: keeps 1 KB off the loop stack
-            resamplePattern(slots_[activeSlot_].bins, SLOT_BINS, tempPattern, plpPatternLen_);
-            for (int j = 0; j < plpPatternLen_; j++) {
-                plpPattern_[j] = tempPattern[j] * seedBlend + plpPattern_[j] * (1.0f - seedBlend);
-            }
-        }
-        slots_[activeSlot_].seeded = true;  // One-shot: don't re-seed this slot
-    }
 }
 
 // ============================================================================
@@ -2547,13 +2031,6 @@ void AudioTracker::synthesizeOutputs(float dt, uint32_t nowMs) {
     // Driven by ACF periodicity strength, present only while hits are.
     control_.rhythmStrength = periodicityStrength_ * rhythmPresence;
 
-    // --- Beat trust and the beat gate (plan 4a) ---
-    {
-        const bool haveQ = rhythmSignalsEnabled && rhythmSignals_.hasTrust();
-        control_.beatTrust = (haveQ ? rhythmSignals_.trust() : 0.0f) * rhythmPresence;
-        control_.beatGate = beatGateTrust ? trustToGate(control_.beatTrust) : control_.rhythmStrength;
-    }
-
     // --- Onset Density ---
     // Detected onsets per second (counted in processFrame). It used to count
     // rising edges of the pulse envelope through 0.1, which dense hits keep
@@ -2578,7 +2055,5 @@ void AudioTracker::synthesizeOutputs(float dt, uint32_t nowMs) {
         control_.onset         = clampf(control_.onset         * audioAmp, 0.0f, 1.0f);
         control_.plpPulse      = clampf(control_.plpPulse      * audioAmp, 0.0f, 1.0f);
         control_.rhythmStrength= clampf(control_.rhythmStrength* audioAmp, 0.0f, 1.0f);
-        control_.beatTrust     = clampf(control_.beatTrust     * audioAmp, 0.0f, 1.0f);
-        control_.beatGate      = clampf(control_.beatGate      * audioAmp, 0.0f, 1.0f);
     }
 }

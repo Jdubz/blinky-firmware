@@ -2,7 +2,7 @@
 
 Asserted:
   L4            --phase-trace leaves the rows, signals trace, pattern dump, frame dump and ACF trace byte-identical (A1, A7)
-  the trace     at every cycle call the phase trace's pattern equals the signals trace's P call (A1, A5, A7, A12)
+  the trace     each cycle's pattern in the phase trace is the signals trace's P call, from the cycle's start (A1, A5, A7, A12)
 
 Needs the host harness: TRACKER_HARNESS=build/tracker_harness. Each test prints what it measured.
 """
@@ -57,4 +57,4 @@ def test_the_phase_trace_holds_the_trackers_pattern(name, tmp_path_factory):
     run, phase, _, _ = scen(name, tmp_path_factory)
     chk = G.pattern_check(run, phase)
     print(name, chk)
-    assert chk["cycles"] > 50 and chk["mismatches"] == 0
+    assert chk["patterns"] > 50 and chk["mismatches"] == 0

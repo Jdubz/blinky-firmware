@@ -64,7 +64,7 @@ Run one(const std::string& path, const std::string& corpus, Total& sum, std::str
     if (!column) throw std::runtime_error(where + ": no nudge reports: a build without it?");
     const auto recs = cpl::records(cpl::column(cap, "plr", where), where);
     const auto reports = nchip::reports(*column, where);
-    auto cyc = cpl::recordCycles(recs, checked.clock).sig;
+    auto cyc = cpl::recordCycles(recs, checked.clock);
     std::vector<std::vector<bs::Cycle>> control(DRAWS, cyc);
     bs::SplitMix64 rng(pls::SEED);
     const double scale = checked.clock.scale();

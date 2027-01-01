@@ -13,16 +13,17 @@
 // SIGMA is the flip study's per-pick noise (ONSET_VERIFIER_DESIGN_2026_12.md 6); BARS, TOL (repetition consistency's
 // own +-32 ms) and GATE_SD were set in the plan before any number. None is tuned.
 //
-// Scores are kept as int8 in 1/STEP logits, clamped at +-CLAMP (pHit 0.00003 to 0.99997: far past any gate). Frames are
-// the low 16 bits; push() empties the ring after a gap of more than GAP_MAX frames, and recall() finds nothing past it.
-// 392 B. No NaN (-Ofast). C++11.
+// The scores are the recent hits' (HitHistory.h), as logits clamped at +-CLAMP (pHit 0.00003 to 0.99997: far past any
+// gate). No state of its own. No NaN (-Ofast). C++11.
 //
 // Must-fail mutants (VM_MUTANT; tests/unit/test_verifier_vote.cpp; 0 in every real build): 1 no gate, 2 the bars counted
-// from the pick, not from the last one found, 3 the newest repeat only, 4 the last bar's place taken by any candidate
-// in the ring, 5 a stale ring read after a long gap.
+// from the pick, not from the last one found, 3 the newest repeat only, 4 the last bar's place taken by any hit in the
+// list.
 
 #include <math.h>
 #include <stdint.h>
+
+#include "HitHistory.h"
 
 #ifndef VM_MUTANT
 #define VM_MUTANT 0
@@ -32,14 +33,11 @@ class VoteMemory {
 public:
     enum Mode : uint8_t { OFF = 0, LOCKED = 1, ALWAYS = 2, MODES = 3 };   // when AudioTracker hands the vote a bar
     static constexpr Mode DEFAULT_MODE = LOCKED;   // owner 2026-12-28, after the chips' run (plan 5.3g)
-    static constexpr int N = 128;            // candidates kept: 4 bars of 3 s at 10 a second
     static constexpr int BARS = 4;
     static constexpr int TOL = 2;            // frames
     static constexpr float SIGMA = 0.9f;     // logits
     static constexpr float GATE_SD = 2.0f;
-    static constexpr float STEP = 12.0f;     // stored units a logit
     static constexpr float CLAMP = 10.5f;
-    static constexpr uint32_t GAP_MAX = 30000;   // frames (8 min)
 
     struct Recall {
         int n;        // repeats found, at most BARS
@@ -51,33 +49,26 @@ public:
         const float q = p < lo ? lo : (p > hi ? hi : p);
         return logf(q / (1.0f - q));
     }
-    static int8_t stored(float logit) {
-        const float c = logit < -CLAMP ? -CLAMP : (logit > CLAMP ? CLAMP : logit);
-        return static_cast<int8_t>(c * STEP + (c < 0.0f ? -0.5f : 0.5f));
+    // A hit's score as the memory reads it.
+    static float scoreOf(float p) {
+        const float x = logitOf(p);
+        return x < -CLAMP ? -CLAMP : (x > CLAMP ? CLAMP : x);
     }
 
-    void push(uint32_t frame, float logit) {
-        if (n_ > 0 && frame - last_ > GAP_MAX && VM_MUTANT != 5) n_ = 0;
-        frame_[head_] = static_cast<uint16_t>(frame);
-        logit_[head_] = stored(logit);
-        head_ = static_cast<uint8_t>((head_ + 1) % N);
-        if (n_ < N) n_++;
-        last_ = frame;
-    }
-
-    Recall recall(uint32_t frame, float bar) const {
+    static Recall recall(const HitHistory& hits, uint32_t frame, float bar) {
         Recall r = {0, 0.0f};
-        if (n_ == 0 || bar <= 2.0f * TOL || (frame - last_ > GAP_MAX && VM_MUTANT != 5)) return r;
+        const int n = hits.size();
+        if (n == 0 || bar <= 2.0f * TOL) return r;
         float pos = 0.0f;   // how far back the last one found is, frames
         float sum = 0.0f;
-        int at = 0;         // entries newer than this are passed: a step back in time never goes forward in the ring
+        int at = 0;         // entries newer than this are passed: a step back in time never goes forward in the list
         for (int k = 1; k <= BARS; k++) {
             pos = VM_MUTANT == 2 ? static_cast<float>(k) * bar : pos + bar;
             float best = VM_MUTANT == 4 ? 1e9f : static_cast<float>(TOL) + 0.5f;
             int found = -1;
-            for (int i = at; i < n_; i++) {
-                const int j = (head_ + N - 1 - i) % N;
-                const float age = static_cast<float>(static_cast<uint16_t>(static_cast<uint16_t>(frame) - frame_[j]));
+            for (int i = at; i < n; i++) {
+                const int j = n - 1 - i;   // newest first
+                const float age = static_cast<float>(static_cast<int32_t>(frame - hits.frameOf(j)));
                 if (age > pos + TOL + 0.5f && VM_MUTANT != 4) break;
                 at = i;
                 const float d = fabsf(age - pos);
@@ -87,8 +78,8 @@ public:
                 }
             }
             if (found < 0) continue;
-            pos = static_cast<float>(static_cast<uint16_t>(static_cast<uint16_t>(frame) - frame_[found]));
-            sum += static_cast<float>(logit_[found]) / STEP;
+            pos = static_cast<float>(static_cast<int32_t>(frame - hits.frameOf(found)));
+            sum += scoreOf(hits.p(found));
             r.n++;
             if (VM_MUTANT == 3) break;
         }
@@ -104,8 +95,6 @@ public:
         return (x + n * r.mean) / (n + 1.0f);
     }
 
-    int size() const { return n_; }
-
 #ifdef BLINKY_HOST_HARNESS
     // Host only: the placebo row's bar is this times the bar (a lag at which the music doesn't repeat).
     static float& barScale() {
@@ -113,10 +102,4 @@ public:
         return s;
     }
 #endif
-
-private:
-    uint32_t last_ = 0;
-    uint16_t frame_[N] = {0};
-    int8_t logit_[N] = {0};
-    uint8_t head_ = 0, n_ = 0;
 };

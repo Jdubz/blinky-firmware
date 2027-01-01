@@ -3,7 +3,7 @@
 //
 // Stage B's timbre score (a logistic model on 50 features of each un-biased onset candidate, half of them made
 // track-relative by an anchored normaliser), computed the way the chip can:
-//   candidates  the first frame of each run of the un-biased shadow picker's pulses (AudioTracker::getUnbiasedPulse:
+//   candidates  the onset picker's candidates, before the pattern bias (the first frame of a run: AudioTracker::getCandidatePulse:
 //               no pattern bias, R3), frames >= 2
 //   timing      decided 2 frames late. At the candidate frame n the features that need only frames n-1 and n (and the
 //               prominence windows before n) are computed, their z values taken from the normaliser's state before the
@@ -31,7 +31,7 @@
 
 // One spectral frame's inputs (AudioTracker::processFrame; the frame dump's columns of the same names).
 struct SnareFrame {
-    float pulse;          // the un-biased shadow picker's strength (0 = none)
+    float pulse;          // the onset candidate's strength (0 = none)
     const float* mag;     // compressed magnitudes (SharedSpectralAnalysis::getMagnitudes), >= 128 bins
     float act, superflux, flux, bassflux, highflux, hfc, flat, crest, cent, roll, rawflux;
     float noiseFlux;      // SharedSpectralAnalysis::getSnareNoiseBandFlux

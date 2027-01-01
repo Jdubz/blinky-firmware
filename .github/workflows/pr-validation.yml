@@ -88,7 +88,7 @@ jobs:
         # SharedSpectralAnalysis, AdaptiveMic, BlinkyAssert; SerialOut.h since #85), their scripts, the TFLite pin
         # the NN harness builds against, the corpus they replay (and .gitmodules, which decides
         # what its checkout fetches), and this workflow.
-        audio='^(blinky-things/audio/|blinky-things/hal/|blinky-things/inputs/AdaptiveMic\.|blinky-things/inputs/SerialOut\.|blinky-things/types/BlinkyAssert\.|blinky-simulator/include/|tests/tracker/|tests/unit/test_sliding_acf\.cpp$|tests/unit/test_acf_peak_lag\.cpp$|tests/unit/test_bpm_jump\.cpp$|tests/unit/test_phase_clock\.cpp$|tests/unit/test_rhythm_signals\.cpp$|tests/unit/test_s3_source\.cpp$|tests/unit/test_snare_score\.cpp$|tests/unit/test_pattern_lock_signal\.cpp$|tests/unit/test_s1_cycle\.cpp$|tests/unit/test_tatum\.cpp$|tests/unit/test_fold_linear\.cpp$|tests/unit/test_pumping\.cpp$|tests/unit/test_onset_timing\.cpp$|tests/unit/test_onset_peak_level\.cpp$|tests/unit/test_phase_s5\.cpp$|tests/unit/test_tatum_period\.cpp$|tests/unit/test_verifier_vote\.cpp$|tests/unit/test_pdm_blocks\.cpp$|tools/gen_snare_weights\.py$|blinky-things/core/audio/|tests/unit/test_audio_bus\.cpp$|tests/unit/test_load_governor\.cpp$|tests/unit/test_pcm_stream\.cpp$|tools/setup_tflite_lib\.sh$|tools/firmware_toolchain\.json$|tools/targets/nrf52840\.json$|corpus$|\.gitmodules$|\.github/workflows/pr-validation\.yml$)'
+        audio='^(blinky-things/audio/|blinky-things/hal/|blinky-things/inputs/AdaptiveMic\.|blinky-things/inputs/SerialOut\.|blinky-things/types/BlinkyAssert\.|blinky-simulator/include/|tests/tracker/|tests/unit/test_sliding_acf\.cpp$|tests/unit/test_acf_peak_lag\.cpp$|tests/unit/test_phase_clock\.cpp$|tests/unit/test_rhythm_signals\.cpp$|tests/unit/test_drum_events\.cpp$|tests/unit/test_peak_picker\.cpp$|tests/unit/test_snare_score\.cpp$|tests/unit/test_pattern_lock_signal\.cpp$|tests/unit/test_hit_history\.cpp$|tests/unit/test_s1_cycle\.cpp$|tests/unit/test_tatum\.cpp$|tests/unit/test_fold_linear\.cpp$|tests/unit/test_pumping\.cpp$|tests/unit/test_onset_timing\.cpp$|tests/unit/test_onset_peak_level\.cpp$|tests/unit/test_tatum_period\.cpp$|tests/unit/test_verifier_vote\.cpp$|tests/unit/test_pdm_blocks\.cpp$|tools/gen_snare_weights\.py$|blinky-things/core/audio/|tests/unit/test_audio_bus\.cpp$|tests/unit/test_load_governor\.cpp$|tests/unit/test_pcm_stream\.cpp$|tools/setup_tflite_lib\.sh$|tools/firmware_toolchain\.json$|tools/targets/nrf52840\.json$|corpus$|\.gitmodules$|\.github/workflows/pr-validation\.yml$)'
         # Every file the harness sources include, asked of the compiler (both builds; -MG: the
         # NN build's TFLite headers aren't here), so a new include outside the list above
         # still runs them.
@@ -657,16 +657,6 @@ jobs:
           -fno-sanitize-recover=all -Iblinky-things tests/unit/test_acf_peak_lag.cpp -o build/test_acf_peak_lag
         build/test_acf_peak_lag
 
-    # The slot cache's reset on a tempo jump (blinky-things/audio/BpmJump.h; coupled-rhythm plan 11): it fires on a jump
-    # in either direction, an increase exactly where the old check fired; at -O1 and the firmware core's -Ofast.
-    - name: Slot reset on a tempo jump (UBSan)
-      run: |
-        for opt in -O1 -Ofast; do
-          g++ -std=c++17 -Wall -Wextra -Werror $opt -g -fsanitize=undefined,float-cast-overflow,float-divide-by-zero \
-            -fno-sanitize-recover=all -Iblinky-things tests/unit/test_bpm_jump.cpp -o build/test_bpm_jump
-          build/test_bpm_jump
-        done
-
     # A forward phase correction counts a new accent only beyond 50 ms after the last one counted
     # (blinky-things/audio/PhaseClock.h newAccent; plan 4.26): known answers from the reviews, nothing changes at a
     # constant period, and the old rule is the must-fail variant; at -O1 and the firmware core's -Ofast.
@@ -687,13 +677,13 @@ jobs:
         # signals used NaN for "not measured" and the nRF printed nan into its stream (no audio lines parsed).
         for opt in -O1 -Ofast; do
           g++ -std=c++17 -Wall -Wextra -Werror $opt -g -fsanitize=undefined,float-cast-overflow,float-divide-by-zero \
-            -fno-sanitize-recover=all -Iblinky-things tests/unit/test_rhythm_signals.cpp -o build/test_rhythm_signals
+            -fno-sanitize-recover=all -DARDUINO_ARCH_NRF52 -Iblinky-things tests/unit/test_rhythm_signals.cpp -o build/test_rhythm_signals
           build/test_rhythm_signals
         done
         # the onset verifier's must-fail mutants (VER_MUTANT 1-4: a frame late, no wait for the pending candidate, p
         # for pHit, picks counted with the score off)
         for m in $(seq 1 4); do
-          g++ -std=c++17 -Wall -Wextra -Werror -O1 -DVER_MUTANT=$m -Iblinky-things tests/unit/test_rhythm_signals.cpp \
+          g++ -std=c++17 -Wall -Wextra -Werror -O1 -DVER_MUTANT=$m -DARDUINO_ARCH_NRF52 -Iblinky-things tests/unit/test_rhythm_signals.cpp \
             -o build/test_rhythm_signals_v$m
           if build/test_rhythm_signals_v$m > build/ver_mutant_$m.txt; then
             echo "verifier mutant $m passed the tests: they don't catch it"; exit 1
@@ -761,17 +751,34 @@ jobs:
           echo "pumping mutant $m caught: $(grep -c FAIL build/pumping_mutant_$m.txt) check(s) failed"
         done
 
+    # The recent hits' one list (blinky-things/audio/HitHistory.h): known answers at both chips' sizes, then each
+    # must-fail mutant (HH_MUTANT).
+    - name: Hit history unit tests and mutants (UBSan; both chips)
+      run: |
+        for chip in ARDUINO_ARCH_NRF52 ESP32; do
+          g++ -std=c++17 -Wall -Wextra -Werror -O1 -g -fsanitize=undefined,address -fno-sanitize-recover=all -D$chip -Iblinky-things \
+            tests/unit/test_hit_history.cpp -o build/test_hit_history_$chip
+          build/test_hit_history_$chip
+        done
+        for m in 1 2 3 4 5; do
+          g++ -std=c++17 -Wall -Wextra -Werror -O1 -DHH_MUTANT=$m -DARDUINO_ARCH_NRF52 -Iblinky-things tests/unit/test_hit_history.cpp \
+            -o build/test_hit_history_m$m
+          if build/test_hit_history_m$m > build/hh_mutant_$m.txt; then
+            echo "mutant $m passed the tests: they don't catch it"; exit 1
+          fi
+        done
+
     # The pattern lock signal (plan 4.27; blinky-things/audio/PatternLockSignal.h, the one implementation): known answers
     # by construction at -O1 and -Ofast, then each must-fail mutant (PL_MUTANT, the header's list) must fail them.
     - name: PatternLockSignal unit tests and mutants (UBSan; -O1 and -Ofast)
       run: |
         for opt in -O1 -Ofast; do
           g++ -std=c++17 -Wall -Wextra -Werror $opt -g -fsanitize=undefined,float-cast-overflow,float-divide-by-zero \
-            -fno-sanitize-recover=all -Iblinky-things tests/unit/test_pattern_lock_signal.cpp -o build/test_pattern_lock_signal
+            -fno-sanitize-recover=all -DARDUINO_ARCH_NRF52 -Iblinky-things tests/unit/test_pattern_lock_signal.cpp -o build/test_pattern_lock_signal
           build/test_pattern_lock_signal
         done
-        for m in 1 2 $(seq 6 16) $(seq 18 27) 31 32 33 $(seq 70 85); do
-          g++ -std=c++17 -Wall -Wextra -Werror -O1 -DPL_MUTANT=$m -Iblinky-things tests/unit/test_pattern_lock_signal.cpp \
+        for m in 2 $(seq 6 9) $(seq 12 16) 18 19 $(seq 21 25) 31 32 $(seq 70 83) $(seq 85 88); do
+          g++ -std=c++17 -Wall -Wextra -Werror -O1 -DPL_MUTANT=$m -DARDUINO_ARCH_NRF52 -Iblinky-things tests/unit/test_pattern_lock_signal.cpp \
             -o build/test_pattern_lock_signal_m$m
           if build/test_pattern_lock_signal_m$m > build/mutant_$m.txt; then
             echo "mutant $m passed the tests: they don't catch it"; exit 1
@@ -779,24 +786,40 @@ jobs:
           echo "mutant $m caught: $(grep -c FAIL build/mutant_$m.txt) check(s) failed"
         done
 
-    # 4b, the slot cache of S3's posteriors (plan 5.3d; blinky-things/audio/SlotCache.h, RhythmSignals' own behind a
-    # host switch): known answers by construction at -O1 and -Ofast (levels, family, mapping, ic, the save gate, the
-    # recall and seed, release, eviction, end to end through RhythmSignals with L3), then each must-fail mutant
-    # (PL_MUTANT 49-55, 57, 58) must fail them.
-    - name: 4b slot cache unit tests and mutants (UBSan; -O1 and -Ofast)
+    # The one peak picker (blinky-things/audio/PeakPicker.h): every step against the paper's rule written out over the whole
+    # signal, over the 32-bit clock's wrap, then each must-fail mutant (PP_MUTANT 1-6).
+    - name: Peak picker unit tests and mutants (UBSan; -O1 and -Ofast)
       run: |
         for opt in -O1 -Ofast; do
           g++ -std=c++17 -Wall -Wextra -Werror $opt -g -fsanitize=undefined,float-cast-overflow,float-divide-by-zero \
-            -fno-sanitize-recover=all -Iblinky-things tests/unit/test_slot_cache.cpp -o build/test_slot_cache
-          build/test_slot_cache
+            -fno-sanitize-recover=all -Iblinky-things tests/unit/test_peak_picker.cpp -o build/test_peak_picker
+          build/test_peak_picker
         done
-        for m in $(seq 49 55) 57 58; do
-          g++ -std=c++17 -Wall -Wextra -Werror -O1 -DPL_MUTANT=$m -Iblinky-things tests/unit/test_slot_cache.cpp \
-            -o build/test_slot_cache_m$m
-          if build/test_slot_cache_m$m > build/slot_mutant_$m.txt; then
+        for m in $(seq 1 6); do
+          g++ -std=c++17 -Wall -Wextra -Werror -O1 -DPP_MUTANT=$m -Iblinky-things tests/unit/test_peak_picker.cpp \
+            -o build/test_peak_picker_m$m
+          if build/test_peak_picker_m$m > build/pp_mutant_$m.txt; then
             echo "mutant $m passed the tests: they don't catch it"; exit 1
           fi
-          echo "mutant $m caught: $(grep -c FAIL build/slot_mutant_$m.txt) check(s) failed"
+          echo "mutant $m caught: $(grep -c FAIL build/pp_mutant_$m.txt) check(s) failed"
+        done
+
+    # The one log of drum events (blinky-things/audio/DrumEvents.h): every reader's answers against a plain list of the same
+    # events, over the ring's and the 32-bit clock's wraps, then each must-fail mutant (DE_MUTANT 1-6).
+    - name: Drum event log unit tests and mutants (UBSan; -O1 and -Ofast)
+      run: |
+        for opt in -O1 -Ofast; do
+          g++ -std=c++17 -Wall -Wextra -Werror $opt -g -fsanitize=undefined,float-cast-overflow,float-divide-by-zero \
+            -fno-sanitize-recover=all -Iblinky-things tests/unit/test_drum_events.cpp -o build/test_drum_events
+          build/test_drum_events
+        done
+        for m in $(seq 1 6); do
+          g++ -std=c++17 -Wall -Wextra -Werror -O1 -DDE_MUTANT=$m -Iblinky-things tests/unit/test_drum_events.cpp \
+            -o build/test_drum_events_m$m
+          if build/test_drum_events_m$m > build/de_mutant_$m.txt; then
+            echo "mutant $m passed the tests: they don't catch it"; exit 1
+          fi
+          echo "mutant $m caught: $(grep -c FAIL build/de_mutant_$m.txt) check(s) failed"
         done
 
     # 4c, S1's lock as the cycle (plan 5.3c; blinky-things/audio/S1Cycle.h, AudioTracker's decision path behind a host
@@ -807,11 +830,11 @@ jobs:
       run: |
         for opt in -O1 -Ofast; do
           g++ -std=c++17 -Wall -Wextra -Werror $opt -g -fsanitize=undefined,float-cast-overflow,float-divide-by-zero \
-            -fno-sanitize-recover=all -Iblinky-things tests/unit/test_s1_cycle.cpp -o build/test_s1_cycle
+            -fno-sanitize-recover=all -DARDUINO_ARCH_NRF52 -Iblinky-things tests/unit/test_s1_cycle.cpp -o build/test_s1_cycle
           build/test_s1_cycle
         done
         for m in 1 2 3 4; do
-          g++ -std=c++17 -Wall -Wextra -Werror -O1 -DS1C_MUTANT=$m -Iblinky-things tests/unit/test_s1_cycle.cpp \
+          g++ -std=c++17 -Wall -Wextra -Werror -O1 -DS1C_MUTANT=$m -DARDUINO_ARCH_NRF52 -Iblinky-things tests/unit/test_s1_cycle.cpp \
             -o build/test_s1_cycle_m$m
           if build/test_s1_cycle_m$m > build/s1c_mutant_$m.txt; then
             echo "mutant $m passed the tests: they don't catch it"; exit 1
@@ -819,47 +842,16 @@ jobs:
           echo "mutant $m caught: $(grep -c FAIL build/s1c_mutant_$m.txt) check(s) failed"
         done
 
-    # 4d, the picker's pattern bias scaled by Q and shaped by S3's p_b (plan 5.3e; blinky-things/audio/PatternBias.h,
-    # AudioTracker::pickOnset behind a host switch): known answers by construction at -O1 and -Ofast (today's rule, the
-    # cap, Q read from RhythmSignals, p_b through S3's bins), then each must-fail mutant (PB_MUTANT 1-8: Q read as conf,
-    # the 0.3 floor on Q, no cap, shaping by min, p_b off its period, no neighbours, the bin by floor, Q shaped) must
-    # fail them.
-    - name: 4d pattern bias unit tests and mutants (UBSan; -O1 and -Ofast)
+    # The S3's settings record read by a firmware whose record is shorter (blinky-things/hal/esp32s3/BlobPrefix.h): the
+    # device config at its start survives. The mutant (Preferences::getBytes into the short buffer: nothing) must fail.
+    - name: ESP32-S3 settings blob unit test and mutant (UBSan)
       run: |
-        for opt in -O1 -Ofast; do
-          g++ -std=c++17 -Wall -Wextra -Werror $opt -g -fsanitize=undefined,float-cast-overflow,float-divide-by-zero \
-            -fno-sanitize-recover=all -Iblinky-things tests/unit/test_pattern_bias.cpp -o build/test_pattern_bias
-          build/test_pattern_bias
+        for m in 0 1; do
+          g++ -std=c++17 -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all \
+            -DBLOB_PREFIX_MUTANT=$m -Iblinky-things tests/unit/test_blob_prefix.cpp -o build/test_blob_prefix_m$m
         done
-        for m in $(seq 1 8); do
-          g++ -std=c++17 -Wall -Wextra -Werror -O1 -DPB_MUTANT=$m -Iblinky-things tests/unit/test_pattern_bias.cpp \
-            -o build/test_pattern_bias_m$m
-          if build/test_pattern_bias_m$m > build/pb_mutant_$m.txt; then
-            echo "mutant $m passed the tests: they don't catch it"; exit 1
-          fi
-          echo "mutant $m caught: $(grep -c FAIL build/pb_mutant_$m.txt) check(s) failed"
-        done
-
-    # 4f, the phase correction weighted by S5 (plan 5.3f; blinky-things/audio/PhaseS5.h, AudioTracker::phaseS5Event
-    # behind a host switch): known answers by construction at -O1 and -Ofast (the sine coupling, its window and bound,
-    # the accuracy, the fold's weight and floor, the live offset, the closed loop's recurrence), then each must-fail
-    # mutant (PS5_MUTANT 1, 3, 5, 6: the linear coupling, the gain 2, no floor, the sign reversed) must fail them.
-    # Mutants 2 and 4 are in AudioTracker's call: the L7 step below refuses them through the harness's invariants.
-    - name: 4f phase S5 unit tests and mutants (UBSan; -O1 and -Ofast)
-      run: |
-        for opt in -O1 -Ofast; do
-          g++ -std=c++17 -Wall -Wextra -Werror $opt -g -fsanitize=undefined,float-cast-overflow,float-divide-by-zero \
-            -fno-sanitize-recover=all -Iblinky-things tests/unit/test_phase_s5.cpp -o build/test_phase_s5
-          build/test_phase_s5
-        done
-        for m in 1 3 5 6; do
-          g++ -std=c++17 -Wall -Wextra -Werror -O1 -DPS5_MUTANT=$m -Iblinky-things tests/unit/test_phase_s5.cpp \
-            -o build/test_phase_s5_m$m
-          if build/test_phase_s5_m$m > build/ps5_mutant_$m.txt; then
-            echo "mutant $m passed the tests: they don't catch it"; exit 1
-          fi
-          echo "mutant $m caught: $(grep -c FAIL build/ps5_mutant_$m.txt) check(s) failed"
-        done
+        build/test_blob_prefix_m0
+        if build/test_blob_prefix_m1; then echo "mutant 1 passed the test: it doesn't catch it"; exit 1; fi
 
     # The nRF52840 microphone's two buffers (blinky-things/hal/hardware/PdmBlocks.h) against a model of the PDM
     # peripheral, the interrupt served 0-255 samples late: every block whole, in order, one block time after it began.
@@ -878,21 +870,22 @@ jobs:
     # 4e, the onset verifier as a vote (plan 5.3g; blinky-things/audio/VerifierVote.h, AudioTracker::voteFrame, the
     # setting verifiervote, default early): known answers by construction at -O1 and -Ofast on a fake snare score (WAIT's
     # hold and its exact cut, the picks without a candidate or in the warm-up, EARLY's test and its quantile, the flush,
-    # both onsets of a frame), then each must-fail mutant (VV_MUTANT 1-8, 10 and 11: keep iff pHit > the cut, unmatched picks
+    # both onsets of a frame), then each must-fail mutant (VV_MUTANT 1-8 and 10-14: keep iff pHit > the cut, unmatched picks
     # dropped, warm-up picks dropped, the early test without the quantile, the quantile at the median, a held onset
     # timed at its emission, early keeps before the warm-up, a held onset lost when switched off, two emissions in one
-    # frame cut to the stronger, a held onset's frame its emission's) must fail them. Mutant 9 (the vote before the snare step) is AudioTracker's: the vote
+    # frame cut to the stronger, a held onset's frame its emission's, an early keep
+    # or a decision that doesn't ask the memory, a pick whose candidate is decided taken for one without) must fail them. Mutant 9 (the vote before the snare step) is AudioTracker's: the vote
     # check below refuses it through the harness's invariants.
     - name: 4e verifier vote unit tests and mutants (UBSan; -O1 and -Ofast)
       run: |
         for opt in -O1 -Ofast; do
           g++ -std=c++17 -Wall -Wextra -Werror $opt -g -fsanitize=undefined,float-cast-overflow,float-divide-by-zero \
-            -fno-sanitize-recover=all -Iblinky-things tests/unit/test_verifier_vote.cpp -o build/test_verifier_vote
+            -fno-sanitize-recover=all -DARDUINO_ARCH_NRF52 -Iblinky-things tests/unit/test_verifier_vote.cpp -o build/test_verifier_vote
           build/test_verifier_vote
         done
-        for m in VV:1 VV:2 VV:3 VV:4 VV:5 VV:6 VV:7 VV:8 VV:10 VV:11 VV:12 VV:13 VM:1 VM:2 VM:3 VM:4 VM:5; do
+        for m in VV:1 VV:2 VV:3 VV:4 VV:5 VV:6 VV:7 VV:8 VV:10 VV:11 VV:12 VV:13 VV:14 VM:1 VM:2 VM:3 VM:4; do
           k=${m%:*}; m=$k${m#*:}
-          g++ -std=c++17 -Wall -Wextra -Werror -O1 -D${k}_MUTANT=${m#$k} -Iblinky-things tests/unit/test_verifier_vote.cpp \
+          g++ -std=c++17 -Wall -Wextra -Werror -O1 -D${k}_MUTANT=${m#$k} -DARDUINO_ARCH_NRF52 -Iblinky-things tests/unit/test_verifier_vote.cpp \
             -o build/test_verifier_vote_m$m
           if build/test_verifier_vote_m$m > build/vv_mutant_$m.txt; then
             echo "mutant $m passed the tests: they don't catch it"; exit 1
@@ -910,11 +903,11 @@ jobs:
       run: |
         for opt in -O1 -Ofast; do
           g++ -std=c++17 -Wall -Wextra -Werror $opt -g -fsanitize=undefined,float-cast-overflow,float-divide-by-zero \
-            -fno-sanitize-recover=all -Iblinky-things tests/unit/test_tatum_period.cpp -o build/test_tatum_period
+            -fno-sanitize-recover=all -DARDUINO_ARCH_NRF52 -Iblinky-things tests/unit/test_tatum_period.cpp -o build/test_tatum_period
           build/test_tatum_period
         done
         for m in 1 2 3 4 5; do
-          g++ -std=c++17 -Wall -Wextra -Werror -O1 -DTP_MUTANT=$m -Iblinky-things tests/unit/test_tatum_period.cpp \
+          g++ -std=c++17 -Wall -Wextra -Werror -O1 -DTP_MUTANT=$m -DARDUINO_ARCH_NRF52 -Iblinky-things tests/unit/test_tatum_period.cpp \
             -o build/test_tatum_period_m$m
           if build/test_tatum_period_m$m > build/tp_mutant_$m.txt; then
             echo "mutant $m passed the tests: they don't catch it"; exit 1
@@ -1031,35 +1024,14 @@ jobs:
         g++ $F $C -O2 tests/tracker/nudge_chip.cpp -o build/nudge_chip
 
     # The host studies' cycle placement and statistics (pl_cycles.h, study_stats.h) against known answers at -O0, -O2 and
-    # under UBSan + ASan, every must-fail mutant (PLS_MUTANT 1-7, 12, 13: the lag's sign, bins at j P / (n + 1), BH
-    # without the sort, the bootstrap unpaired, the 60 fps clock, back ignored, a one-sided p, the fold from the signal's
-    # bins, Holm without its running maximum), and the studies compiled (4d's bias_study, plan 5.3e, and 4f's phase_study,
-    # plan 5.3f, with T2's known answers and mutants).
+    # under UBSan + ASan, every must-fail mutant (PLS_MUTANT 1-7, 13: the lag's sign, bins at j P / (n + 1), BH
+    # without the sort, the bootstrap unpaired, the 60 fps clock, back ignored, a one-sided p,
+    # Holm without its running maximum).
     # Needs the corpus pin with the C++ pattern lock scorer (corpus/cpp/blinky_scoring/pattern_lock_score.h,
     # blinky-corpus#70).
     - name: Pattern lock study helpers, tests and mutants (pl_cycles.h, study_stats.h)
       run: |
         tests/tracker/test_pl_cycles.sh corpus/cpp build
-        g++ -std=c++17 -O2 -Wall -Wextra -Werror -pthread -Icorpus/cpp -Itests/tracker tests/tracker/bias_study.cpp \
-          -o build/bias_study
-        # 4f's screen (plan 5.3f): T2 (phase_metrics.h) against known answers and its mutants (PHM_MUTANT 1-4), then
-        # phase_study compiled
-        for opt in -O0 -O2 "-O1 -g -fsanitize=undefined,address -no-pie -fno-sanitize-recover=all"; do
-          # shellcheck disable=SC2086  # a list of flags
-          g++ -std=c++17 -Wall -Wextra -Werror -Wno-psabi $opt -Icorpus/cpp -Itests/tracker \
-            tests/tracker/test_phase_metrics.cpp -o build/test_phase_metrics
-          build/test_phase_metrics
-        done
-        for m in 1 2 3 4; do
-          g++ -std=c++17 -Wall -Wextra -Werror -Wno-psabi -O1 -DPHM_MUTANT=$m -Icorpus/cpp -Itests/tracker \
-            tests/tracker/test_phase_metrics.cpp -o build/test_phase_metrics_m$m
-          if build/test_phase_metrics_m$m > build/phm_mutant_$m.txt; then
-            echo "T2 mutant $m passed the tests: they don't catch it"; exit 1
-          fi
-          echo "T2 mutant $m caught: $(grep -c FAIL build/phm_mutant_$m.txt) check(s) failed"
-        done
-        g++ -std=c++17 -O2 -Wall -Wextra -Werror -Wno-psabi -pthread -Icorpus/cpp -Iblinky-things -Itests/tracker \
-          tests/tracker/phase_study.cpp -o build/phase_study
         # what the studies share (study_run.h, pcm_replay.h, tracker_metrics.h's onsets): known answers, PCMR_MUTANT 1-2
         for m in 0 1 2; do
           g++ -std=c++17 -O1 -Wall -Wextra -Werror -pthread -DPCMR_MUTANT=$m -Icorpus/cpp -Itests/tracker \
@@ -1106,25 +1078,6 @@ jobs:
             echo "mutant $m passed the tests: they don't catch it"; exit 1
           fi
           echo "mutant $m caught: $(grep -c FAIL build/opl_mutant_$m.txt) check(s) failed"
-        done
-
-    # RhythmSignals' host-only switches for the snare memory by PL (plan 4.28; -DBLINKY_HOST_HARNESS, as the harness
-    # builds): the events S3 learns, the replayed S1 re-open and snare restarts; each must-fail mutant (RS_HOST_MUTANT
-    # 1-4) must fail them.
-    - name: RhythmSignals host switches and mutants (UBSan; -O1 and -Ofast)
-      run: |
-        for opt in -O1 -Ofast; do
-          g++ -std=c++17 -Wall -Wextra -Werror $opt -g -fsanitize=undefined,float-cast-overflow,float-divide-by-zero \
-            -fno-sanitize-recover=all -DBLINKY_HOST_HARNESS -Iblinky-things tests/unit/test_s3_source.cpp -o build/test_s3_source
-          build/test_s3_source
-        done
-        for m in 1 2 3 4; do
-          g++ -std=c++17 -Wall -Wextra -Werror -O1 -DBLINKY_HOST_HARNESS -DRS_HOST_MUTANT=$m -Iblinky-things \
-            tests/unit/test_s3_source.cpp -o build/test_s3_source_m$m
-          if build/test_s3_source_m$m > build/s3_mutant_$m.txt; then
-            echo "mutant $m passed the tests: they don't catch it"; exit 1
-          fi
-          echo "mutant $m caught: $(grep -c FAIL build/s3_mutant_$m.txt) check(s) failed"
         done
 
     # An onset's time is when its audio arrived, however late update() ran (AudioTracker::getUpdateOnsetHeardAgeMs and
@@ -1207,45 +1160,17 @@ jobs:
         done
         build/acf_gate --harness build/tracker_harness --ffmpeg "$FFMPEG"
 
-    # The restored build (plan 4.28): the cycle choice and the pattern-sequence table back from their own C++ (removed
-    # in #402), host harness only. test_s3_source_harness.py reads it (its S3 must be the plain build's).
-    - name: Build the restored harness
-      run: tests/tracker/build_restored_harness.sh build/tracker_harness_restored
-
     # The whole folder in one run (the Python gates of tests/tracker/PYTHON_GATES.txt), and the job waits for the
     # longest test once rather than once per step. Tests of complete reviews skip on a corpus pin without them; a test
     # skipped because a harness isn't set fails the step.
-    - name: Tracker tests (tests/tracker, with the harness and the restored build)
+    - name: Tracker tests (tests/tracker, with the harness)
       run: |
         set -o pipefail
-        TRACKER_HARNESS=build/tracker_harness TRACKER_RESTORED_HARNESS=build/tracker_harness_restored \
+        TRACKER_HARNESS=build/tracker_harness \
           python -m pytest -q -rsfE --durations=15 tests/tracker | tee pytest.txt
-        if grep -E '^SKIPPED.*TRACKER_(RESTORED_)?HARNESS' pytest.txt; then
+        if grep -E '^SKIPPED.*TRACKER_HARNESS' pytest.txt; then
           echo "::error::tests skipped for want of a harness"; exit 1
         fi
-
-    # 4f's stability test, loop L7 (plan 5.3f; tests/tracker/l7_step.cpp): A7's 40 ms kick step on the real tracker
-    # with the loop closed, the phase at the known kicks settled within 4 kicks and no overshoot beyond 1 frame, seeds
-    # 0-3. 4f on must pass (UBSan build: its invariants too); today's phase (off) must fail it, so the test can; and
-    # each harness mutant must fail it: 2 (w read after the event's own update) and 4 (the stale reference) through the
-    # harness's invariants, 3 (the gain 2) on the loop itself, 6 (the sign reversed) both ways.
-    - name: 4f L7 step (A7, the loop closed; must-fail off and mutants)
-      run: |
-        g++ -std=c++17 -O2 -Wall -Wextra -Werror -Itests/tracker tests/tracker/l7_step.cpp -o build/l7_step
-        build/l7_step --harness build/tracker_harness_ubsan --mode on --expect pass
-        build/l7_step --harness build/tracker_harness --mode off --expect fail
-        SRCS="tests/tracker/tracker_harness.cpp blinky-things/audio/AudioTracker.cpp \
-          blinky-things/audio/SharedSpectralAnalysis.cpp blinky-things/inputs/AdaptiveMic.cpp \
-          blinky-things/types/BlinkyAssert.cpp"
-        FLAGS="-std=c++17 -DBLINKY_HOST_HARNESS -DARDUINO_ARCH_NRF52 -DBLINKY_PLATFORM_NRF52840 \
-          -Iblinky-simulator/include -Iblinky-things"
-        for m in 2 3 4 6; do
-          g++ $FLAGS -O2 -DPS5_MUTANT=$m $SRCS -o build/tracker_harness_ps5_m$m
-          if build/l7_step --harness build/tracker_harness_ps5_m$m --mode on --seeds 0 > build/l7_mutant_$m.txt 2>&1; then
-            echo "mutant $m passed L7: it doesn't catch it"; cat build/l7_mutant_$m.txt; exit 1
-          fi
-          echo "mutant $m caught: $(grep -E -m1 'FAIL|invariant' build/l7_mutant_$m.txt | cut -c1-160)"
-        done
 
     # 4e's vote on real music (plan 5.3g; tests/tracker/vote_check.cpp): one complete review at -50 dB, the switches
     # absent and the defaults (early, its memory while locked) byte-identical, wait and early with every path taken (held, kept late, dropped; early keeps) and the
@@ -1521,7 +1446,7 @@ jobs:
       run: |
         for opt in -O1 -Ofast; do
           g++ -std=c++17 -Wall -Wextra -Werror $opt -g -fsanitize=address,undefined -no-pie -fno-sanitize-recover=all \
-            -Iblinky-things tests/unit/test_rhythm_signals.cpp -o build/test_rhythm_signals_asan
+            -DARDUINO_ARCH_NRF52 -Iblinky-things tests/unit/test_rhythm_signals.cpp -o build/test_rhythm_signals_asan
           build/test_rhythm_signals_asan
         done
 

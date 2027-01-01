@@ -22,9 +22,10 @@ def run(tmp: Path, pcm: np.ndarray, tag: str, extra=()):
     p = tmp / "in.pcm"
     pcm.tofile(p)
     out, pd, ff, st = tmp / f"{tag}.csv", tmp / f"{tag}_pat.csv", tmp / f"{tag}_frames.csv", tmp / f"{tag}_sig.csv"
+    pl = tmp / f"{tag}_pl.csv"
     subprocess.run([EXE, str(p), str(out), "60", "0.25", "1", f"--pattern-dump={pd}", f"--frame-features={ff}",
-                    f"--signals-trace={st}", G.PICKER_ONLY, *extra], check=True)
-    return (np.genfromtxt(out, delimiter=",", names=True), G.tracker_cycles(st),
+                    f"--signals-trace={st}", f"--pl-dump={pl}", G.PICKER_ONLY, *extra], check=True)
+    return (np.genfromtxt(out, delimiter=",", names=True), G.tracker_cycles(st, pl),
             np.genfromtxt(ff, delimiter=",", names=True), out.read_bytes())
 
 
@@ -49,7 +50,7 @@ def scored(rows, cycles, truth, extra_lag=None):
 @pytest.fixture(scope="module")
 def a1(tmp_path_factory):
     tmp = tmp_path_factory.mktemp("a1")
-    pcm, truth = S.scenario("A1")
+    pcm, truth = S.scenario("A1+room")   # T3 reads the pattern lock's pattern: a scene the hit score can read (synth.room)
     return tmp, pcm, truth, run(tmp, pcm, "base")
 
 
@@ -87,23 +88,36 @@ def t2_ceiling(truth) -> float:
     return 1.0 - float(np.mean([G.lock(rng.random(m)) for m in n for _ in range(200)]))
 
 
-def test_oracle_on_true_kicks_locks(a1):
+@pytest.fixture(scope="module")
+def oracle_run(a1):
+    """A1 with the oracle on its true kicks: (its windows, the baseline's lag)."""
+    tmp, pcm, truth, (rows, _, frames, _) = a1
+    k = np.asarray(truth.kicks)
+    lag = lag_of(G.edges(rows)[0], k)
+    of = tmp / "o2.txt"
+    np.savetxt(of, G.oracle_times(k, G.bassflux_delay(frames, k)), fmt="%.6f")
+    r, p, _, _ = run(tmp, pcm, "o2", [f"--rhythm-oracle={of}", "--rhythm-oracle-sources=012"])
+    return scored(r, p, truth, extra_lag=lag)[0][0]
+
+
+def test_oracle_on_true_kicks_locks(a1, oracle_run):
     """Plan 4.1 L2: with the oracle on A1, T1 = 1 and T2 within 0.05 of its ceiling (1 minus the random null, about
     0.6 here; the plan's old "T2 >= 0.8" was above what T2 can reach)."""
-    tmp, pcm, truth, (rows, _, frames, _) = a1
-    det, _ = G.edges(rows)
-    lag = lag_of(det, np.asarray(truth.kicks))
-    delay = G.bassflux_delay(frames, np.asarray(truth.kicks))
-    of = tmp / "o2.txt"
-    np.savetxt(of, G.oracle_times(np.asarray(truth.kicks), delay), fmt="%.6f")
-    r, p, _, _ = run(tmp, pcm, "o2", [f"--rhythm-oracle={of}", "--rhythm-oracle-sources=012"])
-    (wins, _, _), _ = scored(r, p, truth, extra_lag=lag)
-    t1, t2, t3 = (np.nanmean([w[k] for w in wins]) for k in ("T1", "T2", "T3"))
-    ceil = t2_ceiling(truth)
+    t1, t2 = (np.nanmean([w[k] for w in oracle_run]) for k in ("T1", "T2"))
+    ceil = t2_ceiling(a1[2])
     assert 0.55 < ceil < 0.65
-    assert t1 == 1.0, (t1, t2, t3)
+    assert t1 == 1.0, (t1, t2)
     assert t2 >= ceil - 0.05, (t2, ceil)
-    assert t3 >= 0.9, (t1, t2, t3)
+
+
+def test_a_hit_on_the_accent_is_predicted_once(oracle_run):
+    """The oracle puts the accent on the kicks: T3 >= 0.9 (plan 4.1 L2; 0.75 with the seam between cycles on the accent, plan 5.3q)."""
+    assert np.nanmean([w["T3"] for w in oracle_run]) >= 0.9
+
+
+def start_offset(cycles, kicks) -> float:
+    """The median offset of the tracker's cycle starts from the nearest kick, s (from 15 s on)."""
+    return float(np.median([c.start - kicks[np.argmin(np.abs(kicks - c.start))] for c in cycles if c.start > 15.0]))
 
 
 def test_oracle_pulses_land_in_the_frames_oracle_frames_names(a1):
@@ -127,41 +141,28 @@ def test_oracle_pulses_land_in_the_frames_oracle_frames_names(a1):
     assert (np.ceil(times * 62.5).astype(int)[: len(want)] != want).mean() > 0.2
 
 
-def test_oracle_without_the_latency_term_moves_the_offset_by_the_delay(a1):
-    """Plan 4.1 mutation: an oracle built without the kick -> bass-flux delay puts every pulse `delay` early, and
-    T3's offset search (the cross-check, gate_support.offset_check) must report it (within a frame)."""
+def test_the_oracle_moves_the_phase_and_not_the_predictions(a1):
+    """Plan 4.1 mutation: the tracker's cycle starts follow the oracle's pulses: an oracle without the kick -> bass-flux
+    delay puts them `delay` early, one 40 ms late puts them 40 ms late. The predicted hits stay on the kicks within a
+    frame: the lock folds the heard hits, so its pattern takes up the phase's error. (Until 2026-12-31 both read T3's
+    offset: the old pattern was a fold of the oracle's own source.)"""
     tmp, pcm, truth, (rows, _, frames, _) = a1
-    det, _ = G.edges(rows)
     k = np.asarray(truth.kicks)
-    lag = lag_of(det, k)
+    lag = lag_of(G.edges(rows)[0], k)
     delay = G.bassflux_delay(frames, k)
-    offs = {}
-    for name, d in (("with", delay), ("without", 0.0)):
+    start, pred = {}, {}
+    for name, shift, d in (("with", 0.0, delay), ("without", 0.0, 0.0), ("late", 0.040, delay)):
         of = tmp / f"olat_{name}.txt"
-        np.savetxt(of, G.oracle_times(k, d), fmt="%.6f")
+        np.savetxt(of, G.oracle_times(k + shift, d), fmt="%.6f")
         r, p, _, _ = run(tmp, pcm, f"olat_{name}", [f"--rhythm-oracle={of}", "--rhythm-oracle-sources=012"])
-        (_, chk, _), _ = scored(r, p, truth, extra_lag=lag)
-        offs[name] = chk.search_s
+        start[name] = start_offset(p, k)
+        pred[name] = scored(r, p, truth, extra_lag=lag)[0][1].search_s
     # A1's delay is under a frame (13.6 ms), so the pulses move by 0 or 1 frame each; the tracker's phase follows
     # their mean. Half the delay as tolerance, so an oracle that moved nothing would fail.
     assert delay > 0.008, delay
-    assert offs["with"] - offs["without"] == pytest.approx(delay, abs=delay / 2), (offs, delay)
-
-
-def test_oracle_shift_moves_the_T3_offset(a1):
-    tmp, pcm, truth, (rows, _, frames, _) = a1
-    det, _ = G.edges(rows)
-    k = np.asarray(truth.kicks)
-    lag = lag_of(det, k)
-    delay = G.bassflux_delay(frames, k)
-    offs = []
-    for shift in (0.0, 0.040):
-        of = tmp / f"os{shift}.txt"
-        np.savetxt(of, G.oracle_times(k + shift, delay), fmt="%.6f")
-        r, p, _, _ = run(tmp, pcm, f"os{shift}", [f"--rhythm-oracle={of}", "--rhythm-oracle-sources=012"])
-        (_, chk, _), _ = scored(r, p, truth, extra_lag=lag)
-        offs.append(chk.search_s)
-    assert offs[1] - offs[0] == pytest.approx(0.040, abs=0.010)
+    assert start["with"] - start["without"] == pytest.approx(delay, abs=delay / 2), (start, delay)
+    assert start["late"] - start["with"] == pytest.approx(0.040, abs=0.008), start
+    assert max(pred.values()) - min(pred.values()) <= 0.016, pred
 
 
 def test_offset_decomposition_on_a1(a1):
@@ -178,18 +179,9 @@ def test_offset_decomposition_on_a1(a1):
 
 @pytest.fixture(scope="module")
 def ghosts(tmp_path_factory):
-    """A1 plus off-pattern ghost hats: two per bar on odd 16ths (A1's hats are on the off-beat 8ths), at levels spread
-    over 30 dB. On A1 itself the bias changes nothing (213 detections either way, CI 2026-12-04): every onset is far
-    from the picker's threshold, so the bias's at most 1.3x delta can't move it, and a test there tests nothing.
-    Graded ghosts put some onsets inside that band, off the pattern, where the bias is meant to act."""
+    """synth.ghost_hats with the bias on and off."""
     tmp = tmp_path_factory.mktemp("ghosts")
-    tr = S.Track(60, seed=0)
-    tr.bars(S.FOUR_FLOOR, 128, 0.0, 32)
-    rng = np.random.default_rng(5)
-    step = 60 / 128 / 4
-    for b in range(32):
-        for s in rng.choice([1, 3, 5, 7, 9, 11, 13, 15], 2, replace=False):
-            tr.hit("H", b * 16 * step + s * step, float(10 ** rng.uniform(-1.5, 0.0)))
+    tr = S.ghost_hats()
     pcm = tr.render()
     rows_on = run(tmp, pcm, "on", ["--onset-pattern-bias=0.3"])[0]
     rows_off = run(tmp, pcm, "off", ["--onset-pattern-bias=0"])[0]
@@ -292,7 +284,7 @@ def test_a7_offset_moves_by_the_displacement(tmp_path_factory):
     phase 2 section 9); against the kicks themselves it stays put. (Until 2026-12-06 this ran with the output and the
     internal phase in turn; T3's cycles no longer read the rows' phase.)"""
     tmp = tmp_path_factory.mktemp("a7")
-    pcm, truth = S.scenario("A7")
+    pcm, truth = S.scenario("A7+room")
     rows, cycles, _, _ = run(tmp, pcm, "a7")
     k = np.asarray(truth.kicks)
     t0, t1 = truth.sections
@@ -323,7 +315,7 @@ def test_no_rhythm_outputs_before_the_first_onset(tmp_path):
     subprocess.run([EXE, str(p), str(out), "60", "0.25", "1", "--flux-lambda=0"], check=True)
     rows = np.genfromtxt(out, delimiter=",", names=True)
     assert not (rows["onset"] > 0).any()
-    assert rows["rhythm"].max() == 0 and rows["plp_pulse"].max() == 0 and rows["beat_trust"].max() == 0
+    assert rows["rhythm"].max() == 0 and rows["plp_pulse"].max() == 0
 
 
 def test_every_counted_beat_starts_a_cycle_through_overruns(tmp_path):

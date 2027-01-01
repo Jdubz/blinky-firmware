@@ -25,7 +25,7 @@ namespace esp32s3 {
 struct ConfigBackend {
     static void begin();
     static bool ready();
-    static size_t load(uint8_t* buf, size_t n);  // the stored blob; 0 for none
+    static size_t load(uint8_t* buf, size_t n);  // the stored blob's first n bytes (BlobPrefix.h); 0 for none
     static void reportLoaded(const char* deviceName, bool deviceValid);
     static void reportDefaults();
     static bool prepare(const uint8_t*, size_t) { return false; }  // nothing to prepare

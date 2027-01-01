@@ -220,12 +220,3 @@ def test_fills_do_not_reset_section_memory(tmp_path_factory):
     for k in (1.5, 2.0):
         erased = [(c[0], c[1], 0.0, c[3], c[4] * k) if c[0] >= A5_FILLS[0] else c for c in s.cyc]
         fails(G.check_no_reset_at_fills, erased, A5_FILLS, A5_BAR, False)
-
-
-# --- 4.10 peakiness --------------------------------------------------------------------------------------
-
-
-def test_peakiness_in_range_and_high_on_steady(tmp_path_factory):
-    """At every cycle start in [0, 1 - 1/len], and >= 0.9 on A1 after 8 bars."""
-    _, s, truth = scenario("A1", tmp_path_factory)
-    G.check_peakiness(s.peak, 8 * bar_s(truth), 0.9)

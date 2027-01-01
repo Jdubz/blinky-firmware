@@ -248,7 +248,7 @@ def test_mutant_filter_on_by_default_fails_l4(tmp_path_factory):
 def ghosts(tmp_path_factory):
     """Four on the floor with closed hats on every 8th (a tatum the high flux carries: A1's off-beat hats read absent,
     which made the R3 identity vacuous until 2026-12-24), plus graded off-pattern ghost hats on odd 16ths
-    (test_rhythm_harness.ghosts' construction), where the bias moves picks."""
+    (synth.ghost_hats' construction), where the bias moves picks."""
     tr = S.Track(60, seed=0)
     tr.bars({"K": [0, 4, 8, 12], "S": [], "H": [0, 2, 4, 6, 8, 10, 12, 14]}, 128, 0.0, 32)
     rng = np.random.default_rng(5)

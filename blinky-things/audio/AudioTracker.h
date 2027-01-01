@@ -5,7 +5,6 @@
 #include "CostWindow.h"
 #include "S1Cycle.h"
 #include "TatumPeriod.h"
-#include "PhaseS5.h"
 #include "VerifierVote.h"
 #include "AudioControl.h"
 #include "../hal/Platform.h"
@@ -48,6 +47,7 @@ struct FrameOnsetNN {
 
 #include "SharedSpectralAnalysis.h"
 #include "OnsetDetector.h"
+#include "PeakPicker.h"
 #include "PhaseClock.h"
 #include "SlidingAcf.h"
 #include "../inputs/AdaptiveMic.h"
@@ -57,10 +57,6 @@ struct FrameOnsetNN {
 #include "HitNudge.h"
 #include "hit_nudge_model_data.h"
 #endif
-
-// Pattern slot cache (v82): caches PLP patterns for instant section recall
-static constexpr int SLOT_COUNT = 4;
-static constexpr int SLOT_BINS = 16;
 
 // T1.5 — spectral feature snapshot captured at each onset (either detector).
 // Emitted in the transient JSON so offline analysis can cluster TP vs FP
@@ -79,27 +75,18 @@ struct PulseFeatureSnapshot {
 };
 
 
-struct PatternSlot {
-    float bins[SLOT_BINS];   // Resampled PLP pattern digest
-    float confidence;         // PLP confidence when snapshot taken
-    uint16_t totalBars;      // Bars observed with this pattern
-    uint8_t age;             // LRU counter (0 = most recent)
-    bool valid;              // Is this slot populated?
-    bool seeded;             // Template-seeded (one-shot per slot)
-};
-
 /**
  * AudioTracker - Audio analysis with decoupled tempo/onset architecture
  *
- * ACF + PLP architecture:
+ * ACF + pattern lock architecture:
  *   Period path:  spectral flux + bass energy → ACF → beat period → bar multipliers
  *   Onset path:   FrameOnsetNN → pulse detection (visual sparks)
- *   Pattern path:  PLP epoch-folds the bass-flux OSS at the detected (fractional) period → repeating pattern
+ *   Phase path:   bass flux folded at the detected (fractional) period → the accent, which the phase follows
+ *   Pattern path: PatternLockSignal folds the scored hits over the bar at each cycle → the one pattern (takePattern)
  *
  * Key design: Period estimation uses multi-source ACF (bass + flux, NN-independent).
  * Beat-level ACF peaks are multiplied (2×/3×/4×) to find bar-level candidates.
  * Epoch-fold variance scoring selects the period with the best pattern contrast.
- * NN onset drives visual pulse and gates the epoch-fold source for pattern quality.
  */
 class AudioTracker {
 public:
@@ -143,17 +130,14 @@ public:
     int getPlpPatternLen() const { return plpPatternLen_; }
     float getAcfPeakStrength() const { return acfPeakStrength_; }
     int getPlpBestSource() const { return plpBestSource_; }
-    float getPlpNNAgreement() const { return plpNNAgreement_; }
-    float getPlpReliability() const { return plpMeanReliability_; }
     float getOnsetDensity() const { return onsetDensity_; }
     float getBpmMin() const { return bpmMin; }
     float getBpmMax() const { return bpmMax; }
     uint32_t getLastAcfMs() const { return lastAcfDurationMs_; }
-    uint32_t getLastPlpMs() const { return lastPlpMs_; }
     // Tempo analysis cost, mean and max in us over the last closed 5 s window (0 until one
     // closes), like SharedSpectralAnalysis's onsetUs. acf = one decision's ACF work (snapshot,
     // pass 1, syncopation candidates, pass 2, refinement, accent fold), summed over the frames
-    // it is spread across; plp = updatePlpAnalysis per decision. A decision is spread over the
+    // it is spread across. A decision is spread over the
     // frames of one acfPeriodMs cycle, so what a single loop iteration carries is the slice:
     // all tempo work in one spectral frame (the incremental ACF update plus whatever analysis
     // steps fall in it). `json info` reports these next to maxFrameMs.
@@ -163,8 +147,6 @@ public:
     // render loop, USB, the SoftDevice), as before; only the resolution changed.
     uint32_t getAcfUs() const { return acfCost_.mean; }
     uint32_t getAcfMaxUs() const { return acfCost_.maxClosed; }
-    uint32_t getPlpUs() const { return plpCost_.mean; }
-    uint32_t getPlpMaxUs() const { return plpCost_.maxClosed; }
     uint32_t getAcfSliceUs() const { return acfSliceCost_.mean; }
     uint32_t getAcfSliceMaxUs() const { return acfSliceCost_.maxClosed; }
     // Per-stage cost (AcfStage order): mean / max over the last closed 5 s window.
@@ -207,7 +189,6 @@ public:
     void setKickEvidenceForTest(bool on) { rhythmSignals_.setKickEvidence(on); }
     void setKickGateForTest(bool on) { rhythmSignals_.setKickGate(on); }
     void setSnareForTest(bool on) { rhythmSignals_.setSnare(on); }
-    void setPatternLockOffForTest(int n) { rhythmSignals_.setPatternLockOff(n); }
     using RhythmOverrideHook = float (*)(void* ctx, int src, float value);
     void setRhythmOverrideHook(RhythmOverrideHook hook, void* ctx) { rhythmOverrideHook_ = hook; rhythmOverrideCtx_ = ctx; }
     // Test hook (plan 4.16, the hi-hat grid's what-if): once per decision, after pass 1 has listed its candidates and
@@ -219,9 +200,8 @@ public:
     void setCandidateFilterHook(CandidateFilterHook hook, void* ctx) { candFilterHook_ = hook; candFilterCtx_ = ctx; }
     // Test hook (plan 4.17, the phase filter's shadow, reported only): what a second phase estimate beside today's needs
     // to know of the tracker, with the frame on RhythmSignals' clock. 'D' each applied decision, after the phase
-    // correction: v = {target phase, fractional period, 1 if the phase snapped (period jump) else 0}. 'A' each PLP
-    // analysis that wrote plpPattern_: v = {the frame (fractional) where its bin 0 sits, 1 if rotated to the accent},
-    // then the pattern. 'S' each slot check (it may blend a cached pattern in, keeping bin 0): the pattern.
+    // correction: v = {target phase, fractional period, 1 if the phase snapped (period jump) else 0}. 'A' each cycle's
+    // pattern (takePattern): v = {the frame (fractional) where its bin 0 sits, the frames it covers}, then the pattern.
     // Unset (the default, and every device build): nothing is called.
     using PhaseTraceHook = void (*)(void* ctx, char kind, uint32_t signalFrame, const double* v, int nv,
                                     const float* pattern, int n);
@@ -267,9 +247,9 @@ public:
     // vote is off. The onset verifier (RhythmSignals::onPick) reports on these picks whatever the vote does.
     float getLastPickPulse() const { return lastPickPulse_; }
     const VerifierVote& getVerifierVote() const { return vote_; }
-    // The un-biased shadow picker's strength this frame (0 = no onset): the picker's step without the pattern bias
-    // (snare stage D's candidates, R3). Equal to getLastFramePulse() at onsetPatternBias 0.
-    float getUnbiasedPulse() const { return unbiasedPulse_; }
+    // The onset candidate's strength this frame (0 = none): what the picker finds without the pattern bias (R3). A pick is
+    // a candidate the bias also lets through, at its first step or at a later one in its gap.
+    float getCandidatePulse() const { return candidatePulse_; }
     // The picker's margin this frame (reported only, the stream's "pkf"; COUPLED_RHYTHM_PLAN 7a): the largest ODF
     // step of the frame and the picker's moving mean at that step. The picker fires where odf >= mean + delta x the
     // pattern bias (and the max and gap rules hold), so these say how close each frame came, on each chip's own scale.
@@ -340,7 +320,7 @@ public:
     //             the mel bands, and the onset front end (onsetUs is the part of it)
     //   frame     one spectral frame end to end: samples in, process(), processFrame()
     //             (onset decision, rhythm buffers, the tempo slice: acfSliceUs is part of it)
-    //   update    the whole update(): mic, every frame, pattern slots, output synthesis
+    //   update    the whole update(): mic, every frame, output synthesis
     uint32_t getMicUs() const { return micCost_.mean; }
     uint32_t getSpectralUs() const { return spectralCost_.mean; }
     uint32_t getSpectralMaxUs() const { return spectralCost_.maxClosed; }
@@ -397,20 +377,14 @@ public:
     using FrameHook = void (*)(void* ctx);
     void setFrameHook(FrameHook hook, void* ctx) { frameHook_ = hook; frameHookCtx_ = ctx; }
 
-    // Pattern slot cache (v82)
-    int getActiveSlotId() const { return activeSlot_; }
-    // Slot-cache resets on a tempo jump since begin() (BpmJump::resetsSlots; the host harness's slot_resets column).
-    uint32_t getSlotResetCount() const { return slotResets_; }
     const RhythmSignals& getRhythmSignals() const { return rhythmSignals_; }
+    const HitHistory& getHitHistory() const { return hits_; }
 #ifdef BLINKY_PLATFORM_ESP32S3
     using HitNudge = hitnudge::HitNudgeT<HitNudgeModel>;
     const HitNudge& getHitNudge() const { return hitNudge_; }
     uint32_t getNudgeUs() const { return nudgeCost_.mean; }   // a place, one a frame: mean / max us, the last 5 s window's
     uint32_t getNudgeMaxUs() const { return nudgeCost_.maxClosed; }
 #endif
-    const struct PatternSlot& getSlot(int i) const { return slots_[i]; }
-    static constexpr int getSlotCount() { return SLOT_COUNT; }
-    void resetSlots();
 
     // === Tunable parameters ===
     // Diagnostic: scale all downstream AudioControl values (energy, pulse,
@@ -436,13 +410,9 @@ public:
     float activationThreshold = 0.3f;
 
     // PLP (Predominant Local Pulse)
-    float plpConfAlpha = 0.25f;        // Confidence EMA smoothing rate (was 0.15)
-    float plpNovGain = 1.0f;           // Pattern contrast: power-law exponent (>1 sharpens peaks, 1.0=linear)
-    float plpSignalFloor = 0.10f;      // Mic level for full confidence activation
-    float plpVarianceSens = 0.0f;      // Epoch-fold variance suppression (0=disabled, sweep showed best autoCorr)
     float plpDecayRate = 0.2f;         // Epoch-fold recency decay (sweep: 0.2 best plp@T+autoCorr)
     float plpPhaseGain = 0.3f;         // Fraction of measured phase error removed per analysis (~every 100 ms)
-    // Fold the accent and the PLP pattern at the fractional period (coupled-rhythm plan 4g). The integer
+    // Fold the accent at the fractional period (coupled-rhythm plan 4g). The integer
     // period put each older epoch (period - integer) frames off, shifting the accent by ~4x that with the
     // recency weights: up to ~26 ms, by tempo (correlation 0.95 on synthetic tempos). false = the old fold.
     bool plpFoldFractional = true;
@@ -463,9 +433,6 @@ public:
     // part C can run it on the chips. 0 off (the default: today's decision), 1 the candidates' beat in the tatum's
     // family, 2 the whole period in it. Read at each decision's snapshot.
     uint8_t tatumPeriod = TatumPeriod::OFF;
-    // Plan 4a: beat-synced effects gate on the trust Q (control.beatGate = Q rescaled) instead of rhythmStrength.
-    // Off by default (the owner turns it on after the before/after); runtime setting beatgatetrust.
-    bool beatGateTrust = false;
 
     // NN profiling
     bool nnProfile = false;
@@ -496,7 +463,7 @@ public:
     // onset, in music or in noise (the old flux fired 3-6/s on steady
     // noise at -60..-30 dBFS with it on; SuperFlux fires 0).
     //
-    // Rhythm-pattern bias: while the PLP pattern is confident, a candidate
+    // Rhythm-pattern bias: while the pattern is confident, a candidate
     // at a position the pattern predicts no hit needs up to this much more
     // activation (scaled by confidence and by how low the pattern is there;
     // 0 = off). Wanted: triggers prefer the music's pattern. Tune and
@@ -504,6 +471,7 @@ public:
     // keep it switchable for A/B tests. Was NN-only.
     static constexpr float ONSET_PATTERN_BIAS_DEFAULT = 0.3f;
     float onsetPatternBias = ONSET_PATTERN_BIAS_DEFAULT;
+    static constexpr float BIAS_MIN_CONFIDENCE = 0.3f;   // no bias at or below this confidence
     // 4e, the onset verifier as a vote (VerifierVote.h, plan 5.3g; owner 2026-12-26): VerifierVote::Mode, serial
     // `verifiervote`, runtime only. 0 off (every pick emitted at its frame), 1 wait (a scored pick held until its
     // pHit is known, 2 frames, and dropped below VerifierVote::CUT), 2 early (the default, owner 2026-12-27: wait, except picks whose
@@ -557,12 +525,6 @@ public:
     float energyMelWeight = 0.30f;     // Bass mel energy weight
     float energyOdfWeight = 0.40f;     // ODF peak-hold transient weight
 
-    // Pattern slot cache (v82): caches PLP patterns for instant section recall
-    float slotSwitchThreshold = 0.70f;   // Cosine sim to recall cached slot
-    float slotNewThreshold = 0.40f;      // Below this: allocate new slot
-    float slotUpdateRate = 0.15f;        // EMA rate for active slot reinforcement
-    float slotSaveMinConf = 0.25f;       // Min PLP confidence to save/update slots (was 0.50)
-    float slotSeedBlend = 0.70f;         // Blend ratio when seeding from cached slot
 
 private:
     // === Audio input ===
@@ -592,7 +554,7 @@ private:
     float ossBuffer_[OSS_BUFFER_SIZE] = {0};       // Ungated spectral flux (NN-independent, for ACF period detection)
     float ossLinear_[OSS_BUFFER_SIZE] = {0};        // Linearized ungated flux (for period detection)
     // midFluxBuffer_ / highFluxBuffer_ removed — band selection tested in v82,
-    // regressed on 8-10/18 tracks. Broadband (ossBuffer_) is the sole PLP source.
+    // regressed on 8-10/18 tracks. Broadband (ossBuffer_) is the sole source of the accent fold.
     // Saves 6336 bytes RAM (2 × 792 floats).
     int ossWriteIdx_ = 0;
     int ossCount_ = 0;
@@ -606,33 +568,28 @@ private:
     static constexpr int NN_BUFFER_SIZE = 792;    // NN onset activation history
     static constexpr int MAX_PATTERN_LEN = 264;   // 1 bar at 60 BPM (4 beats × 66 frames/beat)
     float bassBuffer_[BASS_BUFFER_SIZE] = {0};
-    float bassLinear_[BASS_BUFFER_SIZE] = {0};    // Linearized bass (shared by ACF + PLP)
+    float bassLinear_[BASS_BUFFER_SIZE] = {0};    // Linearized bass
     int bassWriteIdx_ = 0;
     int bassCount_ = 0;
     // Rhythm source 2. Holds MIC LEVEL per frame in both modes (#155), not the
     // NN activation, despite the nn* names: the NN drives onsets only.
     float nnOnsetBuffer_[NN_BUFFER_SIZE] = {0};   // Mic level per frame (source 2)
-    float nnLinear_[NN_BUFFER_SIZE] = {0};        // Linearized source 2 (shared by ACF + PLP)
+    float nnLinear_[NN_BUFFER_SIZE] = {0};        // Linearized source 2
     int nnWriteIdx_ = 0;
     int nnCount_ = 0;
 
-    float plpPattern_[MAX_PATTERN_LEN] = {0};   // Epoch-folded pattern (one period), ACCENT-ALIGNED: bin 0 = accent
-    int plpPatternLen_ = 33;                     // Current pattern length (BPM-dependent)
+    float plpPattern_[MAX_PATTERN_LEN] = {0};   // The pattern lock's pattern (takePattern), 0-1: bin 0 = the cycle's start, the accent
+    uint8_t patternCycles_ = 1;                 // the cycles it covers (a bar)
+    int plpPatternLen_ = 0;                     // Its bins, a frame each (0: none)
     float plpPhase_ = 0.0f;                     // 0→1 phase since the accent. Advanced 1/plpPeriodF_ per frame,
                                                 // pulled toward the measured accent position at each analysis.
     float plpPeriodF_ = 33.0f;                  // Fractional period (frames) refined from full-resolution ACF
     float plpAccentBin_ = 0.0f;                 // Accent position in the end-aligned fold (bin P-1 = newest frame)
     bool phaseLocked_ = false;                  // First analysis snaps phase; later ones correct gradually
     bool skipNextWrap_ = false;                 // Phase stepped back across 0 — that beat was already counted
-    // 4f (PhaseS5.h, plan 5.3f): the live synchrony, S5's update on each kick event's offset from the predictions as the
-    // phase stands now; read only with PhaseS5::mode() on (a host switch: the chips run OFF) or the harness's hook.
-    Synchrony phaseSync_;
-    float plpConfidence_ = 0.0f;                // Pattern confidence (ACF × signal × NN agreement)
-    float plpNNAgreement_ = 0.5f;               // Cross-correlation between flux fold and source-2 (mic level) fold (0-1)
-                                                // Starts at 0.5 (neutral) so PLP confidence isn't penalized during warmup
-    float plpMeanReliability_ = 0.0f;           // Mean per-bin reliability (low CV = consistent events)
+    float plpConfidence_ = 0.0f;                // The lock's evidence, 0-1 (1: locked at its bound)
     float plpPulseValue_ = 0.5f;               // Current pulse value (pattern at phase position)
-    float cachedBassEnergy_ = 0.0f;            // Cached bass mel energy (shared by PLP + energy synthesis)
+    float cachedBassEnergy_ = 0.0f;            // Cached bass mel energy (the ACF's bass source and energy synthesis)
     float acfPeakStrength_ = 0.0f;                   // Normalized ACF peak of winning period (0-1)
     int plpBestPeriod_ = 33;                   // Winning period from ACF + epoch-fold scoring (frames)
     float plpAccentPhase_ = 0.0f;             // Epoch-fold accent position (0-1 within period)
@@ -666,9 +623,13 @@ private:
     void* frameHookCtx_ = nullptr;
     uint32_t lastPulseFrame_ = 0;     // frameClock_ of the last onset (rhythm presence)
     bool hadOnset_ = false;           // lastPulseFrame_ is an onset's (none since boot: no rhythm presence)
-    uint32_t pickerStepsSinceOnset_ = UINT32_MAX / 2;  // picker steps since the last onset (minimum gap W5)
-    uint32_t shadowStepsSinceOnset_ = UINT32_MAX / 2;  // the un-biased shadow's own gap counter (snare stage D)
-    float unbiasedPulse_ = 0.0f;                         // the shadow's strength this frame
+    PeakPicker<ONSET_HISTORY_MAX> onsetPicker_;          // the one picker on the onset ODF: the candidates
+    uint32_t pickerSteps_ = 0;                           // its gap's clock: ODF steps, skipped ones too
+    float candidatePulse_ = 0.0f;                        // the candidate's strength this frame
+    bool candidateOpen_ = false;                         // the last candidate isn't a pick (yet)
+    uint32_t candidateFrame_ = 0, candidateUs_ = 0;      // when it was heard
+    VerifierVote::Pick framePicks_[2];                   // this frame's picks: the open candidate's, then a new one's
+    uint8_t framePickN_ = 0;
     float pickerOdf_ = 0.0f;                             // the frame's largest ODF step (getPickerOdf)
     float pickerMean_ = 0.0f;                            // the picker's mean at that step (getPickerMean)
     // T1.4/T1.5 — per-onset diagnostics captured by pickOnset at every onset
@@ -677,13 +638,7 @@ private:
     uint8_t lastPulseGateMask_ = 0;
     PulseFeatureSnapshot lastPulseFeatures_ = {0};
 
-    // ODF of the last fresh frames, newest first ([0] = t-1). The picker's
-    // max and moving-average windows read it.
-    float odfHistory_[ONSET_HISTORY_MAX] = {0};
     float onsetActivation_ = 0.0f;     // Max activation over the last fresh frame's picker steps (getOnsetActivation)
-
-    // Epoch-fold linearized buffer (raw, not mean-subtracted — for pattern extraction)
-    float epochFoldLinear_[OSS_BUFFER_SIZE] = {0};
 
     // === Incremental ACF (SlidingAcf.h) ===
     // Exact running lag products of the three rhythm sources over the OSS window, updated
@@ -723,7 +678,7 @@ private:
     // === Tempo decision, spread over one acfPeriodMs cycle (runAcfJob) ===
     // Frame 0 snapshots the sources (linearized, mean-subtracted) and the ACF tables, and
     // runs pass 1 + candidate generation; pass 2 scores the candidates across the next
-    // frames; then refinement + accent fold decide and apply; then PLP. Every step reads
+    // frames; then refinement + accent fold decide and apply. Every step reads
     // the snapshot, so the decision is the one the old inline code made at frame 0; it is
     // applied a few frames later with the phase target moved on by the frames elapsed.
     struct AcfCandidate {
@@ -761,11 +716,9 @@ private:
     TatumPeriod tp_;
     // Snapshot
     int acfSnapCount_[3] = {0, 0, 0};
-    float acfSnapLevelEnv_ = 0.0f;
     uint32_t acfSnapFrame_ = 0;
     // Job schedule (frame offsets from the snapshot frame; see runAcfJob)
     bool acfJobActive_ = false;
-    bool acfJobDecided_ = false;   // refinement done: the tables may move again
     int acfJobOffset_ = 0;
     int acfJobGroups_ = 1;
     int acfJobPeriodFrames_ = 1;
@@ -819,6 +772,7 @@ private:
 
     // === Frame clock ===
     uint32_t frameClock_ = 0;         // Spectral frames processed since boot
+    HitHistory hits_;                 // the recent scored hits, one list for every reader
     RhythmSignals rhythmSignals_;     // coupled-rhythm signals, reported only
 #ifdef BLINKY_PLATFORM_ESP32S3
     HitNudge hitNudge_;               // reported only
@@ -829,14 +783,10 @@ private:
     int srcBestLag_[3] = {0, 0, 0};   // each rhythm source's best beat lag at the last snapshot (S2's votes, plan 4.6)
     float srcBestStr_[3] = {0.0f, 0.0f, 0.0f};
     int framesThisUpdate_ = 0;        // Frames processed by the last update() (0 = no new audio)
-    int framesSinceAcf_ = 0;          // ACF/PLP analysis cadence is counted in frames
-
-    // === Smoothed levels (gating must not sample one instant) ===
-    float levelEnv_ = 0.0f;           // ~1 s EMA of mic normalized level (PLP confidence gate)
+    int framesSinceAcf_ = 0;          // ACF analysis cadence is counted in frames
 
     // === ACF timing ===
-    uint32_t lastAcfDurationMs_ = 0;  // Timing: last runAcf()+updatePlpAnalysis() duration
-    uint32_t lastPlpMs_ = 0;       // Timing: last updatePlpAnalysis() duration
+    uint32_t lastAcfDurationMs_ = 0;  // Timing: the last decision's ACF work
 
     // The cost windows (CostWindow.h): us of the fine cost clock, the last closed window.
     static constexpr uint32_t COST_WINDOW_MS = CostWindow::WINDOW_MS;
@@ -844,7 +794,6 @@ private:
     uint32_t costNow() const { return time_.costTicks(); }
     uint32_t costUs(uint32_t ticks) const { return ticks / time_.costTicksPerUs(); }
     CostWindow acfCost_;
-    CostWindow plpCost_;
     CostWindow acfSliceCost_;
     CostWindow acfStageCost_[ACF_STAGE_COUNT];
     CostWindow micCost_;
@@ -873,25 +822,15 @@ private:
     uint16_t framesSinceExpensive_ = 0xFFFF;  // frames since one ran the expensive work
 
 
-    // === Pattern slot cache (v82) ===
-    PatternSlot slots_[SLOT_COUNT] = {};
-    float currentDigest_[SLOT_BINS] = {0};
-    int activeSlot_ = -1;
-    uint16_t lastSlotCheckBeat_ = 0;
-    float prevBpm_ = 120.0f;          // For BPM shift detection
-    uint32_t slotResets_ = 0;         // slot-cache resets on a tempo jump (getSlotResetCount)
-
     // === Scratch buffers (loop-task only) ===
     // The Arduino loop task has a 4 KB stack (core LOOP_STACK_SZ = 256*4
-    // words) with FreeRTOS overflow checking on. runAcf/updatePlpAnalysis/
-    // checkPatternSlots used to put up to four 1 KB arrays on it at once —
+    // words) with FreeRTOS overflow checking on. The folds used to put up to four 1 KB arrays on it at once —
     // a stack overflow there is a crash loop on a sealed device. Members
     // cost static RAM (plenty free) instead of stack. Never used re-entrantly:
     // all callers run sequentially inside update() on the loop task.
-    float scratchFold_[MAX_PATTERN_LEN];  // runAcf folds, checkPatternSlots resample
-    float scratchRaw_[MAX_PATTERN_LEN];   // updatePlpAnalysis patternRaw; the pattern lock's fold at a cycle call
-    float scratchVar_[MAX_PATTERN_LEN];   // updatePlpAnalysis perBinVariance; the pattern lock's fold at a cycle call
-    float scratchNN_[MAX_PATTERN_LEN];    // updatePlpAnalysis NN fold
+    float scratchFold_[MAX_PATTERN_LEN];  // the ACF decision's folds
+    float scratchRaw_[MAX_PATTERN_LEN];   // the pattern lock's fold at a cycle call: its pattern
+    float scratchVar_[MAX_PATTERN_LEN];   // and its variance
 
     // === Output ===
     AudioControl control_;
@@ -906,14 +845,12 @@ private:
     void pushRhythmSample(int src, float x);    // incremental ACF table (deferred apply)
     float acfCentered(int src, int lag);         // mean-subtracted lag sum of the snapshot window
     float acfEpochWeight(int k);                 // epoch k's recency weight in this decision's folds
-    void phaseS5Event();                          // 4f: one kick event's coupling (PhaseS5.h)
     void emitOnset(float pulse, uint32_t us, uint32_t frame);     // one frame's onset into the outputs (after 4e's vote, if on)
-    void voteFrame(float pulse);                  // 4e: the vote's step (VerifierVote.h)
+    void voteFrame();                             // 4e: the vote's step (VerifierVote.h)
     void signalsDecision(float periodF);          // feed a tempo decision to rhythmSignals_ (0 = no candidate)
     // a counted accent starts a cycle for rhythmSignals_; laterAccents: accents crossed after it in this frame
     void signalsCycle(float period, uint32_t laterAccents = 0);
     void rsSpan(int stage, uint32_t ticks, bool clean);  // one timed span's share of a stage (rsStageTicks_, rsOwn_)
-    static float trustToGate(float q);            // Q onto the rhythmStrength gate scale (plan 4a)
     const float* acfSource(int src) const;       // linearized, mean-subtracted snapshot of a source
     void acfSnapshot(int periodFrames);          // frame 0: linearize, pass 1, candidates
     void sourceVote(int src, int count, int step, float zeroLag);   // S2's per-source vote (srcBestLag_)
@@ -923,20 +860,12 @@ private:
     float acfRefinePeriod(int src, int period);  // a candidate's fractional period
     void acfDecide();                            // refinement, accent fold, apply period + phase
     void runAcfJob(bool finishAll);              // the steps due at this frame offset
-    bool acfPlpDue() const;                      // PLP runs in this frame's job step
-    float pickOnset(const OnsetEvidence& ev, const OnsetDetectorParams& params);  // One frame; returns onset strength (0 = none)
+    void pickOnset(const OnsetEvidence& ev, const OnsetDetectorParams& params);  // one frame's picks, into framePicks_
     OnsetDetectorParams detectorParams() const;
-    void updatePlpAnalysis();       // Epoch-fold + bass ACF + cross-correlate (ACF cadence)
+    void takePattern();             // the pattern lock's pattern of the cycle that begins
     void advancePlpPhase(float frames);  // Advance phase by `frames` + read pattern value
-    float patternValueAt(float phase) const;  // accent-aligned PLP pattern, interpolated
+    float patternValueAt(float phase) const;  // the pattern, interpolated
     void correctPlpPhase(float targetPhase, float gain);
     void countBeat();
     void synthesizeOutputs(float dt, uint32_t nowMs);
-
-    // Pattern slot cache methods
-    void checkPatternSlots();
-    int allocateSlot();
-    static void resamplePattern(const float* src, int srcLen, float* dst, int dstLen);
-    static float cosineSimilarity(const float* a, const float* b, int len);
-
 };

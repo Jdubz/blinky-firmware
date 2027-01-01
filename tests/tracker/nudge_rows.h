@@ -58,7 +58,7 @@ struct Row {
     bool lock = false, changed = false;           // locked; the period moved more than 4% from the cycle before
     int steady = 0;                               // cycles since the period last moved
     double estimate = -1.0;
-    int predicted = 0, foldPredicted = 0;         // a predicted bin of the signal, and of the chip's fold, at this place
+    int predicted = 0;                            // a predicted bin of the lock at this place
     Heard back[BACK];
     int answer = -1, label = 0;
 };
@@ -91,14 +91,14 @@ inline std::vector<Row> rows(const std::vector<plc::Record>& cycles, const std::
     int steady = 0, known = 0;   // known: the candidates decided by the report
     for (size_t c = 0; c < cycles.size(); c++) {
         const plc::Record& r = cycles[c];
-        const double start = r.startFrames(), period = r.periodFrames(), w = placeWidth(period);
+        const double start = r.accentFrames(), period = r.periodFrames(), w = placeWidth(period);
         const int n = static_cast<int>(std::lround(period / w));
         while (known < static_cast<int>(cands.size()) && (cands[known].at <= r.frame || NR_MUTANT == 1)) known++;
         const Lock& lock = locks[c];
         if (lock.frame != r.frame) throw std::runtime_error("the lock's dump is for frame " + std::to_string(lock.frame) + ", not " + std::to_string(r.frame));
         const bool changed = c > 0 && std::fabs(period / cycles[c - 1].periodFrames() - 1.0) > 0.04;
         steady = changed && NR_MUTANT != 9 ? 0 : steady + (c > 0);
-        std::vector<int> inCorrected(n, 0), inMix(n, 0), inStem(n, 0), pred(n, 0), fold(n, 0);
+        std::vector<int> inCorrected(n, 0), inMix(n, 0), inStem(n, 0), pred(n, 0);
         auto mark = [&](const std::vector<double>& drums, std::vector<int>& at) {
             for (double s : drums) {
                 const int j = placeOf(toFrame(s), start, w, n);
@@ -109,12 +109,7 @@ inline std::vector<Row> rows(const std::vector<plc::Record>& cycles, const std::
         mark(mix, inMix);
         mark(stem, inStem);
         // A bin's place wraps: the last half place of a cycle is the next cycle's first beat, as the fold's bins wrap.
-        auto bins = [&](const std::vector<long long>& b, int len, std::vector<int>& at) {
-            for (long long j : b)
-                at[(std::lround(static_cast<double>(j) / len * n) + (NR_MUTANT == 6 ? 1 : 0)) % n] = 1;
-        };
-        bins(r.bins, r.len, pred);
-        if (r.foldLen > 0) bins(r.foldBins, r.foldLen, fold);
+        for (long long b : r.bins) pred[(r.placeOf(b, n) + (NR_MUTANT == 6 ? 1 : 0)) % n] = 1;
         for (int j = 0; j < n; j++) {
             Row row;
             row.cycle = r.cycle;
@@ -129,7 +124,6 @@ inline std::vector<Row> rows(const std::vector<plc::Record>& cycles, const std::
             row.steady = steady;
             row.estimate = hitnudge::estimateAt(lock.estimate.data(), static_cast<int>(lock.estimate.size()), lock.bar, j * w, w);
             row.predicted = pred[j];
-            row.foldPredicted = fold[j];
             if (row.at > endFrame) continue;
             for (int k = 1; k <= BACK; k++)
                 row.back[k - 1] = hitnudge::heardAt(row.at - k * hitnudge::barFrames(w), w, known, [&](int i) -> const Candidate& { return cands[i].c; });

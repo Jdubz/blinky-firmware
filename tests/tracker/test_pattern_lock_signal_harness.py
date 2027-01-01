@@ -6,8 +6,7 @@ harness: the C++ is the one implementation, and this file only reads its outputs
        the predictor weighs hits by their score, which reads the synthetic kick alone as no drum (0.003). The lock over a
        steady kick, a break and dropped kicks: tests/unit/test_pattern_lock_signal.cpp
   A9   room noise: never locks
-  L4   the lock-off switch changes nothing but the pl_* columns and the dump
-  plr  the cycle record (--pl-record, the stream's "plr" text): the fold's lock on A1 (at least 90% after 10 s) and
+  plr  the cycle record (--pl-record, the stream's "plr" text): the lock on A6 (at least 90% after 10 s) and
        never on A9; every record carries the predictor's number (4)
 
 Needs the host harness: TRACKER_HARNESS=build/tracker_harness.
@@ -22,14 +21,12 @@ import subprocess
 import numpy as np
 import pytest
 
-import gate_support as G
 import synth as SY
 
 EXE = os.environ.get("TRACKER_HARNESS")
 pytestmark = pytest.mark.skipif(not EXE, reason="TRACKER_HARNESS not set")
 FPS = 62.5
 PREDICTOR = 4   # PatternLockSignal::PREDICTOR
-PL_COLUMNS = ("pl_lock", "pl_hits", "pl_n", "pl_next", "pl_nmask")   # by name: later columns follow them (S5's)
 
 
 def run(tmp, name: str, *extra: str) -> dict:
@@ -75,37 +72,18 @@ def test_a9_never_locks(tmp_path):
     assert not run(tmp_path, "A9")["rows"]["pl_lock"].any()
 
 
-def test_lock_off_changes_only_the_signal(tmp_path):
-    """The picks and every estimator. The vote is off: its memory (on by default while the lock is on) reads the lock, so
-    the emitted onsets do follow it (plan 5.3g)."""
-    base = run(tmp_path / "base", "A4", G.PICKER_ONLY)
-    other = run(tmp_path / "other", "A4", G.PICKER_ONLY, "--pl-lock-off=3")
-
-    def head(path):
-        lines = [line.split(",") for line in path.read_text().splitlines()]
-        keep = [i for i, c in enumerate(lines[0]) if c not in PL_COLUMNS]
-        assert len(keep) == len(lines[0]) - len(PL_COLUMNS), lines[0]
-        return [",".join(row[i] for i in keep) for row in lines]
-
-    a, b = head(base["files"]["rows"]), head(other["files"]["rows"])
-    # the first difference, not pytest's diff of the whole lists (quadratic on 3750 rows: it ran 40 min, 2026-12-24)
-    diff = next((i for i, (x, y) in enumerate(zip(a, b)) if x != y), None)
-    assert len(a) == len(b) and diff is None, (len(a), len(b), diff, a[0], diff is not None and (a[diff], b[diff]))
-    assert base["files"]["sig"].read_bytes() == other["files"]["sig"].read_bytes()
-
-
 # --- the cycle record (plr) ---
 
 
-def test_fold_lock_on_a1_never_on_a9(tmp_path):
+def test_the_records_lock_on_a6_never_on_a9(tmp_path):
     def share(name):
         r = run(tmp_path / name, name)
         recs = [json.loads(t) for t in r["files"]["rec"].read_text().splitlines()]
         late = [x for x in recs if x[2] >= 10 * FPS]
-        return float(np.mean([x[10] for x in late])), [x[10] for x in recs]
-    a1, _ = share("A1")
+        return float(np.mean([x[5] for x in late])), [x[5] for x in recs]
+    a6, _ = share("A6")
     _, a9 = share("A9")
-    assert a1 >= 0.9
+    assert a6 >= 0.9
     assert not any(a9)
 
 

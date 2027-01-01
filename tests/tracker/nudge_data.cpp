@@ -133,7 +133,7 @@ int run(int argc, char** argv) {
     FILE* f = std::fopen(a["out"].c_str(), "w");
     if (!f) throw std::runtime_error("cannot write " + a["out"]);
     std::fprintf(f, "# song=%s firmware=%s config=%s\n", a["song"].c_str(), a["firmware"].c_str(), a["config"].c_str());
-    std::fprintf(f, "cycle,report,place,places,at,width,period,lock,changed,steady,estimate,predicted,fold,"
+    std::fprintf(f, "cycle,report,place,places,at,width,period,lock,changed,steady,estimate,predicted,"
                     "evidence,hits,checked,support,agree,agreelock,reppred,peakiness,trust,answer,label");
     for (int k = 1; k <= nudge::BACK; k++) std::fprintf(f, ",p%d,off%d,low%d,str%d", k, k, k, k);
     std::fputc('\n', f);
@@ -142,8 +142,8 @@ int run(int argc, char** argv) {
     for (const auto& r : rows) {
         while (locks[c].frame != r.report) c++;   // rows and locks are both in the cycles' order
         const nudge::Lock& l = locks[c];
-        std::fprintf(f, "%lld,%lld,%d,%d,%.3f,%.4f,%.3f,%d,%d,%d,%.5g,%d,%d,%.5g,%d,%d", r.cycle, r.report, r.place, r.places,
-                     r.at, r.width, r.period, r.lock, r.changed, r.steady, r.estimate, r.predicted, r.foldPredicted, l.evidence,
+        std::fprintf(f, "%lld,%lld,%d,%d,%.3f,%.4f,%.3f,%d,%d,%d,%.5g,%d,%.5g,%d,%d", r.cycle, r.report, r.place, r.places,
+                     r.at, r.width, r.period, r.lock, r.changed, r.steady, r.estimate, r.predicted, l.evidence,
                      l.hits, l.checked);
         for (const auto& v : l.signals) std::fprintf(f, ",%s", v.c_str());
         std::fprintf(f, ",%d,%d", r.answer, r.label);

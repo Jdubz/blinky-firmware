@@ -3,10 +3,10 @@ onset; docs/ONSET_VERIFIER_DESIGN_2026_12.md; RhythmSignals::onPick, reported on
 settled pick (frame, status 0 scored / 1 warm-up / 2 no candidate, phit); the run fails if a pick is lost or settled
 twice.
 
-  L2  with the pattern bias at 0 the picker and its un-biased shadow are the same step for step, so every pick has its
-      candidate: none is unmatched except in the score's first 2 frames (it starts a candidate only with 2 frames
-      before it). Each scored pick carries exactly the snare dump's pHit for the candidate at its frame, and the picks
-      are the onsets the rows report. With the bias on (ghost hats, where it moves picks) some picks are unmatched.
+  L2  every pick is a candidate's, whatever the pattern bias refuses or delays (ghost hats, where it moves picks): none
+      is unmatched except in the score's first 2 frames (it starts a candidate only with 2 frames before it). Each
+      scored pick carries exactly the snare dump's pHit for the candidate at its frame, and the picks are the onsets the
+      rows report, at most the picker's gap after their candidates.
   L4  (tests/tracker/test_synchrony_harness.py's scenes) the verifier changes no other output: the row columns before
       ver_p are those of a harness built without it (checked by the PR's L4 run, not here).
 The known answers and the must-fail variants are C++ (tests/unit/test_rhythm_signals.cpp, VER_MUTANT 1-4). Needs the
@@ -19,7 +19,6 @@ import numpy as np
 import pytest
 
 import synth as S
-from test_synchrony_harness import ghost_hats
 
 EXE = os.environ.get("TRACKER_HARNESS")
 pytestmark = pytest.mark.skipif(not EXE, reason="TRACKER_HARNESS not set")
@@ -30,7 +29,7 @@ def run(name, tmp_path_factory, extra=()):
     key = (name, tuple(extra))
     if key not in _cache:
         d = tmp_path_factory.mktemp(name)
-        pcm, _ = ghost_hats() if name == "ghosts" else S.scenario(name)
+        pcm, _ = (S.ghost_hats().render(), None) if name == "ghosts" else S.scenario(name)
         pcm.tofile(d / "in.pcm")
         subprocess.run([EXE, str(d / "in.pcm"), str(d / "r.csv"), "60", "0.25", "1", f"--verifier-dump={d}/v.csv",
                         f"--snare-dump={d}/sn.csv", f"--frame-features={d}/ff.csv", *extra],
@@ -42,9 +41,10 @@ def run(name, tmp_path_factory, extra=()):
     return _cache[key]
 
 
-@pytest.mark.parametrize("name", ["A1", "A5", "A12h"])
-def test_unbiased_every_pick_has_its_candidate(name, tmp_path_factory):
-    v, _, _, _ = run(name, tmp_path_factory, ("--onset-pattern-bias=0",))
+@pytest.mark.parametrize("extra", [(), ("--onset-pattern-bias=0",)])
+@pytest.mark.parametrize("name", ["A1", "A5", "A12h", "ghosts"])
+def test_every_pick_has_its_candidate(name, extra, tmp_path_factory):
+    v, _, _, _ = run(name, tmp_path_factory, extra)
     assert len(v) > 100
     un = v[v["status"] == 2]
     assert (un["frame"] < 2).all(), un
@@ -71,13 +71,18 @@ def test_picks_are_the_pickers_onsets(tmp_path_factory):
     ff = np.genfromtxt(d / "ff.csv", delimiter=",", names=True)
     picked = ff["sframe"][ff["pulse"] > 0].astype(int)
     got = v["frame"].astype(int)
-    assert len(picked) > 100 and np.array_equal(got, picked[:len(got)]) and len(picked) - len(got) <= 2
+    late = picked[:len(got)] - got
+    assert len(picked) > 100 and (late >= 0).all() and (late <= 2).all() and 0 <= len(picked) - len(got) <= 2
 
 
-def test_the_bias_makes_unmatched_picks(tmp_path_factory):
-    v, _, _, _ = run("ghosts", tmp_path_factory)
-    u, _, _, _ = run("ghosts", tmp_path_factory, ("--onset-pattern-bias=0",))
-    assert (v["status"] == 2).sum() > (u["status"] == 2).sum()
+def test_the_bias_delays_some_picks(tmp_path_factory):
+    """Where the bias refuses a candidate's first step and lets a later one through, the pick keeps the candidate's frame."""
+    v, _, _, d = run("ghosts", tmp_path_factory, ("--verifier-vote=off",))
+    ff = np.genfromtxt(d / "ff.csv", delimiter=",", names=True)
+    fired, cand = ff["sframe"][ff["pulse"] > 0], ff["sframe"][ff["upulse"] > 0]
+    got = v["frame"][:len(fired)]
+    late = fired[:len(got)] - got
+    assert np.isin(got, cand).all() and (late >= 0).all() and (late <= 2).all() and (late > 0).any()
 
 
 def test_ver_p_column_is_the_last_scored_pick(tmp_path_factory):

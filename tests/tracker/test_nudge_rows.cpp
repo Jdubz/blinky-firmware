@@ -12,7 +12,8 @@ static plc::Record cycle(long long n, long long start, double period, std::vecto
     r.frame = start;
     r.pQ = static_cast<long long>(period * plc::Q16);
     r.len = 32;
-    r.bins = bins;
+    r.backQ = -plc::SEAM * 65536LL;   // the bins are given from the cycle's start, the accent; the record's begin SEAM later
+    for (long long b : bins) r.bins.push_back((b - plc::SEAM + 32) % 32);
     return r;
 }
 static std::vector<nudge::Lock> locks(const std::vector<plc::Record>& r, std::vector<float> est = {}) {

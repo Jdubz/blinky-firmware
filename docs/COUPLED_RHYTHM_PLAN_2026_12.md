@@ -368,7 +368,7 @@ Phase 1's numbers came from a scorer that had no tests yet. The tests below land
 
 **Design:**
 - A second Böck online picker on the bass flux that feeds rhythm source 0 (bins 1–6, about 62–375 Hz), with **no pattern bias**.
-- **Music-present gate** (added in phase 2): an event counts only within 2 s after an un-biased SuperFlux onset, from the flux picker with its own δ and no pattern bias. Without it, at the fitted δ, the picker fired about 50 times a minute on pink noise.
+- **Music-present gate** (added in phase 2; since §5.3s it reads the onset candidates and has no picker of its own): an event counts only within 2 s after an un-biased SuperFlux onset, from the flux picker with its own δ and no pattern bias. Without it, at the fitted δ, the picker fired about 50 times a minute on pink noise.
 - These events are **bass** events. On tracks with moving bass lines their precision against the kicks is 0.31–0.49 (§9).
 - Settings (SuperFlux's online values at 62.5 fps): look back 30 ms, average over 100 ms, minimum gap 50 ms. δ is fitted once against human kicks, leave one track out.
 - **Output:** event frame, sub-frame time and strength.
@@ -2648,7 +2648,7 @@ The owner, 2026-12-09: "why are we maintaining 2 implementations? that just seem
   - `pln`: frames to the next predicted hit, or null;
   - `plm`: the cycle's predicted hits.
   - `sf`: the frame `pln` counts from (the chip's frame clock, on every line).
-  - `plr`, the cycle record (2026-12-10; on the first line after each cycle report): `[cycle, variant, frame, backQ, pQ, lock, len, "mask", foldLen, "fold", foldLock]`. The start and period are Q16 frames, and each mask is ceil(len / 8) bytes of hex, bit k of byte i being bin 8i + k. It carries the signal's whole mask and the chip's fold's predicted bins (the peak rule on the pattern the tracker holds at the report, as §9's fold row reads it), and both locks: the same lock rule runs on the fold's predictions, against the same gated kick events. From it a scorer places both predictors on the chip's frame clock, at every horizon, and reads the fold's flips (§9, "The pattern lock signal on the box's chips"). The host harness's `--pl-record` writes the same text (`PatternLockSignal::formatRecord`). Cost: about 170 B of state (the fold's mask and its check), the fold's peaks and its check once per cycle, and about 200 characters a cycle on the stream.
+  - `plr`, the cycle record. **Since 2026-12-31 it is `[cycle, variant, frame, backQ, pQ, lock, len, "mask"]`:** the bass-flux fold beside the signal, its lock and its three fields are gone (one pattern tracker), and S5 (4.8) places the kick events against the signal's own predicted hits. As first built (2026-12-10; on the first line after each cycle report): `[cycle, variant, frame, backQ, pQ, lock, len, "mask", foldLen, "fold", foldLock]`. The start and period are Q16 frames, and each mask is ceil(len / 8) bytes of hex, bit k of byte i being bin 8i + k. It carries the signal's whole mask and the chip's fold's predicted bins (the peak rule on the pattern the tracker holds at the report, as §9's fold row reads it), and both locks: the same lock rule runs on the fold's predictions, against the same gated kick events. From it a scorer places both predictors on the chip's frame clock, at every horizon, and reads the fold's flips (§9, "The pattern lock signal on the box's chips"). The host harness's `--pl-record` writes the same text (`PatternLockSignal::formatRecord`). Cost: about 170 B of state (the fold's mask and its check), the fold's peaks and its check once per cycle, and about 200 characters a cycle on the stream.
 - **json info:** `plBytes` and `plVariant`, and a `rsStageUs` PATTERN_LOCK stage (index 7).
 - **Harness:**
   - the rows CSV gains `pl_lock,pl_hits,pl_n,pl_next,pl_nmask`, appended;
@@ -2714,7 +2714,7 @@ A new variant is one decorated function, `@feature(name, lag, group, doc)`, retu
 
 *Why.* Stage D's memory forms missed T3s's bar (§7 item 6: chosen T3s 0.299 against the high-band events' 0.231, the mean up but 6 tracks down by more than 0.02). §7 Next item 5 re-judges them by PL. §4.28's first run showed that leave-one-out marginals hide near-duplicates (the fold's marginal is 0 because `fold_H2` and `fold_S1` cover it), so item 8's first step removes whole families.
 
-*How the memory forms are run (one implementation, the C++).* The restored build runs with three host-only switches in `RhythmSignals.h` (`BLINKY_HOST_HARNESS`; the chip's image has none of them):
+*(The restored build and these switches were removed 2026-12-31, §5.3r.)* *How the memory forms are run (one implementation, the C++).* The restored build runs with three host-only switches in `RhythmSignals.h` (`BLINKY_HOST_HARNESS`; the chip's image has none of them):
 - `--s3-events=snare|high`: S3 learns snare D's events (each at its candidate frame, pushed when decided) or the high-band picker's events instead of the kick events. The restored cycle choice and table ride on S3's hits, so they follow. The kick gate is off in these runs, since its evidence is the kick events'.
 - `--s3-couple-from`: S3 feeds the rest of the tracker in two places only, S1's re-open (its repPred collapse) and the snare normaliser's restart (its silence reset). The reference run records both (`--s3-couple-dump`) and the memory run replays them. So S1, the cycles, the kick events and the snare events are the reference run's, and only the memory's events differ. The study checks this on every run: the frame dump, ACF trace, pattern dump, snare, phase and pattern-lock dumps byte for byte, every signals-trace input, S1's outputs, the event totals and the kick evidence. A mismatch stops the study.
 - Snare D's events sit at the candidate lag (16.7 ms). The high-band events and the unions use the kick events' lag, following `K_snare`'s precedent (§4.27), so the snare half of a union is placed 5 ms late.
@@ -3272,6 +3272,8 @@ What has changed since: the lock signal (§4.27) is what's measured, and S3 reac
 - **By the rule, no chip setting is built.** The switch stays a host row for part C's combination, all three rows with it. Q's gate doesn't find where the pattern bias hurts, because the bias hurts almost nowhere on these reviews. A gain would have to come from sharpening what the bias suppresses (the snares the fold can't see, the off-pattern hats), not from when it acts.
 
 ### 5.3f 4f: the phase correction weighted by S5 (part B; designed 2026-12-26, before any number)
+
+**Removed 2026-12-31 (owner).** It gained nothing on the reviews (the host screen below), and read against the pattern lock, the one pattern tracker left, it failed its stability test: 3.2-4.1 frames of error after a 40 ms step against 2.3 without it. `PhaseS5.h`, `phase_study.cpp`, `phase_metrics.h` and `l7_step.cpp` are in the history before that date.
 
 **What was found before.**
 - **Today's phase** (`AudioTracker::acfDecide`, `correctPlpPhase`): every tempo decision (about every 100 ms) pulls the phase toward the accent fold's target with gain `plpPhaseGain` 0.3, or snaps it on a period jump. The kick events never move it. The fold integrates the bass flux over 792 frames (recency e^−0.2k, the continuity prior of #537), so after the kicks move it lags.
@@ -4817,6 +4819,171 @@ It must pass on both chips. The owner then decides the default. Dubstep and trap
 
   The playback level isn't the cause (the same at -20 dB as at -50 dB). `pHit` was fitted on the chips' microphones, so it scores clean kicks too low. The two microphone rows agree with the chip job. The clean floors: recall 0.36 to 0.31 and kicks 0.75 to 0.69; on drum 0.68 to 0.74 and drum F 0.72 to 0.74.
 
+### 5.3q The seam between two cycles (designed 2026-12-31, the owner's go-ahead; before any number of it on the reviews)
+
+**The fault.** Each cycle predicted from its accent to a period later. The accent is found again every cycle, a fraction of a frame either way, and hits sit on it. So a hit there could be on one cycle's last bin and the next cycle's first (predicted twice), or on neither (missed). On the oracle scene T3 is 0.75 where it should be at least 0.9.
+
+**The change.** A cycle's predictions run from 3 frames (48 ms) after its accent to 3 frames after the next (`PatternLockSignal::SEAM`). That is about halfway to the next 16th at 128 BPM. What is learnt, and the pattern the LEDs and the picker's bias read, stay as they were. The cycle record's start is the predictions' own start, so a reader places the bins as before. Between the accent and the seam the next hit is the cycle before's.
+
+**What it costs.** A hit on the accent is now predicted a whole cycle ahead, not at the report itself.
+
+**The rule.** The 18 reviews, both chips' host builds, the audio at -50 dB, from the warm-up. It stays if both hold on both builds:
+
+1. Of the labelled drums within 50 ms of a cycle's accent, at most 1% are predicted twice, and no larger share is missed than before.
+2. The pattern lock score (PL_f, paired over the reviews) has a 95% interval whose lower end is above -0.01.
+
+**The result (2026-12-31): both hold, the same on both builds.**
+
+| | Seam on the accent | Seam 3 frames after |
+|---|---|---|
+| Drums within 50 ms of an accent (2,018): predicted once | 53.5% | 67.3% |
+| Predicted twice | 9.7% | 0.0% |
+| Missed | 36.8% | 32.7% |
+| Predictions within 50 ms of the one before, in 3,373 cycles | 231 | 1 |
+
+PL_f +0.034 [+0.008, +0.067], up on 15 of 18 (techno-minimal-01 0.414 to 0.633, trance-party 0.411 to 0.614, techno-dub-groove 0.201 to 0.263; the largest loss reggaeton-fuego-lento, 0.172 to 0.160). T3 on the oracle scene is at least 0.9, and its test no longer expects a failure. No chip has run it.
+
+**What is left.** A hit about 3 frames after the accent sits on the new seam and can still be split.
+
+### 5.3r One pattern memory, one list of drum events (designed 2026-12-31, the owner's go-ahead; before any number of it on the reviews)
+
+**The duplication.** Two structures learn the repeating pattern: the pattern lock (what the LEDs follow) and S3's section memory (kick counts per bin of S1's cycle). Two stores hold the same kick events: a 96-event list (S1, S2, S3) and the lock's own bit ring. The lock has read nothing of S3 since its older predictors went (2026-12-30). On the chips S3 now feeds only:
+
+- `repPred` and `repN`, reported, `repPred` also through S1's re-open (S1's lock is itself only reported) and the parked nudge model;
+- the trust Q: reported, and the beat gate with `beatgatetrust` on (off);
+- the snare score's restart after a 32 s silence, which needs a clock, not a memory.
+
+What rode on S3 was screened and not adopted: the slot cache (4b, §5.3d) and the bias scaled by Q (4d, §5.3e). Neither has a chip setting.
+
+**The change.** One event log (`DrumEvents.h`): one bit per frame for the kick, rejected kick, high-band and snare events; every reader reads it. That step must change no output. Then S3, its kick gate, 4b and 4d go, and what S3 reported comes from the lock: its evidence E (§5.3k, 0 to ln 99) over ln 99, in 0-1.
+
+**The rule.** The 18 reviews, both chips' host builds at -50 dB, from the warm-up. A cycle's outcome is the F of the lock's predictions in force in it against the labelled kicks and snares (50 ms). Each signal is read at the cycle's start, and scored by Spearman's rank correlation with the outcome over all cycles pooled, the tracks resampled (10,000 draws). Both builds:
+
+1. S3 goes if E - `repPred` has a 95% interval whose lower end is above -0.05.
+2. Q becomes E / ln 99 if E - Q (today's) meets the same test. If not, Q keeps the fold's peakiness map and takes the lower of that and E / ln 99.
+
+If 1 fails, S3 stays and only the event stores merge. Within-track correlations are reported beside, and decide nothing. The outcome is the lock's own, which favours E over a signal about S3's pattern; that is intended, because the lock's pattern is the one in use.
+
+**The result (2026-12-31): S3 stays; the event stores are one.** 2,789 cycles, the same on both builds:
+
+| At the cycle's start | Pooled correlation with how well the lock then predicts | Mean within a track |
+|---|---|---|
+| S3's `repPred` | 0.485 [0.323, 0.614] | 0.210 |
+| The lock's evidence E | 0.419 [0.293, 0.532] | 0.286 |
+| Q, as today | 0.269 [0.082, 0.424] | -0.001 |
+| The fold's peakiness | -0.113 [-0.229, -0.002] | -0.030 |
+
+- **Condition 1 fails:** E - `repPred` is -0.066 [-0.155, +0.078], under the -0.05 limit. S3 tells good tracks from bad ones better than the lock's own evidence does, so it is not a plain copy of the lock. It stays with its kick gate, 4b and 4d.
+- **Q is the weak one.** E beats it by +0.150 [+0.017, +0.343], and S3's `repPred` alone correlates better than the Q built from it: the peakiness map drags it down. (Q was read just before the cycle's own peakiness reached it.) That belongs to the step that makes one confidence measure; nothing about Q changes here.
+- Looked at afterwards, deciding nothing: the lock's share of hits among its last 16 outcomes does no better than E (0.381).
+
+**The event log as built.** `DrumEvents.h` replaces the 96-event kick and high-band lists, their rejected flags and the lock's two bit rings. Every output and dump is byte-identical to before on the 18 reviews, at -20 and -50 dB, on both chips' host builds. The votes no longer stop at the newest 96 events of their 8 s; no review reaches that. RhythmSignals is 120 B smaller (4,088 B on the host). No chip has run it.
+
+**Also removed:** the snare memory study's host switches (`--s3-events`, `--s3-couple-dump`, `--s3-couple-from`) and the restored build (§4.28), which kept the code deleted in #402 alive as a patch. The study is finished (§9); git has them at 3eaf1680.
+
+### 5.3s One picker (designed 2026-12-31, the owner's go-ahead; before any number of it on the reviews)
+
+**The duplication.** Five pickers run every frame, in two copies of one algorithm (Böck et al. 2012), and three of them listen to SuperFlux:
+
+- the onset picker, its threshold raised where the pattern expects no hit (the bias);
+- the un-biased shadow: the same steps without the bias, with its own gap, which gives the snare score its candidates;
+- "music present" (S1-S3's events count for 2 s after an onset): its own history, windows and a fixed threshold of 8, described as "the flux detector's delta". That stopped being true when the detector's delta began to follow the ODF's peaks (7a): it is a stale copy.
+
+The shadow's separate gap has a cost. The bias can refuse a candidate and then take a step within the gap after it, where there is no candidate: that pick has no hit score, so the vote passes it unjudged.
+
+The kick (bass flux) and high-band pickers listen to other signals, so they stay as pickers.
+
+**The change.**
+
+1. One algorithm, `PeakPicker.h`, for the onset, kick and high-band pickers.
+2. One picker on SuperFlux. It finds the candidates without the bias. A candidate is a pick when it also clears the biased threshold. Every pick is then a candidate's, with a score.
+3. Music is present for 2 s after a candidate.
+
+**The rule.** The 18 reviews, both chips' host builds at -50 dB, each step added to the one before, paired over the reviews (95% intervals):
+
+- Step 1 changes no output after the first second.
+- Steps 2 and 3, each: drum F's interval (after the vote) has its lower end above -0.01, and so has the pattern lock score's (PL_f). `rep` and `repS` are reported beside them.
+- Step 3 also: the tracker tests' limits on kick events in noise and on hats alone still hold.
+
+A step that fails is left out, and the plan says why. A gain isn't required: these remove duplicates.
+
+**The first result (2026-12-31, the same on both builds): steps 1 and 3 pass, step 2 fails.** Step 1 moves nothing. Step 2: drum F -0.017 [-0.026, -0.009], kicks -0.046, snares -0.055 (PL_f unchanged; picks without a score 261 to 7 of about 9,700). Step 3, measured on top of step 2: drum F -0.000 [-0.001, +0.000], PL_f unchanged.
+
+**Why step 2 fails.** With no look-ahead a candidate is the first step over the threshold, often still on the rise. The bias refuses it there, and the hit's real peak, a step or two later, falls in the candidate's gap. Today the second gap counter catches that peak as a pick of its own, without a score.
+
+**Step 2b (designed after that result, before any number of its own).** A refused candidate stays open until the next one: a later step in its gap that is a maximum and clears the biased threshold makes the candidate a pick. The pick is the candidate's: its frame, its time, its score. The vote judges it when its score is known, which can be at once. There is still one picker and one gap.
+
+**Its rule.** Against step 1 on both builds: drum F's and PL_f's intervals have their lower ends above -0.01, and the only picks without a score are from the snare score's first frames (at most one a track). Step 3 is then measured again on top of it. If 2b fails too, today's two gaps stay.
+
+**The result (2026-12-31, host only; the same on both builds). Built: steps 1, 2b and 3.** Means over the 18 reviews:
+
+| | today | 1: one algorithm | 2b: one picker | 3: music present |
+|---|---|---|---|---|
+| drum F, after the vote | 0.770 | 0.770 | 0.774 | 0.773 |
+| change, 95% interval | | -0.000 [-0.001, +0.001] | +0.004 [-0.000, +0.009] | -0.000 [-0.001, +0.000] |
+| kick recall | 0.721 | 0.721 | 0.711 | 0.711 |
+| snare recall | 0.899 | 0.899 | 0.895 | 0.895 |
+| share of detections on a drum | 0.773 | 0.773 | 0.789 | 0.789 |
+| PL_f | 0.416 | 0.416 | 0.416 | 0.416 |
+| picks without a score (of 9,696) | 261 | 261 | 7 | 7 |
+
+`rep` 0.801 to 0.816 and `repS` 0.615 to 0.630, all steps together. The kick recall lost (-0.010 [-0.013, -0.006]) is the vote now judging the picks that went past it unscored.
+
+**Step 1 missed its rule as written, and is kept.** Output does change after the first second on two tracks (techno-deep-ambience, techno-minimal-01). The two old copies disagreed on the start: the kick picker averaged the values there were, the onset picker counted the missing ones as 0. One algorithm has to choose. Counting them as 0 makes a steady sound an event at power-on, so the shared picker averages what there is. That changes the strength of a file's first hit (0.861 to 0.842 on one of them), which the snare score's running averages then carry. Nothing after the start is decided by another rule.
+
+Step 3's other condition holds: the tracker tests pass, noise and hats alone included. RhythmSignals 4,088 to 3,992 B, AudioTracker 60,008 to 59,968 B. Not run on a chip.
+
+### 5.3t One confidence, and the chip run of the single tracker (designed 2026-12-31, the owner's go-ahead; before any number of either)
+
+**The duplication.** Four values say how far to trust the pattern:
+
+- the pattern lock's evidence E over ln 99 (`plpConfidence`): the onset bias reads it;
+- the ACF peak's height, smoothed (`periodicityStrength`): the LEDs' `rhythmStrength`;
+- the trust Q, from the fold's peakiness and S3's `repPred`: reported, and the beat gate with `beatgatetrust` on (off);
+- the fold's peakiness: Q's input, reported.
+
+§5.3r's condition 2 is met: E orders the cycles better than Q (+0.150 [+0.017, +0.343]).
+
+**The change.** E / ln 99 is the only confidence. Q, its fitted maps, the peakiness, `beatTrust`, `beatGate` and `beatgatetrust` go, and with them the two host-only switches that read Q and were not adopted (4b's slot cache, 4d's bias). The LEDs' `rhythmStrength` becomes E / ln 99 x presence if the rule below allows it. S1's lock support, S2's agreement and S3's `repPred` measure the period and the kick memory, not the pattern in use: they stay, reported. The parked nudge model gets "not measured" for Q and peakiness, a value it was trained with; it is to be retrained anyway.
+
+**The rule.** §5.3r's measurement, on this branch's build, both chips' host builds:
+
+1. `rhythmStrength` reads E if E - `periodicityStrength` has a 95% interval whose lower end is above -0.05. Otherwise it stays as it is and the plan says so.
+2. Reported beside it, deciding nothing: how often Water's gate (0.3) and Fire's (0.5) are open under each, and how well the lock predicts while they are.
+3. Hits, the lock and every other output are byte-identical to the branch before. The chip run below then holds for this step too.
+
+**The chip run** (#670 to #674 and this step at bd58d30a, the box, mono, 18 reviews x 2 plays, both chips) against the 2026-12-31 run of 00c716af (3 plays; the same firmware as staging's before this stack). Paired over the tracks, each chip: drum F and PL_f may not lose by more than 0.01 on the mean, nor have an interval wholly below 0. No late LED frame, no audio overrun, no `[ASSERT]`. `rep`, `repS`, kick and snare recall are reported.
+
+**The result (2026-12-31, host). Q goes; `rhythmStrength` stays as it is.** 2,789 cycles, both builds the same:
+
+| At the cycle's start | Pooled correlation with how well the lock then predicts | Mean within a track |
+|---|---|---|
+| E (the lock's evidence) | 0.420 [0.294, 0.535] | 0.287 |
+| `periodicityStrength` (what the LEDs read) | 0.423 [0.245, 0.548] | 0.115 |
+| Q | 0.274 [0.087, 0.426] | -0.007 |
+
+- **Rule 1 fails:** E - `periodicityStrength` is -0.003 [-0.124, +0.178], and the lower end had to be above -0.05. They tie on the mean, and 18 tracks can't show them equal. So two values remain with two jobs: `plpConfidence` says how far to trust the pattern, `rhythmStrength` how much the LEDs follow a beat at all.
+- Reported, deciding nothing: over 0.3 / 0.5, E is open on 87% / 84% of cycles and `periodicityStrength` on 96% / 71%. While they are shut the lock's F is 0.169 / 0.225 under E and 0.263 / 0.442 under `periodicityStrength`: E shuts on worse moments. It is a lead for the LED work, which is parked, and needs its own rule.
+- **Removed:** Q, its two fitted maps, the peakiness, `beatTrust`, `beatGate`, `beatgatetrust`, `SlotCache.h` (4b), `PatternBias.h`'s Q modes (4d; today's bias is now three lines in `pickOnset`), `bias_study.cpp`. The stream loses `fpk` and `tq`.
+- **Rule 3 holds:** every remaining output and dump is byte-identical on the 18 reviews, at -20 and -50 dB, on both builds. `beatGate` was `rhythmStrength` on every row, so the LEDs' input is unchanged too.
+
+**What the first chip flash found (2026-12-31).** The run was set for a3703370 and stopped before it played anything: the S3 came up unconfigured. #670 makes the settings record shorter, and on the S3 `Preferences::getBytes` returns nothing for a blob longer than the buffer, so the device's LED layout was lost with the settings. The nRF52840 reads its journal by prefix and kept it. Fixed in bd58d30a (`hal/esp32s3/BlobPrefix.h`, unit test and mutant in CI) and checked on the bench S3: stable b321, then bd58d30a, the config kept. The run uses bd58d30a; no number of a3703370 exists.
+
+**The chip run's result (job 699a69f1de82, bd58d30a, 36 plays; base 52743c8366e1, 54 plays): passes on both chips.** New minus base over the 18 tracks, 95% CI:
+
+| | ESP32-S3 | nRF52840 |
+|---|---|---|
+| drum F | 0.781, −0.002 [−0.010, +0.006] | 0.776, +0.012 [+0.004, +0.021] |
+| PL_f | 0.500, +0.006 [−0.002, +0.014] | 0.501, +0.003 [−0.006, +0.013] |
+| on drum | +0.009 [+0.001, +0.018] | +0.022 [+0.012, +0.036] |
+| kick recall ±50 ms | 0.899, −0.015 [−0.027, −0.005] | 0.912, −0.008 [−0.016, −0.001] |
+| snare recall ±50 ms | 0.896, −0.012 [−0.028, +0.002] | 0.909, −0.003 [−0.011, +0.003] |
+| `rep` / `repS` | 0.000 / +0.007 | +0.007 / +0.018 |
+
+- **The cost is kicks:** both chips lose about one in a hundred, as the host said (#674: 0.721 to 0.711), for fewer hits that are not drums. The rule reports it and does not judge it.
+- **Audio overruns and `[ASSERT]`: none.**
+- **Late LED frames: none in the music, by inference.** `framesLate` rose by 143 (nRF52840) and 72 (S3) over the job, all "not staged". `json settings`, sent once before each play, costs about 4 and 2 each, measured alone on the idle chips; 36 plays account for the whole rise. Stable b321 does the same. The job does not read the counter per play, so the hardware test, which reads it while streaming, confirms it.
+
 ### 5.4 Loops: each one and why it is safe
 
 | Loop | Path | Type | Why it can't run away | Tested by |
@@ -4826,7 +4993,7 @@ It must pass on both chips. The owner then decides the default. Dubstep and trap
 | **L2** bias | pattern → bias → picks | Open | Picks never feed back (R3) | §4.4 R3 test; L4 |
 | **L3** slot recall (today) | recall → `plpConfidence_` ↑ → gates → reinforce | **Self-reinforcing today** | 4b removes the boost; recall only seeds S3 at `n₀ = 2` | 4b's L1 and L7 |
 | **L4** repetition-shaped bias (4d) | counts → bias → picks | Open | Counts come from kick events | §4.4 R3 test |
-| **L5** trust → LEDs (4a) | Q → generators | Output only | Nothing reads the LEDs back | — |
+| **L5** trust → LEDs (4a) | removed with Q (§5.3t) | — | — | — |
 | **L6** novelty → reset | `repPred` drop → partial reset | Corrective | A sustained drop with events present; a partial reset | §4.9 A4/A5 |
 | **L7** phase weighting (4f) | S5 → phase correction → predicted positions → S5 | **Closed** | S5's events are un-biased, but its reference positions come from the phase it would correct: a wrong phase corrected toward the events is the intent, but the gain must be bounded and the loop gain measured (stability test in 4f's L7) | 4f's L7: the A7 step with the loop closed (`tests/tracker/l7_step.cpp`, CI; §5.3f), α = c/d ≤ w ≤ 0.95 |
 | **L8** phase-filter template (§4.17, 4f) | fold → template → filter phase → (in 4f) whatever the filter's phase is allowed to set (the rotation, the cycles S3 learns on) | Open while reported (the fold's epochs are frames at the period and don't depend on any phase; only its rotation follows the accent); **closed** in 4f only through what it sets | The template is bass flux, not picks; σ² keeps the gain from falling to 0; nothing reads `pfPhase` until L7 | §4.17 A7 step (settles within 4 cycles, overshoot ≤ 1 frame); L4; 4f's L7 |

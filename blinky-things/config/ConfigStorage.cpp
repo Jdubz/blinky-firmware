@@ -117,22 +117,11 @@ void ConfigStorage::loadSettingsDefaults() {
     data_.tracker.energyMicWeight = 0.30f;
     data_.tracker.energyMelWeight = 0.30f;
     data_.tracker.energyOdfWeight = 0.40f;
-    data_.tracker.plpActivation = 0.3f;
-    data_.tracker.plpConfAlpha = 0.25f;
-    data_.tracker.plpNovGain = 1.0f;
-    data_.tracker.plpSignalFloor = 0.10f;
-    data_.tracker.plpVarianceSens = 0.0f;
     data_.tracker.plpDecayRate = 0.2f;
     data_.tracker.bassFluxWeight = 0.5f;
     data_.tracker.midFluxWeight = 0.2f;
     data_.tracker.highFluxWeight = 0.3f;
 
-    // Pattern slot cache (v82)
-    data_.tracker.slotSwitchThreshold = 0.70f;
-    data_.tracker.slotNewThreshold = 0.40f;
-    data_.tracker.slotUpdateRate = 0.15f;
-    data_.tracker.slotSaveMinConf = 0.25f;
-    data_.tracker.slotSeedBlend = 0.70f;
 
     data_.brightness = 100;
 }
@@ -396,11 +385,6 @@ void ConfigStorage::loadConfiguration(FireParams& fireParams, WaterParams& water
         tracker->energyMicWeight = data_.tracker.energyMicWeight;
         tracker->energyMelWeight = data_.tracker.energyMelWeight;
         tracker->energyOdfWeight = data_.tracker.energyOdfWeight;
-        // plpActivation removed v83 (vestigial since v81 soft blend). Field kept in StoredTrackerParams for binary compat.
-        tracker->plpConfAlpha = data_.tracker.plpConfAlpha;
-        tracker->plpNovGain = data_.tracker.plpNovGain;
-        tracker->plpSignalFloor = data_.tracker.plpSignalFloor;
-        tracker->plpVarianceSens = data_.tracker.plpVarianceSens;
         tracker->plpDecayRate = data_.tracker.plpDecayRate;
 
         // Spectral flux weights go to SharedSpectralAnalysis via tracker accessor
@@ -408,12 +392,6 @@ void ConfigStorage::loadConfiguration(FireParams& fireParams, WaterParams& water
         tracker->getSpectral().midFluxWeight = data_.tracker.midFluxWeight;
         tracker->getSpectral().highFluxWeight = data_.tracker.highFluxWeight;
 
-        // Pattern slot cache (v82)
-        tracker->slotSwitchThreshold = data_.tracker.slotSwitchThreshold;
-        tracker->slotNewThreshold = data_.tracker.slotNewThreshold;
-        tracker->slotUpdateRate = data_.tracker.slotUpdateRate;
-        tracker->slotSaveMinConf = data_.tracker.slotSaveMinConf;
-        tracker->slotSeedBlend = data_.tracker.slotSeedBlend;
     }
 
 }
@@ -493,22 +471,11 @@ void ConfigStorage::saveConfiguration(const FireParams& fireParams, const WaterP
         data_.tracker.energyMicWeight = tracker->energyMicWeight;
         data_.tracker.energyMelWeight = tracker->energyMelWeight;
         data_.tracker.energyOdfWeight = tracker->energyOdfWeight;
-        // plpActivation: vestigial field kept for binary compat, not saved from tracker
-        data_.tracker.plpConfAlpha = tracker->plpConfAlpha;
-        data_.tracker.plpNovGain = tracker->plpNovGain;
-        data_.tracker.plpSignalFloor = tracker->plpSignalFloor;
-        data_.tracker.plpVarianceSens = tracker->plpVarianceSens;
         data_.tracker.plpDecayRate = tracker->plpDecayRate;
         data_.tracker.bassFluxWeight = tracker->getSpectral().bassFluxWeight;
         data_.tracker.midFluxWeight = tracker->getSpectral().midFluxWeight;
         data_.tracker.highFluxWeight = tracker->getSpectral().highFluxWeight;
 
-        // Pattern slot cache (v82)
-        data_.tracker.slotSwitchThreshold = tracker->slotSwitchThreshold;
-        data_.tracker.slotNewThreshold = tracker->slotNewThreshold;
-        data_.tracker.slotUpdateRate = tracker->slotUpdateRate;
-        data_.tracker.slotSaveMinConf = tracker->slotSaveMinConf;
-        data_.tracker.slotSeedBlend = tracker->slotSeedBlend;
     }
 
     saveToFlash();
