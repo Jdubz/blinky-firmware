@@ -5024,6 +5024,19 @@ Forbidden edges, collected: picked onsets into any estimator (R3); stored eviden
 
 **The computer's check (2027-01-01): it goes to the chips.** Both builds the same: PL_f +0.009 [+0.005, +0.013] (0.416 to 0.425), up on 14 tracks and down on none; drum F +0.000. 5.3m's check on clean audio read +0.022, so the new predictor covers part of the gaps. The chips: job 4aefba9100eb, 2f882a8d.
 
+**The chips (2027-01-01, job 4aefba9100eb, 108 plays): failed, on condition 2.** The run is valid: all 216 captures pass the clock check.
+
+| Condition | ESP32-S3 | nRF52840 | |
+|---|---|---|---|
+| 1. PL_f (bar null), fill less today | +0.011 [+0.0004, +0.023] | +0.013 [-0.0002, +0.027] | holds, barely |
+| 2. Without breakbeat-drive, the best track on both | +0.008 [-0.002, +0.018] | +0.009 [-0.003, +0.022] | **fails: above 0 on neither** |
+| 3. Drum F | +0.002 [-0.006, +0.011] | +0.002 [-0.003, +0.006] | holds |
+| 3. kickR50 | +0.003 [-0.004, +0.009] | +0.002 [-0.002, +0.006] | holds |
+| 4. Wrong and locked | -0.004 | +0.002 | holds |
+| 5. Load | 60 fps in every play, longest frame 19 ms against 20 | 60 fps in every play, 23 ms against 22 | no sign of a late frame; the captures don't hold the late-frame count itself |
+
+Looked at beside it, deciding nothing: December's nRF52840 drum F loss did not come back, so the old driver is the likely cause. The mean gain is the same size as in December (+0.009 and +0.011). The ESP32-S3's lock reads right and on for more of the time (U +0.053 [+0.027, +0.086]; the nRF52840's +0.008 [-0.018, +0.042]). The code was read against 5.3m's design and no fault was found. By the rule the code goes; the owner decides. Until then it stays off, also in the grid's run (5.3v).
+
 ### 5.3v The hi-hat grid on the single tracker (2027-01-01; descriptive, no rule was written before it)
 
 5.3j gave the grid (`tatumperiod` 1) a narrow place on the old tracker: PL_f +0.009 on the nRF52840, +0.008 on the ESP32-S3, missing its exact test (p 0.019 against 0.0167). Since then the long cycle and beat sharing (#653) and the single tracker (#675) came in. On 2f882a8d's code, host, 18 reviews, grid on less off:
