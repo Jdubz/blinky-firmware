@@ -245,7 +245,7 @@ public:
         // Rhythm activation
         float activationThreshold;
 
-        // PLP (Predominant Local Pulse) — v79, replaces PLL
+        // The ACF folds
         float plpDecayRate;         // v93: epoch-fold recency decay
 
         // Spectral flux contrast
