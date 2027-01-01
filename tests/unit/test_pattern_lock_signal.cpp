@@ -434,6 +434,14 @@ static void testHitOffset() {
         const bool got = d.pl.hitOffset(c.frame, off);
         CHECK(got && off == c.want, "frame %u: offset %g, want %g", (unsigned)c.frame, got ? off : -999.0f, c.want);
     }
+    // An event is settled 2-4 frames late: one of the cycle before is placed on that cycle's hits though the cycle in
+    // force predicts nothing (too short to fold: 1.5 frames), and one of the cycle in force isn't placed.
+    d.run(1030, [](uint32_t f) { return f % 20 == 10; });
+    d.cycle(1030, 0.0f, 1.5f);
+    CHECK(d.pl.predictedCount() == 0, "the short cycle predicts nothing");
+    CHECK(d.pl.hitOffset(1011, off) && off == 1.0f, "an event of the cycle before: offset %g, want 1", off);
+    CHECK(d.pl.hitOffset(1029, off) && off == -1.0f, "just before its next start: offset %g, want -1", off);
+    CHECK(!d.pl.hitOffset(1034, off), "an event of the cycle that predicts nothing: nothing to place");
     // A fractional cycle: 40.5 frames from 999.75 (reported at 1000, back 0.25), a hit on the frame nearest each half
     // cycle: 999.75 + 20.25 = 1020, to half a bin (the bins run from the seam, 1.0125 frames apart).
     Drive q;

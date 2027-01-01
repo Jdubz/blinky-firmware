@@ -18,7 +18,9 @@
  *   7. A decision with the tatum absent after one with it: absent (no stale tau).
  *   8. The known limit (plan 4.16, H2's risk): a triplet tatum (8th triplets at 128, tau 9.77) rejects the true beat;
  *      with only beat-family candidates H2 abstains (today's choice).
- * Must-fail mutants (TP_MUTANT 1-5, TatumPeriod.h; CI builds this file once per mutant and requires a failure):
+ *  10. A long cycle (acfLongCandidates: its multiplier is the prior's pick): 8 beats at 140 BPM labelled x3 passes as a
+ *      long cycle and not as x3 of a measured beat; 6 beats pass; 7 beats don't, under any multiplier (mutant 6).
+ * Must-fail mutants (TP_MUTANT 1-6, TatumPeriod.h; CI builds this file once per mutant and requires a failure):
  *   1 BEAT reading the whole period (case 4), 2 no abstain (case 3), 3 H1 standing in for the vote's family (case 1:
  *   6 sixteenths pass), 4 a stale tau (case 7), 5 the beat at the integer period (case 5), 6 no tatum weighing 0
  *   (case 9), 7 the factor as the hard test (case 9: 0 outside the family, 1 at its edge).
@@ -132,6 +134,20 @@ static void testCrossFamily() {
     CHECK(run(off, cs) == TatumPeriod::A_OFF && !off.inForce(), "off: today's choice");
 }
 
+static void testLongCycle() {
+    const double b140 = FPS * 60 / 140;   // 26.786 frames
+    float tau = 0.0f;
+    const bool have = measure(train(b140 / 4), tau);
+    CHECK(have, "16ths at 140: a tatum");
+    TatumPeriod t;
+    t.begin(TatumPeriod::BEAT, have, tau);
+    const float p8 = static_cast<float>(8 * b140), p6 = static_cast<float>(6 * b140), p7 = static_cast<float>(7 * b140);
+    CHECK(!t.passes(p8, 214, 3), "8 beats as x3 of a measured 2.67-beat beat: refused");
+    CHECK(t.passes(p8, 214, 3, true), "a long cycle of 8 beats passes whatever multiplier the prior picked");
+    CHECK(t.passes(p6, 161, 3, true), "a long cycle of 6 beats passes: no metre assumed");
+    CHECK(!t.passes(p7, 188, 3, true), "a long cycle of 7 beats: no multiplier has its beat on the grid");
+}
+
 static void testAbsent() {
     const float b = static_cast<float>(B128);
     const std::vector<TatumPeriod::Best> cs = {cand(1.5f * b, 0.9f), cand(b, 0.5f)};
@@ -215,6 +231,7 @@ static void testTripletLimit() {
 
 int main() {
     testCrossFamily();
+    testLongCycle();
     testAbsent();
     testAbstain();
     testNotFourFour();

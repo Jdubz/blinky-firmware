@@ -7,7 +7,8 @@
 // device's level and reports, per track and overall:
 //
 //   decisions            decisions compared
-//   identical            share whose valid/period/mult/src (the integer choices) are the same
+//   identical            share whose valid/period/mult/src (the integer choices), and each source's measured
+//                        long cycle, are the same
 //   dPeriodF             max |periodF difference|, frames
 //   dPhase               max circular |phase target difference| at the snapshot
 //   dAccent              max |accent bin difference|
@@ -42,7 +43,7 @@ namespace {
 namespace fs = std::filesystem;
 
 constexpr double DEVICE_LEVEL_DB = -50.0;   // the device's mic level, as the corpus gate plays it (#280)
-const char* const INTS[] = {"valid", "period", "mult", "src"};
+const char* const INTS[] = {"valid", "period", "mult", "src", "long0", "long1", "long2"};
 const char* const SUFFIX = ".onsets_consensus.json";
 
 struct Args {

@@ -184,6 +184,11 @@ public:
         if (!haveCur_ || curLen_ <= 0 || curPQ_ <= 0) return false;
         // the event relative to the cycle's start, Q16 (a signed 32-bit frame difference: events are recent)
         const int64_t e = (int64_t)(int32_t)(frame - curFrame_) * Q + curBackQ_;
+        // Its own cycle must predict something, or it would be placed far off a neighbour's hits. An event is settled 2-4
+        // frames late, so that can be the cycle before.
+        const bool previous = e < 0 && havePrev_ && PL_MUTANT != 89;   // mutant 89: always the cycle in force
+        const bool current = predictedCount() > 0;
+        if (previous ? !predictedBefore() : !current) return false;
         bool found = false;
         int64_t best = 0;
         const auto near = [&](int64_t at) {
@@ -202,7 +207,9 @@ public:
         const int64_t before = previousStart() + curBackQ_;   // from this cycle's start
         for (int j = 0; havePrev_ && j < check_.prevLen && PL_MUTANT != 32; j++) {
             const int64_t at = before + offsetQ(j, prevPQ_, check_.prevLen);
-            if (bitAt(check_.prevMask, (uint32_t)j) && at < 0) near(at);
+            if (!bitAt(check_.prevMask, (uint32_t)j)) continue;
+            if (at < 0) near(at);
+            if (!current) near(at + prevPQ_);   // nothing in the cycle in force: the last one's hits a period on
         }
         if (found) offsetFrames = (float)best / (float)Q;
         return found;
@@ -341,6 +348,11 @@ public:
 
 private:
     // The previous cycle's start (Q16, relative to the report frame).
+    bool predictedBefore() const {
+        for (int j = 0; j < check_.prevLen; j++)
+            if (bitAt(check_.prevMask, (uint32_t)j)) return true;
+        return false;
+    }
     int64_t previousStart() const { return (int64_t)(int32_t)(prevFrame_ - curFrame_) * Q - prevBackQ_; }
     // The peak rule (the predicted bins): local maxima >= 0.5 of a circular pattern of nb
     // bins, the later of two equal neighbours; none under 3 bins.

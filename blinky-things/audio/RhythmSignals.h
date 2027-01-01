@@ -3,7 +3,7 @@
 //
 // Fed by AudioTracker at these points, it computes the signals below. Read elsewhere: the pattern lock (the pattern, its predictions and
 // the one confidence), the verifier vote and, with its setting on, H2; the rest is reported:
-//   onFrame     every spectral frame: un-biased kick (bass-flux) and high-band events, gated on the
+//   onFrame     every spectral frame: un-biased kick (bass-flux) events, gated on the
 //               onset candidates ("music present", plan 4.4), and the kick evidence (4.25, KickEvidence.h: is each kick
 //               event a percussive column above the kick band or a bass note?); S5 phase synchrony (4.8, Synchrony.h): each
 //               kick event against the nearest hit the pattern lock predicts;
@@ -17,9 +17,9 @@
 //               pattern-sequence table (4.18) and the cycle choice (4.24) that rode on S3's cycles were removed
 //               2026-12-08: neither beat the fold's own rule on the same kick input (plan section 9)
 //   onSnareFrame every spectral frame: the snare score on the onset picker's candidates (SnareScore.h;
-//               SNARE_DETECTION_RESEARCH_2026_12.md section 9, stage D), reported only
+//               SNARE_DETECTION_RESEARCH_2026_12.md section 9, stage D): the lock's check, the drum vote and S5
 //   onPick      each picked onset, before that frame's onSnareFrame: the onset verifier gives it the hit score (pHit) of
-//               the un-biased candidate at its frame (owner, 2026-12-24; ONSET_VERIFIER_DESIGN_2026_12.md), reported only
+//               the un-biased candidate at its frame (owner, 2026-12-24; ONSET_VERIFIER_DESIGN_2026_12.md), which the vote reads
 // The pattern lock signal for the LEDs (PatternLockSignal.h, plan 4.27) rides on these: it reads the gated kick
 // events and the snare events in the one log of drum events (DrumEvents.h), and each cycle call checks the cycle that ended and predicts the next one's hits.
 //
@@ -37,6 +37,15 @@
 // real build, where each `VER_MUTANT == n` test is a constant false the compiler removes.
 #ifndef VER_MUTANT
 #define VER_MUTANT 0
+#endif
+
+// Must-fail mutants of the 2027-01-01 audit's fixes (tests/unit/test_rhythm_signals.cpp, built once per mutant by CI):
+// 1 the silence clock counts a cut cycle's whole period, 2 S3's cycle starts on the accent, 3 a pending switch
+// is never withdrawn, 4 the old lock's support kept after a switch, 5 rejected kicks reach S5 and the evidence gate, 6 the
+// event votes not doubled into the beat range, 7 an event vote is one whole frame, 8 events a frame apart counted as two,
+// 9 an 8-beat cycle's bins not a multiple of 8, 10 two cycles' windows not joined (each from its own bin width).
+#ifndef RS_MUTANT
+#define RS_MUTANT 0
 #endif
 
 #include "DrumEvents.h"
@@ -78,17 +87,12 @@ public:
     static constexpr int PRE_AVG = 6;            // picker: frames averaged for the threshold (100 ms)
     static constexpr int MIN_GAP = 3;            // picker: frames between events (50 ms)
     static constexpr float KICK_DELTA = 0.02f;   // bass-flux picker delta (leave-one-track-out fit, phase 2)
-    // high-band picker delta, on getHighFlux (a per-bin mean, peaks 0.003-0.02): the leave-one-track-out fit
-    // against the human snares, all tracks (plan section 9, "Fixed 2026-12-03"); the kick delta, 0.02,
-    // never fired on it
-    static constexpr float HIGH_DELTA = 0.002745f;
     static constexpr uint32_t PRESENCE_FRAMES = 125;   // events count within 2 s after an onset candidate
-    static constexpr uint32_t EVIDENCE_FRAMES = 125;   // S1 and S2: a kick event at most 2 s (125 frames) back
+    static constexpr uint32_t EVIDENCE_FRAMES = 125;   // S1 and S2: a kept kick or a snare at most 2 s (125 frames) back
     static constexpr int32_t IOI_WINDOW = 500;   // the votes' window: events less than 8 s (500 frames) old
     // Intervals in [100 ms, 1.28 s): up to the longest beat lag the ACF votes search (80 frames), so a kick every two
     // beats below 117 BPM still votes (until 2026-12-08 the range ended at 1.024 s, 64 frames, and those abstained).
-    static constexpr float IOI_MIN = 0.10f * FPS, IOI_MAX = 1.28f * FPS, IOI_BIN = 0.016f * FPS;
-    static constexpr int IOI_BINS = 74;   // ceil((IOI_MAX - IOI_MIN) / IOI_BIN)
+    static constexpr float IOI_MIN = 0.10f * FPS, IOI_MAX = 1.28f * FPS;
     static constexpr int IOI_MIN_COUNT = 4;
     static constexpr float FAMILY_TOL = 0.04f;
     // A family's largest multiple: the longest cycle the tracker offers is 8 beats (the long-cycle candidates, plan 5.3n)
@@ -110,7 +114,12 @@ public:
     static constexpr int SHARE_NUM = 3, LOSE_NUM = 1, SHARE_DEN = 5;
     static constexpr float SUPPORT_TAU = 8.0f * FPS;   // lockSupport: exponential average, 8 s
     static constexpr float BIN_FRAMES = 2.0f;                 // S3: bin width (frames, 32 ms)
-    static constexpr int MAX_BINS = 88;                // S3: cycles up to 2.8 s (a 4-beat bar from 86 BPM)
+    // S3: the longest cycle offered (264 frames, plan 5.3n), and a beat or a bar of it remapped up to it (33 frames x8)
+    static constexpr int MAX_BINS = 160;
+    // S3's cycle begins 2 of its bins (3.3-4 frames) before the accent, so an early kick on it isn't cut into the cycle
+    // before (the lock's SEAM, plan 5.3q), and every kick it scores (half a bin earlier still) has its evidence:
+    // KickEvidence::K frames. Whole bins: a kick keeps the place in its bin it had from the accent.
+    static constexpr float SEAM_BINS = RS_MUTANT == 2 ? 0.0f : 2.0f;
     static constexpr uint16_t COUNT_CEIL_Q8 = 200 * 256;
     // At most one kick event per frame (MIN_GAP >= 1), each decided exactly K frames later: never more than K pending.
     static_assert(MIN_GAP >= 1 && KickEvidence::PENDING >= KickEvidence::K, "the kick evidence's queue holds every event");
@@ -141,7 +150,7 @@ public:
     float syncLastOffsetMs() const { return lastSyncOffMs_; }
     bool hasSync() const { return sync_.has(); }
     uint32_t syncEvents() const { return sync_.n; }
-    // The onset verifier (owner 2026-12-24: SnareScore::pHit carried to each picked onset; reported only). Each pick is
+    // The onset verifier (owner 2026-12-24: SnareScore::pHit carried to each picked onset, read by the vote). Each pick is
     // settled once: SCORED (the un-biased candidate at its frame was decided and scored: its pHit), WARMUP (decided in
     // the score's normaliser warm-up: no pHit) or UNMATCHED (no candidate at its frame:
     // every pick is one, so only in the snare score's first 2 frames). verifyP(): the last scored pick's pHit (has: once one was scored).
@@ -179,7 +188,6 @@ public:
     uint32_t s3SkippedLong() const { return s3SkippedLong_; }   // cycles too long for S3's bins (stream "s3x")
     uint32_t lastKickFrame() const { return haveKick_ ? lastKick_ : 0; }
     uint32_t kickEvents() const { return kickTotal_; }
-    uint32_t highEvents() const { return highTotal_; }   // traced, so L3 parity checks the high-band picker itself
     // Host and test reads (the harness's S3 dump): S3's state.
     bool s3Active() const { return s3Active_; }
     int s3Bins() const { return nb_; }
@@ -187,7 +195,7 @@ public:
     float s3P(int i) const { return p(i); }
     uint16_t s3Alpha(int i) const { return alpha_[i]; }
     uint16_t s3Beta(int i) const { return beta_[i]; }
-    // The kick evidence (plan 4.25; reported only): each kick event's percussiveness, decided K frames later.
+    // The kick evidence (plan 4.25; the kicks it rejects are left out of the lock's check, S1-S5 and the kick gate): each kick event's percussiveness, decided K frames later.
     const KickEvidence& kickEvidence() const { return ke_; }
     // Off (L4): nothing is pushed or decided; nothing else changes.
     void setKickEvidence(bool on) { keOn_ = on; if (!on) ke_.reset(); }
@@ -200,7 +208,7 @@ public:
     uint8_t s3GateC(int i) const { return gateC_[i]; }
     uint8_t s3GateN(int i) const { return gateN_[i]; }
 
-    // The snare score (stage D; reported only): its state and outputs (SnareScore.h). Off (the harness's L4 check): it
+    // The snare score (stage D; the vote and the lock's check read it): its state and outputs (SnareScore.h). Off (the harness's L4 check): it
     // never steps; nothing else changes.
     const SnareScore& snare() const { return snare_; }
     void setSnare(bool on) {
@@ -211,10 +219,10 @@ public:
     // The pattern lock signal (plan 4.27): predicted hits, the lock and its history.
     const PatternLockSignal& patternLock() const { return pl_; }
     void setPatternLockFill(bool on) { pl_.setFill(on); }   // plan 5.3m, the setting plfill
-    // S2's kick+snare vote at a decision (plan 4.6; onDecision's fifth vote): the mode of the merged kick and high-band
-    // event intervals, 0 when it abstains. hasEvidence: a kick event at most 2 s back (S1's and S2's evidence gate).
+    // S2's kick+snare vote at a decision (plan 4.6; onDecision's fifth vote): the mode of the intervals between the drums the lock
+    // counts (kept kicks and snares), 0 when it abstains. hasEvidence: a kept kick or a snare at most 2 s back (S1's and S2's evidence gate).
     // Host reads (the harness's --vote-dump, item 8's family series): the chip's own vote, no mirror.
-    float kickHighVote(uint32_t frame) const { return ioiPeriod(ev_, DrumEvents::KICKS_AND_HIGHS, frame); }
+    float drumVote(uint32_t frame) const { return ioiPeriod(ev_, DrumEvents::DRUMS, frame); }
     bool hasEvidence(uint32_t frame) const { return haveKick_ && frame - lastKick_ <= EVIDENCE_FRAMES; }
 #ifdef BLINKY_HOST_HARNESS
     // Host only (the harness's --snare-restarts): called at each new-track signal, inside onCycle (static: rsBytes is
@@ -230,6 +238,7 @@ public:
         snare_.step(frame, in);
         if (snare_.events() != events) {
             ev_.add(DrumEvents::SNARE, snare_.lastFrame());   // a decided snare event: the lock's check
+            placeDrum(snare_.lastFrame());
         }
         if (pickFill_) settlePicks();
     }
@@ -258,29 +267,23 @@ public:
         if (candidate > 0.0f) lastPresence_ = frame, havePresence_ = true;
         const bool present = havePresence_ && frame - lastPresence_ <= PRESENCE_FRAMES;
         const bool kick = kickPick_.step(bassFlux, KICK_DELTA, PRE_MAX, PRE_AVG, MIN_GAP, frame) && present;
-        const bool high = highPick_.step(highFlux, HIGH_DELTA, PRE_MAX, PRE_AVG, MIN_GAP, frame) && present;
         ev_.onFrame(frame);
         if (kick) {
             ev_.add(DrumEvents::KICK, frame);
-            // S5 (plan 4.8): the event against the predicted hits, the cycle in force
-            float off;
-            if (pl_.hitOffset(frame, off)) {
-                lastSyncOffMs_ = off * (1000.0f / FPS);
-                sync_.update(lastSyncOffMs_);
+            if (!(keOn_ && rawBands)) {   // no kick evidence to wait for
+                lastKick_ = frame, haveKick_ = true;
+                placeDrum(frame);
             }
-            lastKick_ = frame;
-            haveKick_ = true;
             kickTotal_++;
-        }
-        if (high) {
-            ev_.add(DrumEvents::HIGH_BAND, frame);
-            highTotal_++;
         }
         if (rawBands) pump_.push(frame, rawBands, kick);   // the un-biased kick events, as the kick evidence's
         if (keOn_ && rawBands) {
             RsProfScope prof(RsProfile::KICK_EVIDENCE);
             // A decided event the kick evidence rejected is marked: the kick gate and the lock's check leave it out.
-            if (ke_.push(frame, rawBands, kick) && !ke_.lastKick()) ev_.add(DrumEvents::REJECTED, ke_.lastFrame());
+            if (ke_.push(frame, rawBands, kick)) {
+                if (!ke_.lastKick()) ev_.add(DrumEvents::REJECTED, ke_.lastFrame());
+                if (ke_.lastKick() || RS_MUTANT == 5) placeDrum(ke_.lastFrame());
+            }
         }
     }
 
@@ -290,16 +293,19 @@ public:
     // 5.3h), reported as is; nullptr (H2 off, the default): measured here on the window as it stands.
     void onDecision(uint32_t frame, float g, const int srcLag[3], const float srcStr[3],
                     const Tatum::Measured* tauIn = nullptr) {
-        // A kick event at most 2 s back, inclusive (plan 4.5): age <= 125 frames.
+        // A kept kick or a snare at most 2 s back, inclusive (plan 4.5): age <= 125 frames.
         const bool evidence = hasEvidence(frame);
         float votes[6];   // the three sources, the two event votes, and the tatum's
         int nv = 0;
         for (int s = 0; s < 3; s++) votes[nv++] = (srcStr[s] > 0.05f && srcLag[s] > 0) ? (float)srcLag[s] : 0.0f;
         {
             RsProfScope prof(RsProfile::VOTES);
-            votes[nv++] = ioiPeriod(ev_, DrumEvents::KICKS, frame);
-            votes[nv++] = kickHighVote(frame);
+            // (doubled into the beat range: an 8th or a 16th is x16 or x32 of an 8-beat cycle, past a family's reach)
+            votes[nv++] = ioiPeriod(ev_, DrumEvents::KEPT_KICKS, frame);
+            votes[nv++] = drumVote(frame);
         }
+        for (int i = 3; i < 5; i++)
+            while (votes[i] > 0.0f && votes[i] < 20.0f && RS_MUTANT != 6) votes[i] *= 2.0f;
         const bool reopen = evidence && recentReps_ == NOVELTY_CYCLES && recentMax_ < 0.0f;
         decide(frame, g, reopen, evidence);
         // Like S1's decisions, agreement needs music: without kick events in the last 2 s it is undefined. On room
@@ -330,6 +336,7 @@ public:
         if (pending_ > 0.0f) {
             L_ = pending_;
             pending_ = 0.0f;
+            if (RS_MUTANT != 4) haveSupport_ = false;   // the old lock's
             switches_++;
         }
         if (havePrev_) {
@@ -378,42 +385,34 @@ private:
         pl_.onCycle(hits, ev_, frame, back, periodF, scratchA, scratchB);
     }
 
-    // Mode of consecutive inter-event intervals among the events of `w` in the last IOI_WINDOW frames ((t - 8 s, t]: one
-    // exactly 500 frames old is out), refined by the mean of the intervals in the modal bin (ties: the shortest bin); 0
-    // without IOI_MIN_COUNT intervals. An interval of exactly IOI_MAX (80 frames) is out. Two walks, no per-interval
-    // storage.
+    // The interval between the events of `w` in the last IOI_WINDOW frames ((t - 8 s, t]: one exactly 500 frames old is
+    // out), its mode in whole frames within [IOI_MIN, IOI_MAX) (ties: the shortest); 0 without IOI_MIN_COUNT intervals.
+    // Each frame of it is 3-14% of a fast one, so the mode's mean takes its neighbours in too (a
+    // period between two frames alternates between them), and events closer than MIN_GAP are one hit (a kick and its
+    // snare a frame apart split every interval around them). 2027-01-01.
     static float ioiPeriod(const DrumEvents& ev, DrumEvents::Want w, uint32_t now) {
-        uint8_t counts[IOI_BINS] = {0};
-        int nd = 0, m = 0;
+        static constexpr int LO = 6, HI = 80;   // [IOI_MIN, IOI_MAX) in whole frames: 7..79
+        uint8_t counts[HI + 1] = {0};
+        int nd = 0;
         const DrumEvents::Reader rd(ev, now);
-        const int32_t from = 1 - IOI_WINDOW;
-        int32_t prev = 0;
-        for (int32_t r = rd.next(w, from, 0); r != DrumEvents::NONE; r = rd.next(w, r + 1, 0)) {
-            if (m++ > 0) {
-                const int b0 = ioiBin(r - prev);
-                if (b0 >= 0) { counts[b0]++; nd++; }
+        int32_t prev = DrumEvents::NONE;
+        for (int32_t r = rd.next(w, 1 - IOI_WINDOW, 0); r != DrumEvents::NONE; r = rd.next(w, r + 1, 0)) {
+            if (prev != DrumEvents::NONE) {
+                const int d = r - prev;
+                if (d < MIN_GAP && RS_MUTANT != 8) continue;
+                if (d > LO && d < HI) { counts[d]++; nd++; }
             }
             prev = r;
         }
-        if (m < IOI_MIN_COUNT + 1 || nd < IOI_MIN_COUNT) return 0.0f;
-        int top = 0;
-        for (int i = 1; i < IOI_BINS; i++) if (counts[i] > counts[top]) top = i;
-        float s = 0.0f;
-        int c = 0;
-        m = 0;
-        for (int32_t r = rd.next(w, from, 0); r != DrumEvents::NONE; r = rd.next(w, r + 1, 0)) {
-            if (m++ > 0 && ioiBin(r - prev) == top) { s += (float)(r - prev); c++; }
-            prev = r;
+        if (nd < IOI_MIN_COUNT) return 0.0f;
+        int top = LO + 1, best = 0;
+        for (int d = LO + 1; d < HI; d++) {
+            const int c = counts[d] * 2 + counts[d - 1] + counts[d + 1];   // the frame itself weighs double
+            if (c > best) best = c, top = d;
         }
-        return s / c;
-    }
-
-    // The histogram bin of an interval of `d` frames, or -1 outside [IOI_MIN, IOI_MAX).
-    static int ioiBin(int d) {
-        const float di = (float)d;
-        if (di < IOI_MIN || di >= IOI_MAX) return -1;
-        const int b = (int)((di - IOI_MIN) / IOI_BIN);
-        return b < IOI_BINS ? b : -1;
+        if (RS_MUTANT == 7) return static_cast<float>(top);
+        const int n = counts[top - 1] + counts[top] + counts[top + 1];
+        return static_cast<float>((top - 1) * counts[top - 1] + top * counts[top] + (top + 1) * counts[top + 1]) / n;
     }
 
     // Share of the votes with evidence in P's family into `out`; false (out untouched) with no P or no evidence.
@@ -478,6 +477,7 @@ private:
             const float v = foldTo(g, L_);
             if (v > 0.0f) L_ = v;
         }
+        if (RS_MUTANT != 3) pending_ = 0.0f;   // judged again at every decision until the cycle ends: it can be withdrawn
         if (full && !(pending_ > 0.0f)) {
             float rep, cent;
             const int top = topFamily(gs, n, rep, cent);
@@ -529,9 +529,22 @@ private:
         return nf ? counts[best] : 0;
     }
 
+    // S5 (plan 4.8): a drum the lock checks itself on (a kick the kick evidence kept, or a snare), once it is decided,
+    // against the nearest hit it predicts. Until 2027-01-01 every bass-flux event counted, and most of those are bass
+    // notes the lock leaves out (the kick evidence keeps 10-50% of them on the reviews).
+    void placeDrum(uint32_t frame) {
+        if (!haveKick_ || (int32_t)(frame - lastKick_) > 0) lastKick_ = frame, haveKick_ = true;
+        float off;
+        if (!pl_.hitOffset(frame, off)) return;
+        lastSyncOffMs_ = off * (1000.0f / FPS);
+        sync_.update(lastSyncOffMs_);
+    }
+
     // --- S3 ---
     static int nBins(float periodF) {
-        const int nb = 4 * (int)ceilf(periodF / (4.0f * BIN_FRAMES));
+        // A multiple of 4; of 8 above the beat range (80 frames), where a cycle can be 8 beats: it divides into its beats.
+        const int step = periodF > 80.0f && RS_MUTANT != 9 ? 8 : 4;
+        const int nb = step * (int)ceilf(periodF / (step * BIN_FRAMES));
         return nb < 4 ? 4 : nb;
     }
 
@@ -627,7 +640,7 @@ private:
     // confirmed events, the rate a confirmed event's slot shows (plan 4.25, redesigned 2026-12-07). The reference
     // until then pooled the bins holding at least half the most events, which assumed the kicks were the densest
     // events; a bass line as dense as the kicks pooled into it and halved the threshold. Exact in integers:
-    // 2 (2 c_j + 1)(N2 + 1) >= (n_j + 1)(2 C2 + 1) (uint64: C2, N2 <= 88 x 255^2). With every event confirmed every bin
+    // 2 (2 c_j + 1)(N2 + 1) >= (n_j + 1)(2 C2 + 1) (uint64: C2, N2 <= 160 x 255^2). With every event confirmed every bin
     // keeps (c = n: rho_j >= 1/2 > rho* / 2).
     void gateKeep(bool novel, bool keep[MAX_BINS]) const {
         uint64_t C2 = 0, N2 = 0;
@@ -699,6 +712,7 @@ private:
     // S3's new-track signal: the snare score's normaliser restarts.
     void newTrackSignal() {
         snare_.newTrack();
+        pump_.reset();   // its verdict is over the last 32 events: the last song's
 #ifdef BLINKY_HOST_HARNESS
         if (newTrackHook) newTrackHook();
 #endif
@@ -709,12 +723,14 @@ private:
     // The reset is S3's "new track" (repetition.py: IDyOM empties its short-term model per piece): the snare score's
     // track-relative normaliser restarts with it (SnareScore::newTrack; the weights were fitted fresh per track), once
     // per silence: S3 resets again on every cycle until a kick returns.
-    bool silenceStep(bool any, float periodF) {
+    // span: the frames the cycle really lasted (a phase correction can cut it short). Until 2027-01-01 a cut cycle counted
+    // its whole period, so a breakdown's jumps could reach the reset in a fraction of the time.
+    bool silenceStep(bool any, float span) {
         if (any) { quiet_ = 0.0f; frozen_ = 0.0f; }
-        else quiet_ += periodF;
+        else quiet_ += span;
         if (!(quiet_ >= FREEZE)) return false;
         const bool first = !(frozen_ >= FREEZE_MAX);   // the silence's first reset
-        frozen_ += periodF;
+        frozen_ += span;
         if (frozen_ >= FREEZE_MAX) {
             s3Reset();
             if (first) newTrackSignal();
@@ -724,10 +740,10 @@ private:
 
     // A cycle too long for S3's bins: S3 stops until a shorter one, the silence clock runs on (until 2026-12-26 it
     // stopped too: four times a 50-frame lock through a silence, and the snare score never restarted for the next track).
-    void skipLong(uint32_t startFrame, float back, float periodF) {
+    void skipLong(uint32_t startFrame, float back, float periodF, float span) {
         s3Active_ = false;
         s3SkippedLong_++;
-        silenceStep(anyKick(startFrame, back, periodF, nBins(periodF)), periodF);
+        silenceStep(anyKick(startFrame, back, periodF, nBins(periodF)), span);
     }
 
     // The bins of this cycle heard before the next one began (plan 4.7, 2026-12-08, a code review): a forward phase
@@ -750,17 +766,19 @@ private:
         // too (until 2026-12-08 it kept streaming the last measured value through skipped cycles).
         haveRep_ = false;
         haveRepN_ = false;
+        const float span = (float)(int32_t)(now - startFrame) + (back - nextBack);   // start to next start
+        const float quiet = RS_MUTANT == 1 ? periodF : span;
         if (lockAtStart > 0.0f && !sameFamily(periodF, lockAtStart)) {
             // Off the lock: nothing scored, learned, remapped or reset by the period; but the silence clock runs, over
             // the cycle's own bins, so a new track arriving after 30 s of silence resets S3 even while the tracker's
             // cycles wander off the lock (they do in silence, where the ACF decides x2 and x3 periods). Plan 4.7. While
             // S3 is inactive too (a cycle too long for it): the snare score's new-track restart rides on this clock.
-            silenceStep(anyKick(startFrame, back, periodF, nBins(periodF)), periodF);
+            silenceStep(anyKick(startFrame, back, periodF, nBins(periodF)), quiet);
             return;
         }
         if (!s3Active_) {
             nb_ = nBins(periodF);
-            if (nb_ > MAX_BINS) { skipLong(startFrame, back, periodF); return; }
+            if (nb_ > MAX_BINS) { skipLong(startFrame, back, periodF, quiet); return; }
             cycle_ = periodF;
             s3Reset();
             s3Active_ = true;
@@ -768,33 +786,45 @@ private:
         } else if (fabsf(periodF / cycle_ - 1.0f) > 1e-3f) {
             if (!s3Remap(periodF, lockAtStart, swAtStart)) {
                 nb_ = nBins(periodF);
-                if (nb_ > MAX_BINS) { skipLong(startFrame, back, periodF); return; }
+                if (nb_ > MAX_BINS) { skipLong(startFrame, back, periodF, quiet); return; }
                 cycle_ = periodF;
                 s3Reset();
             }
             followLock(lockAtStart, swAtStart);
         }
+        const float seam = SEAM_BINS * periodF / nb_;
+        back += seam;
+        nextBack += seam;
         bool hits[MAX_BINS] = {false};
         bool conf[MAX_BINS] = {false};   // the bin's event not rejected by the kick evidence (so far: the kick gate)
         bool any = false;
         // The cycle ends at the next start or at its period, whichever is first: a forward phase correction can start
         // the next cycle before this one's period is out (plan 4.7, 2026-12-08). Only the heard bins (heardBins) learn.
-        const float span = (float)(int32_t)(now - startFrame) + (back - nextBack);
         const float end = span < periodF ? span : periodF;
         const int nh = heardBins(startFrame, back, periodF, now, nextBack, nb_);
         // The cycle collects from half a bin before its start to half a bin before its end: a kick just before the next
         // start is the next cycle's bin 0 (repetition.py cycle_hits), never this cycle's too.
         const float half = periodF / nb_ * 0.5f;
+        // The half bin and the seam are this cycle's: with another bin width the last cycle's window ended elsewhere, so
+        // this one begins where that one stopped (no kick learned twice), or up to a bin before its own start (none lost
+        // between them). Kick frames are whole: collectedTo_ is the first one no cycle has read.
         const DrumEvents::Reader rd(ev_, startFrame);
-        for (int32_t r = rd.next(DrumEvents::KICKS, (int32_t)floorf(-half - back), rd.maxRel); r != DrumEvents::NONE;
+        int32_t from = (int32_t)ceilf(-half - back);
+        const int32_t left = (int32_t)(collectedTo_ - startFrame);
+        if (haveCollected_ && (float)(from - left) * nb_ <= periodF && RS_MUTANT != 10) from = left;
+        collectedTo_ = startFrame + (uint32_t)(int32_t)ceilf(end - half - back);
+        haveCollected_ = true;
+        for (int32_t r = rd.next(DrumEvents::KICKS, from, rd.maxRel); r != DrumEvents::NONE;
              r = rd.next(DrumEvents::KICKS, r + 1, rd.maxRel)) {
             const float rel = (float)r + back;
             if (rel >= end - half) break;
-            if (rel < -half) continue;
             int b = (int)lroundf(rel / periodF * nb_);
             if (b < 0) b = 0;
             if (b > nb_ - 1) b = nb_ - 1;
-            if (b >= nh) continue;   // past the next start (the float edge against the integer count): unheard
+            if (b >= nh) {   // past the next start (the float edge against the integer count): the next cycle's
+                collectedTo_ = startFrame + (uint32_t)r;
+                break;
+            }
             hits[b] = true;
             if (rd.kept(r)) conf[b] = true;
             any = true;
@@ -803,7 +833,7 @@ private:
         for (int i = 0; i < nb_; i++) repN_ += (alpha_[i] + beta_[i]) / 256.0f;
         repN_ /= nb_;
         haveRepN_ = true;
-        if (silenceStep(any, periodF)) return;   // freeze / reset on silence
+        if (silenceStep(any, quiet)) return;   // freeze / reset on silence
         bool novel = false;
         // The snap and the kick gate's verdicts on the counts before this cycle (S3's counts as they are now): the
         // cycle is scored on its kept hits, the events the memory learns as hits (fixed 2026-12-08: scoring every event
@@ -882,11 +912,11 @@ private:
 
     float p(int i) const { return (alpha_[i] / 256.0f + 0.5f) / ((alpha_[i] + beta_[i]) / 256.0f + 1.0f); }
     // pickers and events
-    PeakPicker<PRE_AVG> kickPick_, highPick_;
+    PeakPicker<PRE_AVG> kickPick_;
     uint32_t lastPresence_ = 0;
-    DrumEvents ev_;                   // the kick, high-band and snare events
+    DrumEvents ev_;                   // the kick and snare events
     uint32_t lastKick_ = 0;           // S1's evidence
-    uint32_t kickTotal_ = 0, highTotal_ = 0;
+    uint32_t kickTotal_ = 0;
     // S1
     uint32_t winFrame_[SUP_WIN] = {0};   // full frames: a long quiet gap can't alias old entries into the span
     float winG_[SUP_WIN] = {0};
@@ -962,6 +992,7 @@ private:
     bool haveVer_ = false;
     float verP_ = 0.0f;
     uint32_t verFrame_ = 0, verPicks_ = 0, verOverflow_ = 0;
+    uint32_t collectedTo_ = 0;    // S3: the first frame whose kicks no cycle has read (scoreCycle)
     uint32_t verN_[3] = {0, 0, 0};      // by VerifyStatus
 
     // Small members last, together (R6, 2026-12-07: each lone bool between 4-byte members padded 3 bytes)
@@ -971,7 +1002,7 @@ private:
     bool haveAgree_ = false, haveAgreeLock_ = false, s3Active_ = false, haveEma_ = false, haveRep_ = false;
     bool haveRepN_ = false, havePrev_ = false, gateOn_ = true, keOn_ = true, snareOn_ = true;
     bool haveTau_ = false, tatumOk_ = false, haveTatumOk_ = false;
-    bool haveAgreeT_ = false;
+    bool haveAgreeT_ = false, haveCollected_ = false;
 };
 
 // R6 (plan 8; the owner's hard cap, 2026-12-07): all of RhythmSignals' state within 4 KB on the nRF52840, raised to
