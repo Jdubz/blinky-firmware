@@ -16,7 +16,6 @@ tests/tracker/test_kick_evidence_harness.py
 tests/tracker/test_kick_gate_harness.py
 tests/tracker/test_no_nan_tests.py
 tests/tracker/test_pattern_lock_signal_harness.py
-tests/tracker/test_period_family_harness.py
 tests/tracker/test_phase_filter_harness.py
 tests/tracker/test_phase_prior_harness.py
 tests/tracker/test_picker_level_harness.py

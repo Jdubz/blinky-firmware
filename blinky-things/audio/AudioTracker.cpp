@@ -337,6 +337,7 @@ void AudioTracker::processFrame(bool mayRunExpensive, float elapsedFrames) {
         // the one list of recent hits: the pattern lock, the vote's memory and the hit nudge read it (HitHistory.h)
         const SnareScore& sn = rhythmSignals_.snare();
         if (sn.decided() != decided && sn.lastScored()) {
+            BLINKY_ASSERT_ONCE(finiteBits(sn.pHit()) && sn.pHit() >= 0.0f && sn.pHit() <= 1.0f, "hit score outside 0..1");
 #ifdef BLINKY_PLATFORM_ESP32S3
             hits_.push(sn.lastFrame(), sn.pHit(), sn.hitLow(), sn.hitStrength());
 #else
@@ -971,8 +972,6 @@ void AudioTracker::acfSnapshot(int periodFrames) {
     acfBestSource_ = 0;
     acfBestMultiplier_ = 1;
     acfBestDerived_ = false;
-    // 4c (plan 5.3c): S1's lock as at this snapshot, for the whole decision (OFF on the chips: nothing kept)
-    s1c_.begin(S1Cycle::mode(), rhythmSignalsEnabled ? S1Cycle::lockOf(rhythmSignals_) : 0.0f);
     // H2 (plan 5.3h; TatumPeriod.h): the tatum on the high band's window at this snapshot, for the whole decision.
     // Off (the default) measures nothing here; on, RhythmSignals' report at the decision reuses this measurement
     // (signalsDecision), so a decision still measures tau once.
@@ -1146,13 +1145,10 @@ void AudioTracker::acfScoreCandidates(int upTo) {
         acfScoredM_[acfScoredN_] = static_cast<uint8_t>(cand.multiplier);
         acfScoredS_[acfScoredN_++] = score;
 #endif
-        // 4c (plan 5.3c): a candidate in S1's lock's family that beats the best kept there is kept too; the running
-        // best below stays every candidate's. H2 (plan 5.3h): one the tatum supports that beats H2's kept best is
-        // kept too; while H2 acts, 4c sees only the candidates H2 supports (H2 is evidence: S1 reads its decision).
+        // H2 (plan 5.3h): a candidate the tatum supports that beats H2's kept best is kept beside the running best.
         const bool better = score > acfBestScore_;
         const bool tKept = tp_.wants(periodF, cPeriod, cand.multiplier, score);
-        const bool kept = (!tp_.acting() || tp_.passes(periodF, cPeriod, cand.multiplier)) && s1c_.wants(periodF, score);
-        if (better || kept || tKept) {
+        if (better || tKept) {
             // Phase from epoch-fold peak position (where the main accent falls).
             // Parabolic interpolation on the 3 bins around the peak gives sub-frame
             // precision (~0.3% vs ~3% integer-bin at 120 BPM). Same technique used
@@ -1186,8 +1182,8 @@ void AudioTracker::acfScoreCandidates(int upTo) {
                 acfBestMultiplier_ = cand.multiplier;
                 acfBestDerived_ = cand.derived;
             }
-            if (kept || tKept) {
-                S1Cycle::Best b;
+            if (tKept) {
+                TatumPeriod::Best b;
                 b.score = score;
                 b.strength = cand.acfStrength;
                 b.periodF = periodF;
@@ -1196,8 +1192,7 @@ void AudioTracker::acfScoreCandidates(int upTo) {
                 b.source = static_cast<uint8_t>(cSource);
                 b.multiplier = static_cast<uint8_t>(cand.multiplier);
                 b.derived = cand.derived;
-                if (kept) s1c_.offer(b);
-                if (tKept) tp_.offer(b);
+                tp_.offer(b);
             }
         }
     }
@@ -1312,27 +1307,10 @@ void AudioTracker::acfDecide() {
     } else if (tp_.action() == TatumPeriod::A_NONE) {
         acfBestScore_ = -1.0f;   // mutant 2 (no abstain): no candidate in force, the last period kept
     }
-    // 4c (plan 5.3c; S1Cycle.h): S1 reads the decision before its own filter, H2's (0: no candidate); the period in
-    // force is the best kept in S1's lock's family while it has one, else that decision (abstain, no lock, or the
-    // switch off: the chips).
-    const float s1Unfiltered = acfBestScore_ < 0.0f ? 0.0f : acfBestPeriodF_;
-    s1c_.decide();
-    if (const S1Cycle::Best* in = s1c_.inForce()) {
-        acfBestScore_ = in->score;
-        acfBestStrength_ = in->strength;
-        acfBestPeriod_ = in->period;
-        acfBestPeriodF_ = in->periodF;
-        acfBestAccentBin_ = in->accentBin;
-        acfBestSource_ = in->source;
-        acfBestMultiplier_ = in->multiplier;
-        acfBestDerived_ = in->derived;
-    } else if (s1c_.choice() == S1Cycle::C_NONE) {
-        acfBestScore_ = -1.0f;   // mutant 2 (no abstain): no candidate in force, the last period kept
-    }
 #ifdef BLINKY_HOST_HARNESS
     if (tatumPeriodHook_) {
         const TatumPeriodTrace tr{acfSnapSignalFrame_, &tp_, acfScoredF_, acfScoredP_, acfScoredM_, acfScoredS_,
-                                  acfScoredN_, unfilteredF, s1Unfiltered,
+                                  acfScoredN_, unfilteredF,
                                   acfBestScore_ < 0.0f ? 0.0f : acfBestPeriodF_};
         tatumPeriodHook_(tatumPeriodCtx_, tr);
     }
@@ -1364,7 +1342,7 @@ void AudioTracker::acfDecide() {
             acfTraceHook_(acfTraceCtx_, tr);
         }
 #endif
-        signalsDecision(S1Cycle::s1Input(s1Unfiltered, 0.0f));
+        signalsDecision(0.0f);
         const uint32_t t = costNow() - tRefine;
         acfStageCost_[ACF_STAGE_REFINE].add(costUs(t), time_.millis());
         acfJobTicks_ += t;
@@ -1402,10 +1380,8 @@ void AudioTracker::acfDecide() {
         memset(fold, 0, bestPeriod * sizeof(float));
         float totalWeight = 0.0f;
         int epochs = 0;
-        // Epoch k starts k periods before the newest one. At the fractional period (4g) its frames are
-        // read between samples; at the integer period each older epoch drifted (period - integer) frames.
-        const float step = plpFoldFractional ? periodF : static_cast<float>(bestPeriod);
-        for (float start = static_cast<float>(ossCount - bestPeriod); start >= 0.0f; start -= step) {
+        // Epoch k starts k fractional periods before the newest one (4g), its frames read between samples.
+        for (float start = static_cast<float>(ossCount - bestPeriod); start >= 0.0f; start -= periodF) {
             float weight = acfEpochWeight(epochs);
             FoldLinear::addRuns(fold, ossLinear_, start, bestPeriod, weight);
             totalWeight += weight;
@@ -1458,9 +1434,8 @@ void AudioTracker::acfDecide() {
 
     plpBestPeriod_ = bestPeriod;
     plpPeriodF_ = periodF;
-    signalsDecision(S1Cycle::s1Input(s1Unfiltered, periodF));
+    signalsDecision(periodF);
     plpBestSource_ = static_cast<uint8_t>(bestSource);
-    plpAccentBin_ = bestAccentBin;
     plpAccentPhase_ = bestAccentBin / static_cast<float>(bestPeriod);  // diagnostic
 
     // --- Phase from the fold ---
@@ -1897,8 +1872,13 @@ void AudioTracker::pickOnset(const OnsetEvidence& ev, const OnsetDetectorParams&
         // its gap that clears it makes the candidate a pick, at the candidate's own time.
         if (candidateOpen_ && onsetPicker_.peak() && o > 0.0f && o >= mean + delta * patternBias) {
             candidateOpen_ = false;
-            BLINKY_ASSERT_ONCE(framePickN_ < 2, "onset picker: more than two picks in a frame (dropped)");
-            if (framePickN_ < 2) framePicks_[framePickN_++] = {act, candidateFrame_, candidateUs_};
+            // Two steps of one frame can both be picks only with onsetmingap 0: one onset, its strength the larger.
+            if (framePickN_ > 0 && framePicks_[framePickN_ - 1].frame == candidateFrame_) {
+                framePicks_[framePickN_ - 1].pulse = fmaxf(framePicks_[framePickN_ - 1].pulse, act);
+            } else {
+                BLINKY_ASSERT_ONCE(framePickN_ < 2, "onset picker: more than two picks in a frame (dropped)");
+                if (framePickN_ < 2) framePicks_[framePickN_++] = {act, candidateFrame_, candidateUs_};
+            }
             lastPulseFrame_ = frameClock_;  // no look-ahead: this step is the peak
             hadOnset_ = true;
 

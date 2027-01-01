@@ -17,7 +17,6 @@
 // Configuration and utilities
 #include "config/Constants.h"
 #include "config/Globals.h"
-#include "config/TotemDefaults.h"
 #include "config/ConfigStorage.h"     // Persistent settings storage
 #include "config/SettingsRegistry.h"  // Settings abstraction layer
 
@@ -62,11 +61,6 @@
 #elif defined(BLINKY_PLATFORM_ESP32S3)
   // No Wi-Fi: the unauthenticated TCP command server was removed until a real,
   // authenticated design lands (docs/NEXTGEN_ESP32S3_PLAN.md).
-#endif
-
-// Testing (for development/debugging)
-#ifdef ENABLE_TESTING
-#include "tests/GeneratorTestRunner.h"
 #endif
 
 /**

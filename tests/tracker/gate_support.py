@@ -982,10 +982,6 @@ def oracle_frames(times: np.ndarray) -> np.ndarray:
 # --- the S3 switches' runs -----------------------------------------------------------------------------------------------
 
 
-def same_bytes(a: Path, b: Path) -> bool:
-    return Path(a).read_bytes() == Path(b).read_bytes()
-
-
 # --- the phase trace -----------------------------------------------------------------------------------------------------
 
 
@@ -1113,116 +1109,7 @@ def tatum_actions(v: TatumVariant) -> dict[str, int]:
     return {a: int((first["action"] == a).sum()) for a in ("off", "absent", "abstain", "filter")}
 
 
-# --- the period family filter's harness runs (--family-filter) -----------------------------------------------------------
-
-
 # The pre-registered variants (plan 4.5, item 8): name -> (series source, filter mode)
-PERIOD_VARIANTS = {"S1": ("S1", 1), "S1_exact": ("S1", 2), "vote": ("vote", 1)}
-
-
-def s1_series(trace: list) -> list[tuple[int, float]]:
-    """(decision frame, S1's lock after it, 0 = not locked) per D call of a signals trace (parse_trace)."""
-    return [(int(ins[0]), float(out[0]) if int(out[1]) else 0.0) for kind, ins, out in trace if kind == "D"]
-
-
-def vote_series(vote_dump: Path, trace: list) -> list[tuple[int, float]]:
-    """(decision frame, S2's kick+snare vote at it, 0 = absent) per D call: the harness's --vote-dump, written by the
-    chip's own C++ after each decision (RhythmSignals::kickHighVote, with hasEvidence as S2's gate: a kick event at most
-    2 s back). The dump's frames must be the trace's decisions, one for one."""
-    rows = np.atleast_1d(np.genfromtxt(vote_dump, delimiter=",", names=True))
-    dec = [int(ins[0]) for kind, ins, _ in trace if kind == "D"]
-    got = [int(r["frame"]) for r in rows] if len(rows) and rows.dtype.names else []
-    if got != dec:
-        raise ValueError(f"{vote_dump}: {len(got)} vote lines for {len(dec)} decisions in the trace, or other frames")
-    return [(int(r["frame"]), float(r["vote"]) if int(r["evidence"]) and float(r["vote"]) > 0 else 0.0) for r in rows]
-
-
-def per_frame(series: list[tuple[int, float]], n_frames: int) -> np.ndarray:
-    """The series as a value per frame 0..n_frames-1: at frame f, the value of the newest decision with frame < f (0
-    before the first)."""
-    out = np.zeros(n_frames, np.float32)
-    fr = np.array([s[0] for s in series], int)
-    val = np.array([s[1] for s in series], np.float32)
-    for k in range(len(series)):
-        a = fr[k] + 1
-        b = fr[k + 1] + 1 if k + 1 < len(series) else n_frames
-        if a < n_frames:
-            out[a:max(a, min(b, n_frames))] = val[k]
-    return out
-
-
-def write_family_file(path: Path, values: np.ndarray) -> None:
-    """One "sframe,period" line per frame (float32 at 9 significant digits: the harness reads back the same float)."""
-    with open(path, "w") as fh:
-        for f, v in enumerate(values):
-            fh.write(f"{f},{float(v):.9g}\n")
-
-
-@dataclass
-class PeriodVariant:
-    name: str
-    run: Run
-    filt: np.ndarray | None     # the filter dump (structured), None with the hook off
-
-
-def period_run_variant(exe: str, pcm: Path, d: Path, name: str, family_file: Path | None, mode: int, extra=(),
-                       fps: float = 60.0) -> PeriodVariant:
-    """One harness run with every dump harness() writes; with family_file, the hook on at `mode`."""
-    d.mkdir(parents=True, exist_ok=True)
-    args = list(extra) + [f"--vote-dump={d / 'vote.csv'}"]
-    fd = None
-    if family_file is not None:
-        fd = d / "filter.csv"
-        args += [f"--family={family_file}", f"--family-filter={mode}", f"--family-filter-dump={fd}"]
-    run = load(harness(exe, pcm, d, args, fps=fps))
-    filt = None
-    if fd is not None:
-        filt = np.atleast_1d(np.genfromtxt(fd, delimiter=",", names=True, dtype=None, encoding="utf-8"))
-    return PeriodVariant(name, run, filt)
-
-
-def period_whatif(exe: str, pcm: Path, d: Path, variants=tuple(PERIOD_VARIANTS), extra=(), fps: float = 60.0) -> dict:
-    """The hook off, then each variant: {"off": PeriodVariant, "series": {"S1": per-frame, "vote": per-frame},
-    variant name: PeriodVariant}."""
-    d.mkdir(parents=True, exist_ok=True)
-    off = period_run_variant(exe, pcm, d / "off", "off", None, 0, extra, fps)
-    n = int(max(int(ins[0]) for k, ins, _ in off.run.trace if k == "F")) + 2
-    series = {"S1": per_frame(s1_series(off.run.trace), n),
-              "vote": per_frame(vote_series(d / "off" / "vote.csv", off.run.trace), n)}
-    out = {"off": off, "series": series}
-    for name in variants:
-        src, mode = PERIOD_VARIANTS[name]
-        ff = d / f"{src}.txt"
-        if not ff.exists():
-            write_family_file(ff, series[src])
-        out[name] = period_run_variant(exe, pcm, d / name, name, ff, mode, extra, fps)
-    return out
-
-
-def stability(run: Run) -> dict:
-    """The applied period's stability (plan 4.5, item 8's secondary rows): family flips per minute (consecutive valid
-    decisions in different x1/x2/x4 families, phase 2's flips) and multiple changes per minute (consecutive valid
-    decisions more than 10% apart: the tracker's own period jump, which snaps the phase), over the decisions' span."""
-    d = decisions(run)
-    d = d[d[:, 1] > 0]
-    if len(d) < 2:
-        return {"family_flips_per_min": None, "jumps_per_min": None, "decisions": int(len(d))}
-    minutes = (d[-1, 0] - d[0, 0]) / FPS / 60.0
-    fam = sum(not same_family(a, b) for a, b in zip(d[:-1, 1], d[1:, 1]))
-    jump = sum(abs(b - a) > a / 10.0 for a, b in zip(d[:-1, 1], d[1:, 1]))
-    return {"family_flips_per_min": fam / minutes if minutes > 0 else None,
-            "jumps_per_min": jump / minutes if minutes > 0 else None, "decisions": int(len(d))}
-
-
-def period_actions(filt: np.ndarray | None) -> dict:
-    """The share of decisions by the filter's action (one per decision: its first candidate row)."""
-    if filt is None or not len(filt):
-        return {}
-    first = {}
-    for r in filt:
-        first.setdefault(int(r["sframe"]), str(r["action"]))
-    vals = list(first.values())
-    return {a: round(vals.count(a) / len(vals), 4) for a in sorted(set(vals))}
 
 
 # --- RhythmSignals' L2 checks on the firmware's own outputs --------------------------------------------------------------

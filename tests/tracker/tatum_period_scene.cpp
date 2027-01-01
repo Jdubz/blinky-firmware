@@ -70,7 +70,7 @@ std::vector<Line> readDump(const std::string& path) {
     std::getline(in, line);   // the header
     while (std::getline(in, line)) {
         const auto f = gate::splitComma(line);
-        if (f.size() != 6) throw std::runtime_error("a malformed line in " + path + ": " + line);
+        if (f.size() != 5) throw std::runtime_error("a malformed line in " + path + ": " + line);
         out.push_back({std::stod(f[0]) / FRAMES_PER_S, std::stoi(f[1]), std::stod(f[2]), std::stod(f[3]),
                        std::stod(f[4])});
     }

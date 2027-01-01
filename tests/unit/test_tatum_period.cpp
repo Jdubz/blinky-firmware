@@ -31,7 +31,7 @@
 #include <vector>
 
 #ifndef ARDUINO_ARCH_NRF52
-#define ARDUINO_ARCH_NRF52 1   // hal/Platform.h (S1Cycle.h includes RhythmSignals.h): the host builds the nRF52840's
+#define ARDUINO_ARCH_NRF52 1   // hal/Platform.h: the host builds the nRF52840's
 #endif
 #include "audio/TatumPeriod.h"
 

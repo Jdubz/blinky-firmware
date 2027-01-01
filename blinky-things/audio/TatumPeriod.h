@@ -23,14 +23,10 @@
 //   PERIOD (2)  the whole period in the vote's family, after halving it into the beat range (plan 4.16's what-if H2,
 //               a secondary row): binary at every level, so a three-beat bar fails too (it assumes a duple metre).
 // Among the candidates kept, today's rule picks: pass 2's running best (the highest score, the first of equal ones),
-// kept here beside the tracker's own, as S1Cycle keeps its lock's. Each candidate is tested at its fractional period.
+// kept here beside the tracker's own. Each candidate is tested at its fractional period.
 // No tatum (ABSENT: the window not full, no supported peak, silence), or no kept candidate scored (ABSTAIN): every
 // candidate, today's choice. Hats never become a target (R2): the high band only marks candidates; pass 2 still folds
 // the bass sources, the accent fold the bass flux, and nothing is scored against hats.
-//
-// With 4c (S1Cycle) on as well: H2 is evidence, not the decision's own history, so S1 reads H2's decision (the best
-// kept here, or today's on abstain), and 4c chooses only among the candidates H2 keeps while H2 is acting (no loop:
-// tau never reads a decision).
 //
 // The known limit (plan 4.16, H2's risk): a triplet tatum (swung or shuffled hats, 12/8) doubles to 4/3 of the beat, so
 // the true beat fails; the filter then abstains unless a 4/3-beat candidate was listed. No reviewed track swings more
@@ -45,7 +41,6 @@
 
 #include <stdint.h>
 
-#include "S1Cycle.h"
 #include "Tatum.h"
 
 #ifndef TP_MUTANT
@@ -58,7 +53,17 @@ public:
     // What a decision put in force: OFF, ABSENT and ABSTAIN today's choice (the running best); KEPT the best kept here
     // (equal to today's or not); NONE no candidate (mutant 2 only).
     enum Action : uint8_t { A_OFF = 0, A_ABSENT = 1, A_ABSTAIN = 2, A_KEPT = 3, A_NONE = 4 };
-    using Best = S1Cycle::Best;
+    // One scored candidate as pass 2 keeps its running best (AudioTracker's acfBest* fields).
+    struct Best {
+        float score = -1.0f;   // < 0: none
+        float strength = 0.0f;
+        float periodF = 0.0f;
+        float accentBin = 0.0f;
+        int16_t period = 0;
+        uint8_t source = 0;
+        uint8_t multiplier = 1;
+        bool derived = false;
+    };
 
     // A decision's snapshot: the mode and the tatum as measured there (have false: absent). The kept best starts empty.
     void begin(Mode m, bool have, float tau) {
