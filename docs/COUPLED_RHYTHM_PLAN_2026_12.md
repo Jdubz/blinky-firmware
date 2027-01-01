@@ -5022,6 +5022,23 @@ One link is new: the lock's evidence is now the pattern bias's confidence (5.3t)
 
 Forbidden edges, collected: picked onsets into any estimator (R3); stored evidence into any confidence (L3); `repS` as a tuning target (R7); agreement used as truth (R7); hats as a target (R2), also when their grid serves as period evidence (§4.16); section seeds or any teacher's output as truth (R2, §4.20, §4.23); the verifier into picking until the owner approves (R1; approved 2026-12-26 as 4e's vote, §5.3g).
 
+**The computer's check (2027-01-01): it goes to the chips.** Both builds the same: PL_f +0.009 [+0.005, +0.013] (0.416 to 0.425), up on 14 tracks and down on none; drum F +0.000. 5.3m's check on clean audio read +0.022, so the new predictor covers part of the gaps. The chips: job 4aefba9100eb, 2f882a8d.
+
+### 5.3v The hi-hat grid on the single tracker (2027-01-01; descriptive, no rule was written before it)
+
+5.3j gave the grid (`tatumperiod` 1) a narrow place on the old tracker: PL_f +0.009 on the nRF52840, +0.008 on the ESP32-S3, missing its exact test (p 0.019 against 0.0167). Since then the long cycle and beat sharing (#653) and the single tracker (#675) came in. On 2f882a8d's code, host, 18 reviews, grid on less off:
+
+| | PL_f | drum F |
+|---|---|---|
+| Clean audio (both builds the same) | +0.000 [-0.004, +0.004] | -0.001 |
+| The same with fill-ins on | -0.001 [-0.006, +0.004] | -0.000 |
+| Through the nRF52840's measured mic path, 3 noise seeds | -0.003, -0.002, -0.002 (each about +/-0.011) | -0.001 to +0.000 |
+| Through the ESP32-S3's | +0.002, +0.003, +0.003 (each about +/-0.011) | -0.001 to +0.000 |
+
+- **The gain is gone.** The widest interval still allows +0.014 on the ESP32-S3. No chip has run it on this firmware.
+- **The mic path can be believed here:** with the grid off it reads drum F 0.784 / 0.787 and PL_f 0.481 / 0.472, where the chips measured 0.776 / 0.781 and 0.501 / 0.500 (5.3t).
+- **The cost, on or off:** about 72 us a frame on the nRF52840 and 37 on the ESP32-S3, the band's last 256 frames, two headers, a stream field and its checks. Nothing acts on the grid while `tatumperiod` is off: only the reported signals read it.
+
 ## 6. How correctness is measured (on all complete reviews)
 
 Truth is the human kicks and snares only.
