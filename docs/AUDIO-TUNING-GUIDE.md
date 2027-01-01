@@ -49,8 +49,7 @@ PDM Microphone (16kHz, mono)
             Sources: bass flux, bass mel energy, mic level
             → Bar multipliers (2×/3×/4×) + syncopation-derived candidates
             → Epoch-fold scoring + tempo prior → period, accent, phase
-            → Accent-aligned pattern → plpPulse
-            → Pattern slot cache (4-slot LRU, instant section recall)
+            Each cycle: the pattern lock folds the scored hits over the bar → plpPulse
         |
    AudioControl { energy, level, pulse, onset, phase, beatCount, plpPulse, rhythmStrength, onsetDensity }
         |
@@ -63,7 +62,6 @@ PDM Microphone (16kHz, mono)
 2. **SuperFlux onsets on devices; the NN is shelved on the nRF52840.** `BLINKY_ONSET_NN_ENABLED=0`. On the drum metrics the NN at best ties SuperFlux, and a tie goes to flux, which also costs far less CPU (no dropped LED frames). The NN path stays in the host NN harness so it keeps compiling and passing CI. Changes are judged on kick/snare recall, the on-drum share and `repS` (#8).
 3. **Spectral conditioning.** The soft-knee compressor normalizes gross signal level; mel bands get per-band whitening (per-bin FFT whitening was removed, #182). Hardware gain is fixed (nRF52840: 32).
 4. **No noise gate, no silence detection.** This mic is too weak for a fixed gate. Instead, `rhythmStrength` and `plpPulse` fade out 2-4 s after the last onset.
-5. **Pattern slot cache** (v82): every 4 beats the current pattern is compared with 4 cached 16-bin digests. Similarity above `slotswitchthresh` (0.70) recalls the cached pattern.
 
 ---
 
@@ -174,14 +172,9 @@ Every parameter below is a serial setting: `set <name> <value>`, `get <name>`, `
 | `bpmmin` | 15 | 10-120 | yes | Lowest reported BPM |
 | `bpmmax` | 200 | 120-240 | yes | Highest reported BPM |
 | `temposmooth` | 0.85 | 0.5-0.99 | yes | BPM EMA smoothing (higher = slower) |
-| `plpconfalpha` | 0.25 | 0.01-0.5 | yes | PLP confidence EMA rate |
-| `plpnovgain` | 1.0 | 0.1-5.0 | yes | Pattern power-law exponent (>1 sharpens) |
-| `plpsigfloor` | 0.10 | 0.01-0.5 | yes | Smoothed mic level for full PLP confidence |
-| `plpdecay` | 0.2 | 0.05-1.0 | yes | Epoch-fold recency decay |
-| `plpfoldfrac` | on | bool | runtime | Fold the accent and the PLP pattern at the fractional period (coupled-rhythm plan 4g); off = the old integer-period fold, for A/B only |
+| `plpdecay` | 0.2 | 0.05-1.0 | yes | Recency decay of the accent fold |
+| `plpfoldfrac` | on | bool | runtime | Fold the accent at the fractional period (coupled-rhythm plan 4g); off = the old integer-period fold, for A/B only |
 | `tatumperiod` | 0 | 0-2 | runtime | H2, the hi-hat grid as period evidence (coupled-rhythm plan 5.3h; `TatumPeriod.h`): at each tempo decision where the tatum (plan 4.16, the high band's fastest regular pulse) is present, the period in force is the best candidate the tatum supports, else today's. 0 off (today's decision), 1 the candidate's beat (period ÷ multiplier) in the tatum vote's ×1/×2/×4 family, the bar's multiplier free, 2 the whole period in it (assumes a duple metre; secondary). Reported in `json info` as `tatumPeriod`; the harness's `--tatum-period=off\|beat\|period` sets the same field. For running H2 on the chips in part C |
-| `beatgatetrust` | off | bool | runtime | Beat-synced effects (Fire's locked beat, Water's beat waves) gate on the trust Q (`beatGate`) instead of `rhythmStrength` (coupled-rhythm plan 4a) |
-| `plpvarsens` | 0.0 | 0.0-50.0 | yes | Not read by the current tracker code |
 | `activationthreshold` | 0.3 | 0.0-1.0 | yes | Not read by the current tracker code |
 | `emicweight` | 0.30 | 0.0-1.0 | yes | Energy: mic level weight |
 | `emelweight` | 0.30 | 0.0-1.0 | yes | Energy: bass mel weight |
@@ -189,17 +182,7 @@ Every parameter below is a serial setting: `set <name> <value>`, `get <name>`, `
 | `audio_amp` | 1.0 | 0-1000 | runtime | Diagnostic: scales every AudioControl signal (100 = saturate, 0 = mute) |
 | `nnprofile` | off | bool | runtime | NN per-inference timing output (NN builds only) |
 
-Code-only (no serial command): `acfPeriodMs` 100 (saved), `plpActivation` 0.3 (saved, not read), `plpPhaseGain` 0.3, `tempoPriorWidth` 0.8, `syncopatedCandidateScale` 1.0, SuperFlux λ 32768 (`--flux-lambda` in the harness).
-
-### Category: `slots` - Pattern slot cache
-
-| Command | Default | Range | Description |
-|---------|---------|-------|-------------|
-| `slotswitchthresh` | 0.70 | 0.50-0.95 | Cosine similarity to recall a cached slot |
-| `slotnewthresh` | 0.40 | 0.20-0.60 | Below this similarity: allocate a new slot |
-| `slotupdaterate` | 0.15 | 0.05-0.40 | EMA rate for reinforcing the active slot |
-| `slotsaveconf` | 0.25 | 0.20-0.80 | Min PLP confidence to save/update slots |
-| `slotseedblend` | 0.70 | 0.30-0.95 | Blend ratio when seeding from a cached slot or template |
+Code-only (no serial command): `acfPeriodMs` 100 (saved), `plpPhaseGain` 0.3, `tempoPriorWidth` 0.8, `syncopatedCandidateScale` 1.0, SuperFlux λ 32768 (`--flux-lambda` in the harness).
 
 ### Category: `audio` (2 parameters) - Window/Range Normalization
 
@@ -323,7 +306,7 @@ Watch the fire generator on a bench device with music:
 
 1. Verify the audio has percussion: rhythm outputs fade 2-4 s after the last onset.
 2. Allow ~10 s: the ACF needs 1.6 s of warm-up and several epochs for a good fold.
-3. Check `show beat` (BPM, periodicity, PLP confidence, source).
+3. Check `show beat` (BPM, periodicity, pattern confidence, source).
 
 ### BPM Detected at Half- or Double-Time
 
@@ -332,7 +315,7 @@ Expected and often fine: the tracker picks the period with the best pattern, not
 ### Serial Commands Reference
 
 ```bash
-show beat          # Tracker state (BPM, phase, periodicity, PLP, pulse, onset density)
+show beat          # Tracker state (BPM, phase, periodicity, pattern confidence, pulse, onset density)
 show nn            # NN status (disabled by build on devices)
 show spectral      # Spectral analysis state
 json beat          # Tracker state as JSON (alias: json rhythm)

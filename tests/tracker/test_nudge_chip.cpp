@@ -19,9 +19,9 @@ int main() {
     CHECK(r.startFrames == 1024 && r.width == 8 && r.evidence == 2.5 && r.stepUs == 3100, "the cycle");
     CHECK(std::fabs(r.chance[0] - 0.9) < 1e-4 && std::fabs(r.chance[2] - 0.8) < 1e-4 && r.offset[2] == -2.5, "chances and offsets");
     plc::Record rec;
-    rec.cycle = 7, rec.frame = 1026, rec.backQ = 2 << 16, rec.pQ = 32 << 16, rec.len = 32, rec.bins = {0, 8, 24, 31};
+    rec.cycle = 7, rec.frame = 1026, rec.backQ = -(1 << 16), rec.pQ = 32 << 16, rec.len = 32, rec.bins = {5, 21, 28, 29};   // from 3 frames after 1024
     CHECK(nchip::ownOf(rec, 4) == 11, "the lock's own answers, bin 31 on the first place");
-    CHECK((nchip::predictions(rec, r) == std::vector<double>{0, 13.5, 24, 31}), "kept, dropped, added, and not done");
+    CHECK((nchip::predictions(rec, r) == std::vector<double>{10.5, 21, 28, 29}), "kept, dropped, added, and not done");
     const hitnudge::Say rule{1, -1, 0, 16};
     CHECK(nchip::sayHolds(r, rule), "the say is the rule's");
     nchip::Report bad = r;

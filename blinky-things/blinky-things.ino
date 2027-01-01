@@ -789,8 +789,6 @@ void loop() {
     line.print(LoopMetrics::getMaxFrameMs());
     line.print(F("ms  acf="));
     line.print(audioController ? audioController->getLastAcfMs() : 0);
-    line.print(F("+"));
-    line.print(audioController ? audioController->getLastPlpMs() : 0);
     line.println(F("ms"));
   }
 

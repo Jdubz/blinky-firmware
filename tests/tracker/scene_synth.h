@@ -2,8 +2,9 @@
 // Synthetic drum scenes in C++ for the harness-level tests (no Python: CLAUDE.md, "C++ Only"): tests/tracker/synth.py's
 // kick and hat (the same formulas; the noise is SplitMix64's, gate_io.h, not numpy's, so the audio matches synth.py's in
 // kind, not sample for sample), placed on a 16-step grid and mixed at -10 dBFS RMS, then the device's -50 dB.
-// Used by l7_step.cpp (4f's A7) and tatum_period_scene.cpp (H2's scenes).
+// Used by tatum_period_scene.cpp (H2's scenes).
 
+#include <algorithm>
 #include <cmath>
 #include <vector>
 

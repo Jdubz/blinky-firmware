@@ -24,17 +24,16 @@
 // CLOCK_CHUNK_S chunks (of at least CLOCK_MIN_LINES lines) fitted by a least-squares line (the chip's crystal against
 // the host's); an envelope chunk further than CLOCK_TOL_S from the line fails the run.
 //
-// **The cycles.** Each record (PatternLockSignal::writeRecord: [cycle, PREDICTOR, frame, backQ, pQ, lock, len, "mask",
-// foldLen, "fold", foldLock]; a record sent again on the next line read once) is a cycle on the track clock, start
+// **The cycles.** Each record (PatternLockSignal::writeRecord: [cycle, PREDICTOR, frame, backQ, pQ, lock, len, "mask"];
+// a record sent again on the next line read once) is a cycle on the track clock, start
 // c0 + (frame - backQ / 65536) (1 + c1) FRAME_S, period pQ / 65536 (1 + c1) FRAME_S, bin j of len at j / len of the
-// period (the scorer's `place`): the signal ("sig") and the chip's fold ("fold", the reference; a fold with
-// no pattern abstains), on the same cycles.
+// period (the scorer's `place`).
 //
 // **The checks** (each fails the run, never the job): at least 2 records; cycle numbers and report frames rising; at
 // most RECORD_LOSS_MAX of the cycles lost (the box's hardware check's limit); every record from this firmware's
 // predictor (PatternLockSignal::PREDICTOR); the frame clock. Lost cycles below the
 // limit skip their span (from the end of the cycle before the gap to the start of the one after it): the anchors
-// there are neither hits nor misses (don't-care), for both predictors alike.
+// there are neither hits nor misses (don't-care).
 //
 // **The score**, score_cycles' (chip_pattern_lock.score_run's composition): from WARMUP_S after the run's start
 // (seek + WARMUP_S) to the end of what the chip heard (seek + duration - lag), at h = 1, against the exact rot-16ths
@@ -504,21 +503,14 @@ inline FrameClock frameClock(const std::vector<double>& tau, const std::vector<V
     return c;
 }
 
-struct Cycles {
-    std::vector<bs::Cycle> sig, fold;
-};
-
-// chip_pattern_lock.record_cycles: per predictor one cycle per record on the track clock (the scorer's place); a fold
-// with no pattern abstains.
-inline Cycles recordCycles(const std::vector<ChipRecord>& recs, const FrameClock& c) {
-    Cycles out;
+// chip_pattern_lock.record_cycles: one cycle per record on the track clock (the scorer's place).
+inline std::vector<bs::Cycle> recordCycles(const std::vector<ChipRecord>& recs, const FrameClock& c) {
+    std::vector<bs::Cycle> out;
     const double scale = c.scale();
     for (const auto& x : recs) {
         const double s = c.c0 + bs::detail::mul(x.start(), scale);
         const double p = bs::detail::mul(x.period(), scale);
-        out.sig.push_back({s, p, bs::place(s, p, x.r.bins, x.r.len), x.r.len});
-        out.fold.push_back({s, p, x.r.foldLen ? bs::place(s, p, x.r.foldBins, x.r.foldLen) : std::vector<double>{},
-                            x.r.foldLen});
+        out.push_back({s, p, bs::place(s, p, x.r.bins, x.r.len), x.r.len});
     }
     return out;
 }
@@ -579,7 +571,7 @@ struct ChipScore {
     long long lines = 0, records = 0, lost = 0, anchorsSkipped = 0;
     double lostS = 0;
     FrameClock clock;
-    bs::RunScore sig, fold;
+    bs::RunScore sig;
     double bar = NAN;   // the signal's PL_f on the bar null (plan 5.3j's), reading f
     Drums drums;
 };
@@ -647,12 +639,11 @@ inline ChipScore scoreChip(const Unit& u, const std::string& chip, const Value& 
     } catch (const std::runtime_error& e) {
         return fail(e.what());
     }
-    const Cycles cyc = recordCycles(recs, out.clock);
+    const std::vector<bs::Cycle> cyc = recordCycles(recs, out.clock);
     const auto gaps = lostSpans(recs, out.clock);
     for (const auto& [lo, hi] : gaps) out.lostS += hi - lo;
     const bs::Truth t = withoutSpans(truth, gaps, out.anchorsSkipped);
-    out.sig = bs::score_cycles(cyc.sig, t, out.tFrom, out.end);
-    out.fold = bs::score_cycles(cyc.fold, t, out.tFrom, out.end);
+    out.sig = bs::score_cycles(cyc, t, out.tFrom, out.end);
     if (out.sig.error) {
         out.error = *out.sig.error;
         return out;
@@ -662,8 +653,8 @@ inline ChipScore scoreChip(const Unit& u, const std::string& chip, const Value& 
         if (w >= out.tFrom) starts.push_back(w);
     for (const auto& b : t.bnd)
         if (b.t >= out.tFrom) bt.push_back(b.t);
-    const std::vector<bs::Cycle> barNull = bs::bar_cycles(cyc.sig, 1, t.grid.origin_s, t.grid.beat_s);
-    out.bar = bs::pattern_lock(cyc.sig, t.anchors.t, bt, starts, out.end, 1, {}, nullptr, std::nullopt, bs::TAU_CAP_S,
+    const std::vector<bs::Cycle> barNull = bs::bar_cycles(cyc, 1, t.grid.origin_s, t.grid.beat_s);
+    out.bar = bs::pattern_lock(cyc, t.anchors.t, bt, starts, out.end, 1, {}, nullptr, std::nullopt, bs::TAU_CAP_S,
                                t.minor.empty() ? nullptr : &t.minor, CPL_MUTANT == 14 ? nullptr : &barNull, t.q)
                   .micro[0].PL;
     out.drums = drumScores(score, where);

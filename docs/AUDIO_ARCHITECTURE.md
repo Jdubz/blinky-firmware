@@ -1,6 +1,6 @@
 # Audio-Reactive Architecture (AudioTracker)
 
-> **Last checked against the code: 2026-11-23 (SETTINGS_VERSION 100; onset picking 2026-12-11, 101).** The task is **drum-hit detection** (kicks and snares, on the beat or not), not beat or all-onset detection. The only validation corpus is `corpus/edm/` (the blinky-corpus submodule), scored with the drum metrics against the drum labels and with repetition consistency (`repS`, below). When in doubt, `audio/AudioTracker.{h,cpp}`, `audio/OnsetDetector.h` and `audio/SharedSpectralAnalysis.h` win.
+> **Last checked against the code: 2026-11-23 (SETTINGS_VERSION 100; onset picking 2026-12-11, 101; the pattern 2026-12-31, 102).** The task is **drum-hit detection** (kicks and snares, on the beat or not), not beat or all-onset detection. The only validation corpus is `corpus/edm/` (the blinky-corpus submodule), scored with the drum metrics against the drum labels and with repetition consistency (`repS`, below). When in doubt, `audio/AudioTracker.{h,cpp}`, `audio/OnsetDetector.h` and `audio/SharedSpectralAnalysis.h` win.
 
 ## Overview
 
@@ -8,11 +8,13 @@ AudioTracker turns the microphone into one `AudioControl` struct that the genera
 - mic input with window/range normalization,
 - onset detection (spectral flux on devices; the onset NN is compiled out),
 - ACF period detection on three rhythm sources,
-- PLP (Predominant Local Pulse) pattern extraction by epoch folding.
+- one pattern of the hits to come: the pattern lock's (`audio/PatternLockSignal.h`).
 
 **Period detection:** ACF on three mean-subtracted sources (bass flux, bass mel energy, mic level), beat lags 20-80 frames in steps of 2, every `acfPeriodMs` (100 ms). Peaks are refined by parabolic interpolation. Each beat peak spawns bar candidates at 2×/3×/4×, plus syncopation-derived candidates (#166). Candidates are scored by ACF strength × epoch-fold contrast, divided by sqrt(multiplier), times a log-Gaussian tempo prior around 120 BPM (`tempoPriorWidth` 0.8 octave). **Pattern quality is the objective: a half- or double-time period is fine if it gives a better visual pattern.**
 
-**Phase/pattern:** The bass-flux buffer is epoch-folded at the chosen period (recency-weighted, Winsorized, per-bin reliability). The pattern is stored accent-aligned (bin 0 = accent), and `plpPulse` is the pattern read at the current phase. The phase keeps absolute time on the mic's sample clock (see Frame Clock).
+**Phase:** The bass-flux buffer is folded at the chosen period to find the accent, which the phase follows. The phase keeps absolute time on the mic's sample clock (see Frame Clock).
+
+**Pattern:** At each cycle report the pattern lock folds the hits the snare score scored, each weighted by its score, over the last bars (recency-weighted, Winsorized, per-bin reliability) and predicts the next cycle's hits. The tracker keeps that bar (`takePattern()`; bin 0 = the cycle's start, the accent), and `plpPulse` is the pattern read at the current phase. Its confidence is the lock's evidence, 0-1. This is the only pattern: until 2026-12-31 a second one, folded from bass flux every 100 ms, fed `plpPulse` and the picker's bias, with a 4-slot section cache on top.
 
 **Onset detection:** the task is drum hits (kicks and snares). On devices: SuperFlux (Böck & Widmer, DAFx-13) through the online peak picker of Böck, Krebs & Schedl (ISMIR 2012) (`BLINKY_ONSET_NN_ENABLED=0`). The NN path (FrameOnsetNN through the same picker) is kept only in the host NN harness; it is shelved on the nRF52840 (a tie goes to flux; blinky_time [`docs/ML_IMPROVEMENT_PLAN.md`](https://github.com/Jdubz/blinky_time/blob/master/docs/ML_IMPROVEMENT_PLAN.md), 2026-11-03). NN feasibility is now an ESP32-S3 question (`docs/NEXTGEN_ESP32S3_PLAN.md`). See "Onset Detection" below.
 
@@ -33,6 +35,7 @@ AudioTracker turns the microphone into one `AudioControl` struct that the genera
 - **v8 (March 2026)**: Multi-source ACF replaces Fourier tempogram (75ms → ~4ms). Parabolic interpolation on ACF peaks. Bar multipliers (2×/3×/4×) with sqrt penalty. Pattern-quality-driven period selection — octave matches are valid.
 - **b208 (2026-10)**: Frame clock — every rhythm step runs once per spectral frame; fractional period; accent-aligned pattern; `onset` and `beatCount` outputs.
 - **2026-10**: Mic level replaces the NN as rhythm source 2 (#155); syncopation-derived candidates (#166); NN off on devices, tuned flux onsets; noise gate and silence detection removed ("rhythm needs hits").
+- **2026-12-31**: One pattern tracker. The bass-flux pattern fold, its confidence settings and the section slots are gone; the pattern lock's bar is the pattern everywhere.
 - **PR #268 (2026-10-21)**: phase advances on the absolute sample clock and is extrapolated to drawing time (#260, #261).
 
 ---
@@ -49,7 +52,7 @@ struct AudioControl {
     float onset;          // Onset EVENT: strength this update, 0 if none
     float phase;          // Rhythm-cycle phase (0-1, 0 = accent)
     uint16_t beatCount;   // +1 per rhythm cycle, never decrements
-    float plpPulse;       // PLP pattern value at current phase (0-1)
+    float plpPulse;       // The pattern lock's pattern at the current phase (0-1)
     float rhythmStrength; // Confidence in rhythm (0-1)
     float onsetDensity;   // Smoothed onsets per second (0-10+)
 };
@@ -63,7 +66,7 @@ struct AudioControl {
 | `onset` | One non-zero value per detected drum hit: its strength, 0-1, on the same scale whichever detector ran | Edge-triggered bursts/flashes (`onset > 0`); strength-gated bursts |
 | `phase` | Position in rhythm cycle (0=accent); can be corrected slightly backward | Continuous phase-based modulation |
 | `beatCount` | Monotonic cycle counter | "A beat happened": `beatCount != last` (never threshold `phase`) |
-| `plpPulse` | PLP extracted pattern value (epoch-folded) | Beat-synced pulsing, breathing animations |
+| `plpPulse` | The pattern lock's pattern at the current phase; 0 with no pattern | Beat-synced pulsing, breathing animations |
 | `rhythmStrength` | Periodicity confidence | Music mode vs organic mode |
 | `onsetDensity` | Smoothed transients/second (EMA) | Content classification (dance=2-6, ambient=0-1) |
 
@@ -86,7 +89,7 @@ SharedSpectralAnalysis (FFT-256, 62.5 Hz frames -> soft-knee compressor -> 50 me
       |         unweighted half-wave sum over bands <= 5 kHz)
       |    NN builds only: FrameOnsetNN activation
       |         -> shared online picker (max of 30 ms, mean of 100 ms + delta, 30 ms gap)
-      |            + PLP pattern bias
+      |            + pattern bias
       |         |
       |    +--- onset (event), pulse (envelope), onsetDensity
       |    +--- Energy: mic level + bass mel energy + flux peak-hold
@@ -101,15 +104,16 @@ SharedSpectralAnalysis (FFT-256, 62.5 Hz frames -> soft-knee compressor -> 50 me
       |    Score = ACF x sqrt(fold variance) / sqrt(multiplier) x tempo prior
       |    Fractional period: ACF refined at the K-th repetition (K <= 12)
       |    One decision is spread over the frames of its cycle (snapshot, pass 2 in thirds,
-      |    decide, PLP), so no loop iteration carries it whole
+      |    decide), so no loop iteration carries it whole
       |
-      +--- [PHASE PATH: PLP]
-           Accent measured on the bass-flux fold (whichever source won)
-           Robust epoch fold of bass flux: recency weights, Winsorized mean, per-bin reliability
-           Pattern rotated to accent-aligned storage (bin 0 = accent)
-           Phase advanced on the sample clock, pulled toward the measured accent
+      +--- [PHASE PATH]
+      |    Accent measured on the bass-flux fold (whichever source won)
+      |    Phase advanced on the sample clock, pulled toward the measured accent
+      |
+      +--- [PATTERN PATH: PatternLockSignal, at each cycle]
+           Hits scored by SnareScore, folded over the bar: recency weights, Winsorized mean, per-bin reliability
+           Its bar is the tracker's pattern (bin 0 = the cycle's start); its evidence the confidence
            plpPulse = pattern at phase (extrapolated to drawing time)
-           Pattern slot cache: 4-slot LRU of 16-bin digests; cold-start seeding from 8 templates
                 |
 AudioControl { energy, level, pulse, onset, phase, beatCount, plpPulse, rhythmStrength, onsetDensity }
       |
@@ -124,7 +128,7 @@ Generators (Fire, Water, PlasmaGlobe ["lightning"], Audio)
 
 3. **Pattern quality over BPM accuracy.** The system is a visualizer, not a BPM meter. Half/double time is fine if it captures more rhythmic structure.
 
-4. **PLP pattern extraction.** The bass-flux buffer is folded at the period. Each epoch is weighted by recency (`plpDecayRate`). With 4+ epochs, the highest and lowest value per bin are dropped (Winsorized mean). Bins whose epochs disagree (high coefficient of variation) are blended toward the fold mean. The result is min-max normalized. Confidence = ACF strength × signal presence (~1 s smoothed mic level vs `plpSignalFloor`) × agreement with the mic-level fold.
+4. **One pattern.** The pattern lock (`PatternLockSignal::predict`) folds the scored hits over a bar of 1.5-3 s: up to 12 bars, each weighted by recency; with 4+, the highest and lowest value per bin are dropped (Winsorized mean); bins whose bars disagree (high coefficient of variation) are blended toward the fold mean; the result is min-max normalized. Before two bars are heard there is no pattern: `plpPulse` is 0 and nothing is biased. The bass-flux fold (`plpDecayRate`) finds only the accent.
 
 5. **Rhythm needs hits.** There is no silence detector. Room noise fires no flux onsets, so `rhythmStrength` and `plpPulse` fade out 2-4 s after the last onset. Tempo and phase state are kept, so a breakdown can't wipe them (#172).
 
@@ -163,16 +167,16 @@ analyses, `advancePlpPhase()` adds `elapsedFrames / P_frac` per frame.
 repetition of the beat lag (K up to 12), then divided by K. This removes the
 frame-quantization bias a single-period parabola has (~0.15 frame short).
 
-**Pattern storage.** `plpPattern_` is rotated to accent-aligned storage
-(bin 0 = accent), so phase indexes it directly. Cached slots and the seed
-templates also share a stable origin.
+**Pattern storage.** `plpPattern_` holds the pattern lock's bar from the cycle's
+start (bin 0 = accent). The bar is `patternCycles_` cycles, so the phase indexes
+its first cycle (`patternValueAt()`); it is taken anew at every cycle.
 
 Verify with `tests/tracker/` (host harness, real `AudioTracker` code on
 corpus audio at simulated loop rates).
 
 ## Rhythm Tracking Algorithm
 
-### Multi-Source ACF + PLP (current)
+### Multi-Source ACF, accent and pattern (current)
 
 **Every spectral frame (62.5 Hz), in `processFrame()`:**
 1. **Onset detection**: the detector's ODF, then `pickOnset()` (SuperFlux on devices; the NN in NN builds). See "Pulse Detection".
@@ -186,14 +190,13 @@ corpus audio at simulated loop rates).
 **Every `acfPeriodMs` (100 ms), once the OSS buffer holds 100 frames:** a decision is spread over the frames of that cycle (`runAcfJob`; frame offset k from the snapshot, at P = 6 frames per cycle):
 7. **k = 0, snapshot**: linearize + mean-subtract all three sources (the snapshot every later step reads), then the **ACF** from the tables: lags 20-80 in steps of 2 on each source; local maxima above 0.05, parabolic refinement; top 5 peaks kept (10% minimum separation); then **candidates**: each peak × 1/2/3/4, plus syncopation-derived bar candidates, each bar-level one at its own ACF peak (±2 frames); periods up to 264 frames with 2+ epochs in the buffer. The tables are held at this window until step 9.
 8. **k = 1-3, scoring**: a third of the candidates per frame, ACF strength × sqrt(epoch-fold variance) / sqrt(multiplier) × tempo prior, running best in candidate order.
-9. **k = 4, decide**: **fractional period** (from the held tables) and **accent position** (on the bass-flux fold), then phase correction toward the target moved on by the frames since the snapshot. **BPM**: `OSS_FRAMES_PER_MIN / P_frac`, clamped to `bpmMin`..`bpmMax`, EMA with `tempoSmoothing`. A decision that moves the held BPM by more than the factor 1 + 0.15 / (1 − `tempoSmoothing`) (×2 at the default), up or down, clears the pattern slots (`BpmJump.h`). The tables catch up (3 samples per frame, 1 in the PLP frame, all before the next snapshot).
-10. **k = 5, PLP analysis** (`updatePlpAnalysis()`, on the snapshot): robust epoch fold, normalization, agreement with the level fold, rotation to accent-aligned storage, confidence update.
+9. **k = 4, decide**: **fractional period** (from the held tables) and **accent position** (on the bass-flux fold), then phase correction toward the target moved on by the frames since the snapshot. **BPM**: `OSS_FRAMES_PER_MIN / P_frac`, clamped to `bpmMin`..`bpmMax`, EMA with `tempoSmoothing`. The tables catch up (3 samples per frame, all before the next snapshot).
 
 Every step reads the snapshot, so each decision is the one the old inline code made at the snapshot frame (`tests/tracker/acf_gate.cpp`: all 23,581 decisions on edm/ identical); it is applied 4 frames (64 ms) later. Shorter cycles compress the slots (P = 1 runs everything in one frame); a cycle shortened at runtime finishes the running decision first.
 
-**Every 4 cycles** (a cycle is the locked period, a beat or a bar): pattern slot check (recall, reinforce or allocate; template seeding for new slots) when PLP confidence > 0.1.
+**At every cycle** (a cycle is the locked period, a beat or a bar), in `signalsCycle()`: the pattern lock checks the cycle that ended, folds its bar and predicts the next cycle; `takePattern()` keeps the bar.
 
-### Evolution: Why ACF+PLP, and Why PLL Failed
+### Evolution: Why ACF and a fold, and Why PLL Failed
 
 | Version | Approach | Strengths | Weaknesses |
 |---------|----------|-----------|------------|
@@ -202,7 +205,7 @@ Every step reads the snapshot, so each decision is the one the old inline code m
 | **v3 (Multi-Hypo)** | Multiple concurrent tempos | Handles ambiguity | Competing corrections cause phase jitter |
 | **v4 (CBSS)** | Cumulative beat strength | Deterministic phase, no jitter | Complex (~2100 lines, ~56 params). Removed in v75. |
 | **v5 (ACF+Comb+PLL)** | ACF tempo + comb validation + PLL phase | Simple (~400 lines, ~10 params), smooth phase | **PLL phase consistency ~0.04 (random)** — onset-gated corrections insufficient |
-| **v8+ (ACF+PLP, current)** | Multi-source ACF + PLP epoch-fold | ACF selects period, epoch-fold extracts pattern, 3 sources | Bar-length periods phase-lock worse than beat-length ones |
+| **v8+ (ACF + fold, current)** | Multi-source ACF + PLP epoch-fold | ACF selects period, epoch-fold extracts pattern, 3 sources | Bar-length periods phase-lock worse than beat-length ones |
 
 ---
 
@@ -229,7 +232,7 @@ void MyGenerator::generate(PixelMatrix& matrix, const AudioControl& audio) {
 ### Phase Patterns
 
 ```cpp
-// PLP extracted pattern pulse (actual repeating energy shape)
+// The pattern's pulse (where the repeating hits are)
 float breathe = audio.phaseToPulse();  // == audio.plpPulse
 
 // Raw phase (0.0 -> 1.0 over one rhythm cycle)
@@ -338,7 +341,7 @@ SharedSpectralAnalysis ─► OnsetDetector ─► OnsetEvidence {count, odf[]} 
 - **What it replaced, and why:**
   - **Deleted** in the same change: the 96 ms local-max window, the tempo-adaptive 40–150 ms cooldown, the adaptive flux baseline (`pulsethreshmult`, `fluxonsetfloor`, `blfastdrop`, `blslowrise`), and the crest, beat-grid, re-arm, bass-ratio and presence gates.
   - **Why:** the cooldown blocked 61–71% of the kicks the old picker missed. The adaptive baseline settled at the noise level, so the old flux fired 3–6/s on steady noise at −60 to −30 dBFS; SuperFlux fires 0. The bass gate cost recall for no drum F. Presence never blocked an onset.
-- **Rhythm-pattern bias** (`onsetpatternbias` 0.3, runtime, 0 = off): while PLP confidence is above 0.3, δ is raised by up to 30% where the pattern predicts no hit. It is on by default and wanted: triggers prefer the music's pattern. The work on it is tuning and improving it where the pattern tracker is wrong or too strict (#8). It is neutral on edm/ drum F and on repetition consistency (`repS` 0.662 on and off, 2026-11-03).
+- **Rhythm-pattern bias** (`onsetpatternbias` 0.3, runtime, 0 = off): while the pattern's confidence is above 0.3, δ is raised by up to 30% where the pattern predicts no hit. It is on by default and wanted: triggers prefer the music's pattern. The work on it is tuning and improving it where the pattern tracker is wrong or too strict (#8). It is neutral on edm/ drum F and on repetition consistency (`repS` 0.662 on and off, 2026-11-03).
 - **Activation** (onset strength and pulse-envelope input, 0–1):
   - NN: the activation itself.
   - Flux: `1 − 0.7·r^−0.9` with `r = (odf − mean) / δ`, which is 0.30 at the threshold. Below the threshold it is linear to 0.
@@ -404,6 +407,12 @@ Each of these was built and measured, and lost or broke something. Don't re-run 
 
 ---
 
+## The recent hits: one list
+
+Every onset candidate the snare score decides and scores is kept once, in `audio/HitHistory.h`: its frame and its hit score (`pHit`), plus two details on the ESP32-S3 for the hit nudge. `AudioTracker::processFrame` is the only writer. The pattern lock, the vote's memory and the hit nudge read it; none keeps hits of its own. A new reader of past hits reads this list.
+
+- **Length:** nRF52840 160 hits in 1088 frames (17 s, the pattern lock's reach), 660 B; ESP32-S3 320 in 1824 (29 s, the hit nudge's 8 bars), 3860 B.
+
 ## Hit nudge (ESP32-S3, reported only)
 
 A small network (`audio/HitNudge.h`, weights in `hit_nudge_model_data.cpp`, 29,473 of them; the big matrices in 16 bits, copied from flash to the external RAM at start-up, where a place takes 1.9 ms against 5.2 ms as floats from flash) gives each 16th place of the pattern lock's coming cycle a chance of a drum, from what was heard there in the 8 bars before and the lock's own state, and says what it would make of the lock's predictions. One place a frame, after the frame's own work. **Nothing reads it**: the lock, the vote and the LEDs are the same with and without it (checked byte for byte in the host harness).
@@ -443,10 +452,10 @@ Every cost `json info` reports (`micUs` through `snMaxUs`, and the stream lines'
 |-----------|-----|----------|-------|
 | Spectral frame (FFT, compressor, mel, flux) | a few KB | ~3.2 ms/frame on porkpie_hat (before #20) | |
 | Onset STFT (2 × Hann 512 FFT + SuperFlux per frame, #20) | ~6 KB (ring, FFT buffers, window, weights) | **2.7 ms per 16 ms spectral frame, ~17% CPU** (measured on porkpie_hat, 2026-11-05; twice the 1.4 ms estimate). No dropped frames: the loop held 134–142 fps, longest frame 30 ms | harness cost model `--frame-cost-us=4600` (3.2 ms + the old estimate) |
-| Rhythm buffers | ~22 KB | - | 7 float arrays of 792 (OSS, bass, level, their linear copies, epoch-fold copy) |
+| Rhythm buffers | ~19 KB | - | 6 float arrays of 792 (OSS, bass, level, their linear copies) |
 | Incremental ACF tables | ~15.4 KB (3 × 4.1 KB + 3.2 KB head/tail sums; 26 KB until 2026-12-29, when the samples went from 24 bits to 16) | one update of 3 × 404 lags per frame | `acfStageUs[6]` (update) |
-| Scratch buffers | ~4 KB | - | 4 × 264 floats, class members so they stay off the 4 KB loop stack |
-| ACF + PLP analysis | - | ACF ~3.5 ms + PLP 1-2 ms per 100 ms, spread over 6 frames: at most ~2 ms in any one (code estimate; was 17-19.5 ms + 1-2 ms in one frame, measured) | `json info`: `acfUs`/`acfMaxUs` (per decision), `plpUs`/`plpMaxUs`, `acfSliceUs`/`acfSliceMaxUs` (per frame), `acfStageUs`/`acfStageMaxUs` [linearize, pass1, sync, pass2, refine, accent, update] |
+| Scratch buffers | ~3 KB | - | 3 × 264 floats, class members so they stay off the 4 KB loop stack |
+| ACF analysis | - | ~3.5 ms per 100 ms, spread over 6 frames: at most ~2 ms in any one (code estimate; was 17-19.5 ms in one frame, measured) | `json info`: `acfUs`/`acfMaxUs` (per decision), `acfSliceUs`/`acfSliceMaxUs` (per frame), `acfStageUs`/`acfStageMaxUs` [linearize, pass1, sync, pass2, refine, accent, update] |
 | Debug stream lines | - | not in any tracker timer: `stream nn`'s line is in the listener's step (audio task), `stream on`'s in the loop | `json info`: `streamNnUs`/`streamNnMaxUs`, `streamUs`/`streamMaxUs` (per line written; `core/diag/StreamCost.h`) |
 | FrameOnsetNN | 8 KB arena + input window | ~12 ms/inference (NN builds only) | The class and its arena are still in device builds; the model never runs there |
 
@@ -455,8 +464,8 @@ Every cost `json info` reports (`micUs` through `snMaxUs`, and the stream lines'
 ## Files
 
 **Core Audio System:**
-- `blinky-things/audio/AudioTracker.h` - Main tracker class: ACF + PLP, tunable params and defaults
-- `blinky-things/audio/AudioTracker.cpp` - Implementation (frame clock, ACF, PLP, pulse detection, output synthesis)
+- `blinky-things/audio/AudioTracker.h` - Main tracker class: tunable params and defaults
+- `blinky-things/audio/AudioTracker.cpp` - Implementation (frame clock, ACF, phase, pulse detection, output synthesis)
 - `blinky-things/audio/PhaseClock.h` - Sample-clock phase advance and render-time extrapolation
 - `blinky-things/audio/AudioControl.h` - Output struct definition (9 fields)
 - `blinky-things/audio/SharedSpectralAnalysis.h` - FFT -> compressor -> mel bands, spectral flux
@@ -481,11 +490,9 @@ Every cost `json info` reports (`micUs` through `snMaxUs`, and the stream lines'
 
 **Beat Tracker Inspection:**
 ```bash
-show beat           # AudioTracker state (BPM, phase, periodicity, PLP, pulse, onset density)
+show beat           # AudioTracker state (BPM, phase, periodicity, pattern confidence, pulse, onset density)
 audio               # Overall audio status + BPM (aliases: music, rhythm)
 json beat           # JSON tracker state (alias: json rhythm)
-show pattern        # Pattern slot cache (alias: show slots; JSON: json pattern / json slots)
-reset pattern       # Clear the pattern slots (alias: reset slots)
 show spectral       # Spectral analysis state (JSON: json spectral)
 show nn             # NN diagnostics (says the NN is disabled on device builds)
 show visual         # Render frame metrics (brightness, contrast, activity, centroid) as one JSON line

@@ -278,20 +278,10 @@ void SerialConsole::registerTrackerSettings() {
     // (rayleighBpm + combFeedback removed v80 — comb filter bank removed)
 
     // PLP pattern-learned pulse
-    settings_.registerFloat("plpconfalpha", &audioCtrl_->plpConfAlpha, "tracker",
-        "PLP confidence EMA smoothing rate", 0.01f, 0.5f, onParamChanged);
-    settings_.registerFloat("plpnovgain", &audioCtrl_->plpNovGain, "tracker",
-        "PLP pattern novelty scaling", 0.1f, 5.0f, onParamChanged);
-    settings_.registerFloat("plpsigfloor", &audioCtrl_->plpSignalFloor, "tracker",
-        "Mic level for full PLP confidence", 0.01f, 0.5f, onParamChanged);
-    settings_.registerFloat("plpvarsens", &audioCtrl_->plpVarianceSens, "tracker",
-        "Epoch-fold variance suppression (higher=more aggressive)", 0.0f, 50.0f, onParamChanged);
     settings_.registerFloat("plpdecay", &audioCtrl_->plpDecayRate, "tracker",
         "Epoch-fold recency decay rate (0.3=1.2s half-life at 120bpm)", 0.05f, 1.0f, onParamChanged);
-    settings_.registerBool("beatgatetrust", &audioCtrl_->beatGateTrust, "tracker",
-        "Beat-synced effects gate on the trust Q, not rhythmStrength (plan 4a; runtime only)");
     settings_.registerBool("plpfoldfrac", &audioCtrl_->plpFoldFractional, "tracker",
-        "Fold accent + pattern at the fractional period (plan 4g; 0 = integer, the old fold)");
+        "Fold the accent at the fractional period (plan 4g; 0 = integer)");
     settings_.registerBool("plfill", &audioCtrl_->patternLockFill, "tracker",
         "Pattern lock: fill its gaps from hits repeated a bar apart with a high score (plan 5.3m; runtime only, off by default)");
     settings_.registerUint8("tatumperiod", &audioCtrl_->tatumPeriod, "tracker",
@@ -367,18 +357,6 @@ void SerialConsole::registerTrackerSettings() {
         "Spectral flux: mid band weight (437-2000Hz)", 0.0f, 1.0f, onParamChanged);
     settings_.registerFloat("highflux", &audioCtrl_->getSpectral().highFluxWeight, "tracker",
         "Spectral flux: high band weight (2-8kHz)", 0.0f, 1.0f, onParamChanged);
-
-    // Pattern slot cache (v82)
-    settings_.registerFloat("slotswitchthresh", &audioCtrl_->slotSwitchThreshold, "slots",
-        "Cosine similarity threshold to recall cached slot", 0.50f, 0.95f, onParamChanged);
-    settings_.registerFloat("slotnewthresh", &audioCtrl_->slotNewThreshold, "slots",
-        "Below this similarity: allocate new slot", 0.20f, 0.60f, onParamChanged);
-    settings_.registerFloat("slotupdaterate", &audioCtrl_->slotUpdateRate, "slots",
-        "EMA rate for reinforcing active slot", 0.05f, 0.40f, onParamChanged);
-    settings_.registerFloat("slotsaveconf", &audioCtrl_->slotSaveMinConf, "slots",
-        "Min PLP confidence to save/update slots", 0.20f, 0.80f, onParamChanged);
-    settings_.registerFloat("slotseedblend", &audioCtrl_->slotSeedBlend, "slots",
-        "Blend ratio when seeding from cached slot", 0.30f, 0.95f, onParamChanged);
 }
 
 // (registerRhythmSettings removed v74 — ~250 lines of CBSS/Bayesian settings. See git history.)
@@ -1420,15 +1398,10 @@ void SerialConsole::restoreDefaults() {
         audioCtrl_->activationThreshold = 0.3f;
         audioCtrl_->odfContrast = 1.25f;
         // PLP
-        audioCtrl_->plpConfAlpha = 0.25f;
-        audioCtrl_->plpNovGain = 1.0f;
-        audioCtrl_->plpSignalFloor = 0.10f;
         audioCtrl_->audioAmp = 1.0f;
         audioCtrl_->nnProfile = false;
-        audioCtrl_->plpVarianceSens = 0.0f;
         audioCtrl_->plpDecayRate = 0.2f;
         audioCtrl_->plpFoldFractional = true;  // plan 4g (runtime only, not persisted)
-        audioCtrl_->beatGateTrust = false;     // plan 4a (runtime only, not persisted)
         audioCtrl_->patternLockFill = false;                                   // plan 5.3m (runtime only)
         audioCtrl_->tatumPeriod = TatumPeriod::OFF;                            // plan 5.3h (runtime only)
         // Pulse detection
@@ -1447,12 +1420,6 @@ void SerialConsole::restoreDefaults() {
         audioCtrl_->energyMicWeight = 0.30f;
         audioCtrl_->energyMelWeight = 0.30f;
         audioCtrl_->energyOdfWeight = 0.40f;
-        // Pattern slot cache
-        audioCtrl_->slotSwitchThreshold = 0.70f;
-        audioCtrl_->slotNewThreshold = 0.40f;
-        audioCtrl_->slotUpdateRate = 0.15f;
-        audioCtrl_->slotSaveMinConf = 0.25f;
-        audioCtrl_->slotSeedBlend = 0.70f;
 
         // Restore spectral processing defaults
         SharedSpectralAnalysis& spectral = audioCtrl_->getSpectral();
@@ -1977,7 +1944,7 @@ void SerialConsole::streamTick() {
         // pp = PLP pulse (extracted pattern value), str = rhythm strength
         // q = beat event (phase wrap), e = energy, p = pulse (transient)
         // od = onset density, nn = raw NN onset activation, per = ACF period in ~62.5Hz frames
-        // Debug adds: conf = ACF periodicity, sl = slot cache {id, conf[]}
+        // Debug adds: conf = ACF periodicity
         if (audioCtrl_) {
             const AudioControl& audio = audioCtrl_->getControl();
 
@@ -2045,15 +2012,9 @@ void SerialConsole::streamTick() {
                 line.printFloat(audioCtrl_->getPlpAccentPhase(), 3);
                 line.print(F(",\"src\":"));
                 line.print(audioCtrl_->getPlpBestSource());
-                // "nna": flux-fold vs source-2 fold agreement. Source 2 is mic
-                // level since #155, so this is NOT an NN signal.
-                line.print(F(",\"nna\":"));
-                line.printFloat(audioCtrl_->getPlpNNAgreement(), 3);
-                line.print(F(",\"rel\":"));
-                line.printFloat(audioCtrl_->getPlpReliability(), 3);
                 // Coupled-rhythm signals, reported only (docs/COUPLED_RHYTHM_PLAN_2026_12.md phase 3): S1's lock
-                // period and support, S2's agreement (period in force / lock), S3's predictability and evidence,
-                // fold peakiness ("fpk": "pk" is the mic peak in "a"). null until measured.
+                // period and support, S2's agreement (period in force / lock), S3's predictability and evidence.
+                // null until measured.
                 {
                     // null while not measured: the has...() flags, never a NaN test (the firmware builds -Ofast).
                     const RhythmSignals& rs = audioCtrl_->getRhythmSignals();
@@ -2063,19 +2024,19 @@ void SerialConsole::streamTick() {
                     // 4.16), as of the last decision: the tatum in frames ("tt", null when absent) and S2's agreement
                     // with its vote added ("agt", null as "agr"); "tok" below. The pumping score (plan 4.19): the
                     // latest scored kick event's pad-band dip in dB ("dk", null until one is scored); "pmp" below.
-                    const float vals[14] = {rs.lockPeriod(), rs.lockSupport(), rs.agree(), rs.agreeLock(),
-                                            rs.repPred(), rs.repN(), rs.peakiness(), rs.trust(),
+                    const float vals[12] = {rs.lockPeriod(), rs.lockSupport(), rs.agree(), rs.agreeLock(),
+                                            rs.repPred(), rs.repN(),
                                             rs.sync(), rs.syncPhaseMs(), rs.verifyP(), rs.tatum(), rs.agreeT(),
                                             rs.duck()};
-                    const bool have[14] = {rs.lockPeriod() > 0.0f, rs.hasLockSupport(), rs.hasAgree(), rs.hasAgreeLock(),
-                                           rs.hasRepPred(), rs.hasRepN(), rs.hasPeakiness(), rs.hasTrust(),
+                    const bool have[12] = {rs.lockPeriod() > 0.0f, rs.hasLockSupport(), rs.hasAgree(), rs.hasAgreeLock(),
+                                           rs.hasRepPred(), rs.hasRepN(),
                                            rs.hasSync(), rs.hasSync(), rs.hasVerify(), rs.hasTatum(), rs.hasAgreeT(),
                                            rs.hasDuck()};
-                    static const char* const keys[14] = {",\"lp\":", ",\"lsup\":", ",\"agr\":", ",\"agl\":",
-                                                         ",\"rp\":", ",\"rn\":", ",\"fpk\":", ",\"tq\":",
+                    static const char* const keys[12] = {",\"lp\":", ",\"lsup\":", ",\"agr\":", ",\"agl\":",
+                                                         ",\"rp\":", ",\"rn\":",
                                                          ",\"sy\":", ",\"dph\":", ",\"vp\":", ",\"tt\":", ",\"agt\":",
                                                          ",\"dk\":"};
-                    for (int vi = 0; vi < 14; vi++) {
+                    for (int vi = 0; vi < 12; vi++) {
                         line.print(keys[vi]);
                         if (!have[vi]) line.print(F("null"));
                         else line.printFloat(vals[vi], 3);
@@ -2170,15 +2131,6 @@ void SerialConsole::streamTick() {
                     }
 #endif
                 }
-                line.print(F(",\"sl\":{\"id\":"));
-                line.print(audioCtrl_->getActiveSlotId());
-                line.print(F(",\"conf\":["));
-                for (int si = 0; si < audioCtrl_->getSlotCount(); si++) {
-                    if (si > 0) line.print(F(","));
-                    const PatternSlot& slot = audioCtrl_->getSlot(si);
-                    line.printFloat(slot.valid ? slot.confidence : 0.0f, 2);
-                }
-                line.print(F("]}"));
             }
 
             line.print(F("}"));
@@ -2600,74 +2552,6 @@ bool SerialConsole::handleBeatTrackingCommand(const char* cmd) {
         out_.print(F(",\"onsetDensity\":"));
         out_.print(audioCtrl_->getControl().onsetDensity, 1);
         out_.println(F("}"));
-        return true;
-    }
-
-    // "json pattern" / "json slots" - compact JSON for test automation (v82)
-    if (strcmp(cmd, "json pattern") == 0 || strcmp(cmd, "json slots") == 0) {
-        out_.print(F("{\"active\":"));
-        out_.print(audioCtrl_->getActiveSlotId());
-        out_.print(F(",\"slots\":["));
-        for (int i = 0; i < audioCtrl_->getSlotCount(); i++) {
-            if (i > 0) out_.print(F(","));
-            const PatternSlot& slot = audioCtrl_->getSlot(i);
-            out_.print(F("{\"conf\":"));
-            out_.print(slot.confidence, 3);
-            out_.print(F(",\"bars\":"));
-            out_.print(slot.totalBars);
-            out_.print(F(",\"valid\":"));
-            out_.print(slot.valid ? F("true") : F("false"));
-            out_.print(F(",\"bb\":["));
-            for (int j = 0; j < SLOT_BINS; j++) {
-                if (j > 0) out_.print(F(","));
-                out_.print(slot.bins[j], 3);
-            }
-            out_.print(F("]}"));
-        }
-        out_.println(F("]}"));
-        return true;
-    }
-
-    // "reset pattern" / "reset slots" - zero all slot cache state (for test automation)
-    if (strcmp(cmd, "reset pattern") == 0 || strcmp(cmd, "reset slots") == 0) {
-        const bool ok = onListener([](void* t) { static_cast<AudioTracker*>(t)->resetSlots(); }, audioCtrl_);
-        out_.println(ok ? F("OK") : F("ERROR"));
-        return true;
-    }
-
-    // "show pattern" / "show slots" - pattern slot cache state (v82)
-    if (strcmp(cmd, "show pattern") == 0 || strcmp(cmd, "show slots") == 0) {
-        out_.println(F("=== Pattern Slot Cache ==="));
-        out_.print(F("  Active Slot: "));
-        out_.println(audioCtrl_->getActiveSlotId());
-        out_.print(F("  PLP Confidence: "));
-        out_.println(audioCtrl_->getPlpConfidence(), 3);
-        out_.print(F("  BPM: "));
-        out_.println(audioCtrl_->getCurrentBpm(), 1);
-        for (int i = 0; i < audioCtrl_->getSlotCount(); i++) {
-            const PatternSlot& slot = audioCtrl_->getSlot(i);
-            out_.print(F("  Slot "));
-            out_.print(i);
-            out_.print(F(": "));
-            if (!slot.valid) {
-                out_.println(F("[empty]"));
-                continue;
-            }
-            out_.print(F("conf="));
-            out_.print(slot.confidence, 3);
-            out_.print(F(" bars="));
-            out_.print(slot.totalBars);
-            out_.print(F(" age="));
-            out_.print(slot.age);
-            if (i == audioCtrl_->getActiveSlotId()) out_.print(F(" *ACTIVE*"));
-            out_.print(F("\n    bins=["));
-            for (int j = 0; j < SLOT_BINS; j++) {
-                if (j > 0) out_.print(F(","));
-                out_.print(slot.bins[j], 2);
-            }
-            out_.println(F("]"));
-        }
-        out_.println();
         return true;
     }
 

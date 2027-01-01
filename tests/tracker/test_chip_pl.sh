@@ -20,7 +20,7 @@ grep -q "drum_pick_truth" "$INC/blinky_scoring/drum_scoring.h" || {
     exit 2
 }
 mkdir -p "$OUT"
-FLAGS=(-std=c++17 -Wall -Wextra -Werror -Wno-psabi -I"$INC" -I"$ROOT/blinky-things" -I"$ROOT/tests/tracker")
+FLAGS=(-std=c++17 -Wall -Wextra -Werror -Wno-psabi -DARDUINO_ARCH_NRF52 -I"$INC" -I"$ROOT/blinky-things" -I"$ROOT/tests/tracker")
 survived=0
 # test file, its mutant macro, its mutants
 for suite in "test_chip_pl CPL_MUTANT 1 2 3 4 5 6 8 9 10 11 13 14" "test_chip_verifier CPV_MUTANT $(seq -s ' ' 1 16)"; do

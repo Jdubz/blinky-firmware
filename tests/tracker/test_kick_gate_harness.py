@@ -1,7 +1,7 @@
 """The kick gate in the full harness (plan 4.25, owner-approved 2026-12-06): S3 learns each kick event as a hit only
 where its slot confirms at least half the busiest slots' rate.
 
-  L4  with the gate off (--no-kick-gate=1) every output outside S3's, the trust Q's and the pattern lock signal's is
+  L4  with the gate off (--no-kick-gate=1) every output outside S3's and the pattern lock signal's is
       byte-identical (gate_support.gate_l4_check), on scenarios where the kick evidence rejects events (A12h, A12p,
       A15, A15c, A16, the kit) and where it doesn't (A1); with no event rejected everything is identical; the gate
       really acts somewhere
@@ -56,5 +56,5 @@ def test_the_gate_off_changes_nothing_else(name, tmp_path_factory):
 
 def test_the_gate_acts(tmp_path_factory):
     acted = {n: G.gate_l4_check(*runs(n, tmp_path_factory)[:2])["gate_lines_differ"] for n in SCENARIOS}
-    print(f"\ntrace lines where S3 or the trust differ with the gate: {acted}")
+    print(f"\ntrace lines where S3 differs with the gate: {acted}")
     assert sum(v > 0 for v in acted.values()) >= 2, acted

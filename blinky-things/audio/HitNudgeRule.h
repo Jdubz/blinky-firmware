@@ -16,7 +16,7 @@ namespace hitnudge {
 constexpr int BACK = 8;                // bars of history
 constexpr int NEAR = 4;                // places either side
 constexpr double PLACE_MAX_F = 12.0;   // frames; a place is in (PLACE_MAX_F / 2, PLACE_MAX_F]
-constexpr int SIGNALS = 6;             // lock support, agree, agree in the lock's family, repeat prediction, peakiness, trust
+constexpr int SIGNALS = 6;             // lock support, agree, agree in the lock's family, repeat prediction, two no longer measured (plan 5.3t)
 constexpr int INPUTS = 9 + 2 * SIGNALS + 1 + 3 * BACK + (2 * NEAR + 1) * 2 * (1 + BACK);
 
 // 0 for a period under a place: no places.
@@ -48,7 +48,7 @@ Heard heardAt(double at, double width, int n, Get get) {
         else hi = mid;
     }
     for (; lo < n; lo++) {
-        const Candidate& c = get(lo);
+        const Candidate c = get(lo);
         if (static_cast<double>(c.frame) >= to) break;
         if (c.p > h.p) {
             h.p = c.p;

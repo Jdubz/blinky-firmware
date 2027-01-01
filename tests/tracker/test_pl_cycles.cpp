@@ -7,7 +7,6 @@
 //      and bins 0 and 31 set starts at 990 / 62.5 - 0.0217 = 15.8183 s and predicts 15.8183 and
 //      15.8183 + 31/32 x 0.512 = 16.3143 s: a cycle spanning its report (16.0 s on the harness clock, 15.9783 on the
 //      labels'); the lag moves every time by exactly -0.0217 s; a half-frame back; an empty mask abstains.
-//   2b. The chip's fold placed on the record's cycle (its own bins over its own length); a record without one abstains.
 //   3. The run's length.
 //   4. Statistics: numpy's linear quantile; the paired bootstrap of a constant delta is that delta exactly, of {0, 1}
 //      the interval [0, 1]; the sign-flip p by enumeration (d = 1, 2, 3: 2 of 8; four equal deltas: 2 of 16; 1, -1:
@@ -63,36 +62,36 @@ static void testMasks() {
     CHECK(throws([] { maskBins("012", 8); }), "odd length");
 }
 
-static const char* REC = "[7,6,1000,655360,2097152,1,32,\"01000080\",4,\"05\",0]";
+static const char* REC = "[7,6,1000,655360,2097152,1,32,\"01000080\"]";
 
 static void testRecord() {
     const plc::Record r = plc::parseRecord(REC, "t");
     CHECK(r.cycle == 7 && r.variant == 6 && r.frame == 1000 && r.backQ == 655360 && r.pQ == 2097152, "fields");
-    CHECK(r.lock && !r.foldLock && r.len == 32 && r.foldLen == 4, "locks and lengths");
+    CHECK(r.lock && r.len == 32, "lock and length");
     CHECK(r.bins == std::vector<long long>({0, 31}), "signal bins 0 and 31");
-    CHECK(r.foldBins == std::vector<long long>({0, 2}), "fold bins 0 and 2");
     CHECK(near(r.startFrames(), 990.0) && near(r.periodFrames(), 32.0), "start %.9g period %.9g", r.startFrames(),
           r.periodFrames());
 
     const char* bad[] = {
-        "[7,6,1000,655360,2097152,1,32,\"01000080\",4,\"05\"]",        // 10 fields
-        "[7,6,1000,655360,0,1,32,\"01000080\",4,\"05\",0]",            // period 0
-        "[7,6,1000,655360,2097152,2,32,\"01000080\",4,\"05\",0]",      // lock 2
-        "[7,6,1000,655360,2097152,1,0,\"\",4,\"05\",0]",               // no bins
-        "[7,6,1000,655360,2097152,1,32,1,4,\"05\",0]",                 // a mask not a string
-        "[7,6,1000.5,655360,2097152,1,32,\"01000080\",4,\"05\",0]",    // a fractional frame
-        "[0,6,1000,655360,2097152,1,32,\"01000080\",4,\"05\",0]",      // cycle 0
-        "[7,6,1000,655360,2097152,1,32,\"0100008\",4,\"05\",0]",       // odd mask
-        "[7,6,1000,655360,2097152,1,32,\"01000080\",4,\"ff\",0]",      // a fold bin past its length
-        "[7,6,1000,655360,2097152,1,265,\"01000080\",4,\"05\",0]",     // past MAX_BINS
-        "7,6,1000",                                                    // not an array
+        "[7,6,1000,655360,2097152,1,32]",                             // 7 fields
+        "[7,6,1000,655360,2097152,1,32,\"01000080\",4,\"05\",0]",     // the record before 2026-12-31 (a second pattern)
+        "[7,6,1000,655360,0,1,32,\"01000080\"]",                      // period 0
+        "[7,6,1000,655360,2097152,2,32,\"01000080\"]",                // lock 2
+        "[7,6,1000,655360,2097152,1,0,\"\"]",                         // no bins
+        "[7,6,1000,655360,2097152,1,32,1]",                           // a mask not a string
+        "[7,6,1000.5,655360,2097152,1,32,\"01000080\"]",              // a fractional frame
+        "[0,6,1000,655360,2097152,1,32,\"01000080\"]",                // cycle 0
+        "[7,6,1000,655360,2097152,1,32,\"0100008\"]",                 // odd mask
+        "[7,6,1000,655360,2097152,1,4,\"ff\"]",                       // a bin past its length
+        "[7,6,1000,655360,2097152,1,265,\"01000080\"]",               // past MAX_BINS
+        "7,6,1000",                                                   // not an array
     };
     for (const char* b : bad) CHECK(throws([b] { plc::parseRecord(b, "bad"); }), "accepted %s", b);
 }
 
 static std::string rec(int cycle, int variant, int frame) {
     return "[" + std::to_string(cycle) + "," + std::to_string(variant) + "," + std::to_string(frame) +
-           ",0,2097152,0,32,\"00000000\",0,\"\",0]";
+           ",0,2097152,0,32,\"00000000\"]";
 }
 
 static void testSequence() {
@@ -125,24 +124,10 @@ static void testPlacement() {
     CHECK(near(h.start, 15.84) && near(h.start - c.start, 0.0217), "harness clock start %.12g", h.start);
     if (h.times.size() == 2) CHECK(near(h.times[1] - c.times[1], 0.0217), "the lag on a bin");
     // a fractional back: half a frame
-    const auto f = plc::placeCycle(plc::parseRecord("[1,5,100,32768,2097152,0,32,\"00000000\",0,\"\",0]", "t"), 0.0);
+    const auto f = plc::placeCycle(plc::parseRecord("[1,5,100,32768,2097152,0,32,\"00000000\"]", "t"), 0.0);
     CHECK(near(f.start, 99.5 / 62.5) && f.times.empty(), "half a frame back, no bins: abstains");
     const auto all = plc::placeCycles({r, r}, plc::KICK_EVENT_S);
     CHECK(all.size() == 2 && near(all[1].start, 15.8183), "one cycle per record");
-}
-
-// The chip's fold on the record's cycle (plan 4.27's reference): REC's fold has 4 bins, bins 0 and 2 set, so it predicts
-// the start and the start + 2/4 x 0.512 = 16.0743 s; a record with no fold abstains.
-static void testFoldPlacement() {
-    const plc::Record r = plc::parseRecord(REC, "t");
-    const auto c = plc::placeFoldCycle(r, plc::KICK_EVENT_S);
-    CHECK(near(c.start, 15.8183) && near(c.period, 0.512) && c.nb == 4, "the fold on the signal's cycle, 4 bins (%lld)",
-          c.nb);
-    CHECK(c.times.size() == 2 && near(c.times[0], 15.8183) && near(c.times[1], 16.0743),
-          "the fold's bins 0 and 2 of 4: 15.8183 and 16.0743 (%zu times)", c.times.size());
-    const auto none = plc::placeFoldCycle(plc::parseRecord("[1,5,100,0,2097152,0,32,\"01000000\",0,\"\",0]", "t"), 0.0);
-    CHECK(none.times.empty() && none.nb == 0, "no fold: abstains (the signal's bin 0 not read)");
-    CHECK(plc::placeFoldCycles({r, r}, plc::KICK_EVENT_S).size() == 2, "one fold cycle per record");
 }
 
 static void testRunSeconds() {
@@ -221,7 +206,6 @@ int main() {
     testRecord();
     testSequence();
     testPlacement();
-    testFoldPlacement();
     testRunSeconds();
     testStats();
     if (failures) {

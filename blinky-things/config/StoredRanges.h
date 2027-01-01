@@ -50,19 +50,10 @@ bool storedSettingsInRange(const D& d, Bad bad) {
     in("tracker.eMicW", d.tracker.energyMicWeight, 0.0f, 1.0f);
     in("tracker.eMelW", d.tracker.energyMelWeight, 0.0f, 1.0f);
     in("tracker.eOdfW", d.tracker.energyOdfWeight, 0.0f, 1.0f);
-    in("tracker.plpConfAlpha", d.tracker.plpConfAlpha, 0.01f, 0.5f);
-    in("tracker.plpNovGain", d.tracker.plpNovGain, 0.1f, 5.0f);
-    in("tracker.plpSigFloor", d.tracker.plpSignalFloor, 0.01f, 0.5f);
-    in("tracker.plpVarSens", d.tracker.plpVarianceSens, 0.0f, 50.0f);
     in("tracker.plpDecay", d.tracker.plpDecayRate, 0.05f, 1.0f);
     in("tracker.bassFluxW", d.tracker.bassFluxWeight, 0.0f, 1.0f);
     in("tracker.midFluxW", d.tracker.midFluxWeight, 0.0f, 1.0f);
     in("tracker.highFluxW", d.tracker.highFluxWeight, 0.0f, 1.0f);
     in("tracker.acfPeriod", (float)d.tracker.acfPeriodMs, 50.0f, 500.0f);
-    in("tracker.slotSwitch", d.tracker.slotSwitchThreshold, 0.50f, 0.95f);
-    in("tracker.slotNew", d.tracker.slotNewThreshold, 0.20f, 0.60f);
-    in("tracker.slotUpdate", d.tracker.slotUpdateRate, 0.05f, 0.40f);
-    in("tracker.slotSaveConf", d.tracker.slotSaveMinConf, 0.20f, 0.80f);
-    in("tracker.slotSeedBlend", d.tracker.slotSeedBlend, 0.30f, 0.95f);
     return ok;
 }

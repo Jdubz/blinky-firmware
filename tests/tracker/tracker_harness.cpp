@@ -9,9 +9,8 @@
 // Output: CSV, one row per simulated loop iteration:
 //   t_ms,phase,plp_pulse,pulse,onset,beat_count,bpm,period_f,rhythm,frames,level,energy,
 //   plp_conf,plp_value,act   (pattern-bias inputs and picker activation, #340)
-//   periodicity,acf_peak,reliability,nn_agree,source,slot,accent_phase,pattern_len
+//   periodicity,acf_peak,source,accent_phase,pattern_len
 //            (the tracker's confidences and their context, coupled-rhythm plan phase 1)
-//   ..., slot_resets   (the last column: slot-cache resets on a tempo jump so far, plan 11)
 // --pattern-dump=PATH: at each phase wrap, t_ms,period_f,len and the accent-aligned pattern (len values).
 // --s3-dump=PATH: at each RhythmSignals cycle call (plan 4.7, S3's section memory), after it:
 //   frame,back,period,s3_active,nb,s3_cycle|S3's alpha (nb Q8 ints);S3's beta (nb Q8 ints): the exact counts.
@@ -30,19 +29,9 @@
 // --vote-dump=PATH (with --signals-trace): after each tempo decision, frame,evidence,vote: S2's kick+snare vote as
 //   RhythmSignals computes it (kickHighVote: the mode of the merged kick and high-band event intervals, 0 when it
 //   abstains) and its evidence gate (a kick event at most 2 s back). Item 8's vote series (period_whatif) reads it.
-// --s3-events=kicks|high|snare (plan 4.28, the snare memory by PL): the events S3 learns, with the cycle choice and the
-//   table riding on it in the restored build. kicks is the chip's; high the high-band events; snare stage D's events
-//   (RhythmSignals::s3Events). high and snare need --no-kick-gate=1 (the gate's evidence is the kick events').
-// --s3-couple-dump=PATH: S3's couplings to the rest of the tracker, as they happen: "D,frame,reopen" at every decision
-//   (S1's re-open, read from S3) and "R,frame" at every new-track signal (S3's silence reset restarting the snare
-//   score's normaliser). --s3-couple-from=PATH replays such a file on another run: S1 takes the recorded re-open at
-//   each decision and the normaliser restarts at the recorded calls, whatever this run's S3 learns, so its S1 and
-//   snare events stay the reference run's. A decision or a restart frame that doesn't match, or entries left over at
-//   the end, is an error (exit 1). Not both in one run.
 // The pattern lock signal (plan 4.27, RhythmSignals' PatternLockSignal; reported only): the rows end with
 //   pl_lock,pl_hits,pl_n,pl_next,pl_nmask (the lock, the hits among its last n <= 16 outcomes, the frames to the next
 //   predicted hit, nan when none, and the predicted bins of the cycle in force).
-//   --pl-lock-off=N  the misses in a row that turn the fold's lock off (default 8)
 //   --pl-fill=off|on  the pattern lock's gaps filled from hits repeated a bar apart (plan 5.3m; the chips' setting
 //                    plfill, default off).
 //   --pl-dump=PATH  after each cycle call: frame,back,period,len,lock,hits,n,run_splits|the predicted bins (indices < len)
@@ -61,7 +50,7 @@
 // --level-dump=PATH: one row per spectral frame: sframe,end_sample,loop,level,mic_level,valley,peak. level is rhythm
 //   source 2 as the frame wrote it (its own samples' level, plan 11), mic_level the mic's level at that update(),
 //   valley and peak its normalizer's window; loop counts update() calls, so frames sharing a loop came in one update.
-// The frame dump (--frame-features) ends with upulse (the un-biased shadow picker's strength) and sframe (the
+// The frame dump (--frame-features) ends with upulse (the onset candidate's strength) and sframe (the
 //   frame on RhythmSignals' clock).
 // --rhythm-oracle=PATH: one pulse time (s, audio clock) per line; the rhythm sources named by
 //   --rhythm-oracle-sources (default "0"; "012" = all three) read 1.0 in the frame whose end is nearest each
@@ -108,24 +97,6 @@
 //   or kept) from every scored candidate's test recomputed in double; H2's decision is the first best-scored passing
 //   candidate (today's when off, absent or abstaining), S1's input is it, and with 4c on the period in force passes
 //   the test whenever H2 kept one. Not with --tatum-filter, --family or --family-filter (they drop candidates first).
-// --slot-cache=off|add|replace: 4b, the slot cache of S3's posteriors (plan 5.3d; blinky-things/audio/SlotCache.h,
-//   RhythmSignals' own, a host switch: the chips run off). add / replace: a recall seeds S3 at 2 pseudo-cycles per bin;
-//   --slot-clear-on-switch=1 (needs a mode other than off): every slot clears at S1's switches (the plan's
-//   literal rule 3, a secondary row). --slot-dump=PATH: after each cycle call,
-//   frame,action,active,recalled,s3_nb,s3_cycle,ic_s3,then per slot nb,period,lead,ic (action: SlotCache's A_* bits; -1
-//   for none; ic: nan when not scored at that call). Invariants, checked on every run whatever the mode (exit 1): off,
-//   nothing acts and every slot stays empty; a save only with Q >= 0.5 at the report, of S3's own posterior (its bins,
-//   cycle and levels), never with a seed; a seed only under add or replace, its slot active; a recall only of a slot in
-//   S3's family that beat S3 on this and the previous scored cycle with none unscored between.
-// --bias-q=off|q|qpb: 4d, the picker's pattern bias scaled by the trust Q (plan 5.3e; blinky-things/audio/
-//   PatternBias.h, AudioTracker::pickOnset's own path, a host switch: the chips run off). q: 1 + min(beta Q (1 - v),
-//   0.3) with beta = onsetPatternBias (--onset-pattern-bias); qpb: v shaped by S3's p_b, max(v, p_b). Every run (any
-//   mode) prints one stderr line, "[PATTERN-BIAS] mode=... frames=N mean=... mean_today=... active=... active_today=...
-//   q_share=... mean_q=... pb_share=...": over the picker's evidence frames, the mean bias used and today's rule's at
-//   the same inputs, the shares of frames biased (> 1.001) by each, the share with Q and its mean, the share with p_b.
-//   Invariants, checked on every run (exit 1): off, the bias is today's rule; q and qpb, it is the rule recomputed
-//   here from Q (RhythmSignals' trust as the picker read it), the pattern and S3's counts, within [1, 1.3]; q reads no
-//   p_b; qpb reads p_b exactly where S3 holds a cycle of this period, and never biases more than q at the same inputs.
 // --verifier-vote=off|wait|early: 4e, the onset verifier as a vote (plan 5.3g; blinky-things/audio/VerifierVote.h, the
 //   firmware setting verifiervote). wait: a pick whose un-biased candidate starts at its frame, past the score's warm-up,
 //   is held until the candidate is decided (2 frames) and emitted iff pHit >= the cut (VerifierVote::CUT); a pick without one is emitted at
@@ -141,26 +112,11 @@
 //   warm-up, scored iff early-kept or held; a held pick decided at the verifier's own decision of it, 2 frames later,
 //   kept iff its pHit >= the cut; an early keep iff the rule recomputed here from a replica of the vote's quantile (its
 //   update written out again, fed the vote's learnt values), never under wait; no anomaly.
-// --phase-s5=off|on|events: 4f, the phase correction weighted by S5 (plan 5.3f; blinky-things/audio/PhaseS5.h,
-//   AudioTracker's own phase path, a host switch: the chips run off). on: each un-biased kick event moves the phase
-//   toward itself by w (100 ms / pi) sin(pi d / 100 ms), d its live offset from the fold's nearest predicted kick
-//   and w = max(0, s) the live synchrony before it, and each decision's fold pull is 0.3 (1 - w); events: the event
-//   coupling with today's fold pull. --phase-s5-dump=PATH: one line per kick event the coupling read,
-//   "E,frame,phase_before,period,offset_frames,w,corr_ms,s_after,phase_after", and per decision
-//   "D,frame,gain,w,g0,jump". With --phase-s5 given (any mode) the run prints "[PHASE-S5] mode=... events=N
-//   corrected=N mean_w=... mean_abs_off_ms=... mean_abs_corr_ms=... decisions=N mean_gain=...". Invariants, checked
-//   on every run (exit 1): the offset recomputed here from the fold's predicted bins and the phase before; w from a
-//   replica of the live synchrony, before the event's own update; the correction the rule in double (0 under off;
-//   |c| <= 30.2 ms); the phase after it; the fold gain today's under off and events, 0.3 (1 - w) under on (never
-//   below its 5% floor), 1 on a period jump.
-//
 // Default build: no TFLite, and the onset NN is off (BLINKY_ONSET_NN_ENABLED=0,
 // as on devices), so onset pulses come from spectral flux, exactly as the
 // device runs. Build with BLINKY_HOST_NN (build_host_nn.sh) to run the real NN.
 
 #include "audio/AudioTracker.h"
-#include "audio/PatternBias.h"
-#include "audio/PhaseS5.h"
 #include "audio/VerifierVote.h"
 #include "types/BlinkyAssert.h"
 #include "audio/HostCostHook.h"
@@ -250,9 +206,7 @@ int usage() {
         "  --snare-restarts=PATH  the frame of each new-track signal (the snare normaliser restarts after it)\n"
         "  --no-snare=1  the snare score off (stage D, L4)\n"
         "  --vote-dump=PATH  S2's kick+snare vote at each decision (item 8's vote series; needs --signals-trace)\n"
-        "  --s3-events=kicks|high|snare  the events S3 learns (plan 4.28; high and snare need --no-kick-gate=1)\n"
-        "  --s3-couple-dump=PATH | --s3-couple-from=PATH  record / replay S3's couplings (S1's re-open, restarts)\n"
-        "  --pl-dump=PATH --pl-lock-off=N\n"
+        "  --pl-dump=PATH\n"
         "  --pl-record=PATH  the pattern lock signal (plan 4.27)\n"
         "  --level-dump=PATH  each frame's rhythm source 2 (its level) beside the mic's (plan 11)\n"
         "  --tatum-dump=PATH --tatum-decisions=PATH --tatum-filter=N [--tatum-filter-dump=PATH]  the hi-hat grid\n"
@@ -260,11 +214,8 @@ int usage() {
         "  --family=PATH --family-filter=N [--family-filter-dump=PATH]  the period what-if (plan 4.5, item 8)\n"
         "  --s1-cycle=0|1|2  4c: S1's lock as the cycle (plan 5.3c; 1 its family, 2 its own multiple then family)\n"
         "  --pl-fill=off|on  the pattern lock's gaps filled from repeated confident hits (plan 5.3m)\n"
-        "  --slot-cache=off|add|replace [--slot-clear-on-switch=1] [--slot-dump=PATH]  4b's slot cache (plan 5.3d)\n"
-        "  --bias-q=off|q|qpb  4d: the pattern bias scaled by Q, shaped by S3's p_b with qpb (plan 5.3e)\n"
         "  --verifier-vote=off|wait|early  4e: the onset verifier as a vote (plan 5.3g)\n"
         "  --vote-memory=off|locked|always|placebo  the vote's memory of the bars before (placebo: at 0.382 bars)\n"
-        "  --phase-s5=off|on|events [--phase-s5-dump=PATH]  4f: the phase correction weighted by S5 (plan 5.3f)\n"
         "  --tatum-period=off|beat|period [--tatum-period-dump=PATH]  H2: the hi-hat grid as period evidence (plan 5.3h)\n");
     return 2;
 }
@@ -350,7 +301,7 @@ void hook(void*) {
         for (int i = EDGES[b]; i < EDGES[b + 1]; i++) e += raw[i];
         std::fprintf(out, exact ? ",%.9g" : ",%.6g", e / static_cast<float>(EDGES[b + 1] - EDGES[b]));
     }
-    std::fprintf(out, exact ? ",%.9g,%u" : ",%.4f,%u", tracker->getUnbiasedPulse(), tracker->getSignalFrame());
+    std::fprintf(out, exact ? ",%.9g,%u" : ",%.4f,%u", tracker->getCandidatePulse(), tracker->getSignalFrame());
     std::fputc('\n', out);
     for (int i = 0; i < SpectralConstants::NUM_BINS; i++) prev[i] = m[i];
 }
@@ -386,10 +337,8 @@ const AudioTracker* tracker = nullptr;
 bool fullRestart = false;      // a new track signalled this frame: the standalone full score takes it after its step,
 //                                as RhythmSignals' instance does (its step for the frame came before onCycle)
 
-FILE* coupleOut = nullptr;     // --s3-couple-dump: the new-track calls ("R,frame")
 void newTrack() {
     if (restartsOut) std::fprintf(restartsOut, "%u\n", tracker->getSignalFrame());
-    if (coupleOut) std::fprintf(coupleOut, "R,%u\n", tracker->getSignalFrame());
     fullRestart = true;
 }
 
@@ -412,7 +361,7 @@ void header(FILE* f) {
 
 void stepFull() {
     const SharedSpectralAnalysis& s = tracker->getSpectral();
-    const SnareFrame sf{tracker->getUnbiasedPulse(), s.getMagnitudes(), tracker->getOnsetActivation(), s.getSuperFlux(),
+    const SnareFrame sf{tracker->getCandidatePulse(), s.getMagnitudes(), tracker->getOnsetActivation(), s.getSuperFlux(),
                         s.getSpectralFlux(), s.getBassFlux(), s.getHighFlux(), s.getRawHFC(), s.getRawFlatness(),
                         s.getRawCrest(), s.getSpectralCentroid(), s.getRawRolloff(), s.getRawSpectralFlux(),
                         s.getSnareNoiseBandFlux(), s.getSnareBandFluxSum()};
@@ -427,10 +376,9 @@ void stepFull() {
 // ---- The phase filter's inputs (--phase-trace=PATH, plan 4.17) ----
 // What a second phase estimate beside today's reads of the tracker, in the order it happens, on RhythmSignals' clock:
 //   D,frame,target,periodF,jump      each applied decision (after today's phase correction)
-//   A,frame,bin0,rotated,n,p0..      each PLP analysis that wrote the pattern (bin0: the frame where bin 0 sits)
-//   S,frame,n,p0..                   each slot check (it may blend a cached pattern in)
+//   A,frame,bin0,frames,n,p0..       each cycle's pattern (bin0: the frame where bin 0 sits; frames: what it covers)
 //   F,frame,phase,periodF,kicks      the end of every spectral frame: today's phase and period, the kick events so far
-// D and A lines of a frame come before its F line; S lines after the F line of the update's last frame.
+// D and A lines of a frame come before its F line.
 namespace PhaseTrace {
 FILE* out = nullptr;
 const AudioTracker* tracker = nullptr;
@@ -645,120 +593,6 @@ static int g_familyFilter = 0;                   // --family-filter=N (1 family,
 static const char* g_familyFilterDump = nullptr; // --family-filter-dump=PATH
 static bool g_familyFilterGiven = false;         // --family-filter given (any N: --s1-cycle refuses it)
 static int g_s1Cycle = -1;                       // --s1-cycle=N (plan 5.3c); -1: not given
-static int g_slotCache = -1;                     // --slot-cache=NAME (SlotCache::Mode; plan 5.3d); -1: not given
-static double g_slotClear = -1.0;                // --slot-clear-on-switch=1
-static const char* g_slotDump = nullptr;         // --slot-dump=PATH
-static int g_biasQ = -1;                         // --bias-q=NAME (PatternBias::Mode; plan 5.3e); -1: not given
-
-static int g_phaseS5 = -1;                       // --phase-s5=NAME (PhaseS5::Mode; plan 5.3f); -1: not given
-static const char* g_phaseS5Dump = nullptr;      // --phase-s5-dump=PATH
-
-// 4f's invariants and summary (--phase-s5; plan 5.3f): every kick event's coupling and every decision's fold gain
-// against the rule recomputed here, in double, from what the tracker read (PhaseS5::hook), and the run's means.
-namespace PhaseCheck {
-const AudioTracker* tracker = nullptr;
-FILE* dump = nullptr;
-unsigned violations = 0;
-long long events = 0, corrected = 0, decisions = 0;
-double sumW = 0.0, sumOff = 0.0, sumCorr = 0.0, sumGain = 0.0;
-double s = 0.0;   // the replica of the live synchrony (Synchrony's update, in double)
-long long n = 0;
-bool pending = false;      // an 'E' waits for its 'A'
-double expectAfter = 0.0;  // the phase after it, by the rule
-void fail(const char* what, uint32_t frame, double got, double want) {
-    if (violations++ < 10)
-        std::fprintf(stderr, "phase-s5 invariant at frame %u: %s (%.9g, expected %.9g)\n", frame, what, got, want);
-}
-double wNow() { return n > 0 && s > 0.0 ? s : 0.0; }
-void hook(char kind, uint32_t frame, const float* v, int nv) {
-    const int m = static_cast<int>(PhaseS5::mode());
-    if (kind == 'A' && nv == 1) {
-        const double after = v[0];
-        if (dump) std::fprintf(dump, ",%.9g\n", after);
-        if (!pending) fail("a phase after with no event before it", frame, after, 0.0);
-        double dph = after - expectAfter;
-        dph -= std::floor(dph + 0.5);
-        if (std::fabs(dph) > 1e-4) fail("the phase after isn't the phase before less the correction", frame, after,
-                                        expectAfter);
-        pending = false;
-        return;
-    }
-    if (pending) fail("an event's phase after never came", frame, 0.0, 1.0);
-    if (kind == 'E' && nv == 6) {
-        const double before = v[0], P = v[1], off = v[2], w = v[3], corr = v[4], sAfter = v[5];
-        if (dump) std::fprintf(dump, "E,%u,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g", frame, before, P, off, w, corr, sAfter);
-        // the live offset: the nearest predicted kick to the phase before, the fold's bins at j P / n and one cycle
-        // either side
-        const PatternLockSignal& pl = tracker->getRhythmSignals().patternLock();
-        const int nb = pl.foldLen();
-        bool found = false, isOne = false;   // isOne: off is the distance to a predicted kick
-        double best = 0.0;
-        for (int j = 0; j < nb; j++) {
-            if (!pl.foldPredicted(j)) continue;
-            for (int k = -1; k <= 1; k++) {
-                const double d = before * P - ((double)j * P / nb + k * P);
-                isOne = isOne || std::fabs(off - d) <= 1e-3;
-                if (!found || std::fabs(d) < std::fabs(best) - 1e-9 ||
-                    (std::fabs(std::fabs(d) - std::fabs(best)) <= 1e-9 && d > best))
-                    best = d, found = true;
-            }
-        }
-        if (!found) fail("an event placed with no predicted kick", frame, off, 0.0);
-        // midway between two kicks, the chip's rounding may take either: as near as the nearest, and really a kick's
-        else if (!isOne || std::fabs(std::fabs(off) - std::fabs(best)) > 1e-3) fail("the offset isn't the live phase's", frame, off, best);
-        if (std::fabs(w - wNow()) > 1e-4) fail("w isn't the live synchrony before the event", frame, w, wNow());
-        // the replica's update (Synchrony: s - 0.2 (s - cos(pi u)), capped at 0.95)
-        double u = off * 16.0 / 100.0;
-        u = std::min(std::max(u, -1.0), 1.0);
-        s -= 0.2 * (s - std::cos(M_PI * u));
-        if (s > 0.95) s = 0.95;
-        n++;
-        if (std::fabs(sAfter - s) > 1e-4) fail("s after the event isn't the update", frame, sAfter, s);
-        const double ms = off * 16.0, uc = ms / 100.0;
-        double want = 0.0;
-        // The rule's form at the header's GAIN (its value is the unit test's known answer; L7 judges it on the loop:
-        // mutant 3 passes here and fails there).
-        const double gain = static_cast<double>(PhaseS5::GAIN);
-        if (m != PhaseS5::OFF && uc > -1.0 && uc < 1.0) want = gain * w * (100.0 / M_PI) * std::sin(M_PI * uc);
-        if (std::fabs(corr - want) > 1e-3) fail("the correction isn't the rule", frame, corr, want);
-        if (std::fabs(corr) > gain * 0.95 * 100.0 / M_PI + 1e-4)
-            fail("the correction beyond its bound", frame, corr, 0.0);
-        expectAfter = before - corr / (16.0 * P);
-        expectAfter -= std::floor(expectAfter);
-        pending = true;
-        events++;
-        corrected += corr != 0.0 ? 1 : 0;
-        sumW += w;
-        sumOff += std::fabs(ms);
-        sumCorr += std::fabs(corr);
-        return;
-    }
-    if (kind == 'D' && nv == 4) {
-        const double gain = v[0], w = v[1], g0 = v[2], jump = v[3];
-        if (dump) std::fprintf(dump, "D,%u,%.9g,%.9g,%.9g,%d\n", frame, gain, w, g0, jump > 0.5 ? 1 : 0);
-        if (std::fabs(w - wNow()) > 1e-4) fail("the decision's w isn't the live synchrony", frame, w, wNow());
-        const double want = jump > 0.5 ? 1.0 : (m == PhaseS5::ON ? g0 * (1.0 - w) : g0);
-        if (std::fabs(gain - want) > 1e-6) fail("the fold gain isn't the rule", frame, gain, want);
-        if (jump < 0.5 && gain < g0 * (1.0 - 0.95) - 1e-6)
-            fail("the fold gain below its floor", frame, gain, g0 * 0.05);
-        if (jump < 0.5) {
-            decisions++;
-            sumGain += gain;
-        }
-        return;
-    }
-    fail("a hook call of an unknown kind or size", frame, nv, kind);
-}
-void summary() {
-    static const char* const NAMES[3] = {"off", "on", "events"};
-    std::fprintf(stderr,
-                 "[PHASE-S5] mode=%s events=%lld corrected=%lld mean_w=%.6f mean_abs_off_ms=%.6f "
-                 "mean_abs_corr_ms=%.6f decisions=%lld mean_gain=%.6f\n",
-                 NAMES[static_cast<int>(PhaseS5::mode())], events, corrected, events ? sumW / events : 0.0,
-                 events ? sumOff / events : 0.0, events ? sumCorr / events : 0.0, decisions,
-                 decisions ? sumGain / decisions : 0.0);
-}
-}  // namespace PhaseCheck
 
 // H2's invariants and summary (--tatum-period; plan 5.3h): the tatum measured here at each snapshot (a candidate filter
 // hook that keeps every candidate), and each decision's action and choice against the rule recomputed in double.
@@ -867,76 +701,6 @@ void summary() {
 }
 }  // namespace TatumPeriodCheck
 
-// 4d's invariants and summary (--bias-q; plan 5.3e): every frame's bias against the rule recomputed here, in double,
-// from what the picker read (PatternBias::hook), and the run's means.
-namespace BiasCheck {
-unsigned violations = 0;
-long long frames = 0, active = 0, activeToday = 0, withQ = 0, withPb = 0;
-double sum = 0.0, sumToday = 0.0, sumQ = 0.0;
-int mode = -1;
-void fail(const char* what, double got, double want) {
-    if (violations++ < 10) std::fprintf(stderr, "pattern bias invariant: %s (%.9g, expected %.9g)\n", what, got, want);
-}
-void hook(PatternBias::Mode m, float beta, const PatternBias::Inputs& in, float phase, float periodF, float bias,
-          const RhythmSignals& rs) {
-    const double tol = 1e-5;
-    if (mode < 0) mode = m;
-    if (m != mode) fail("the mode changed within a run", m, mode);
-    const double today = in.conf > PatternBias::CONF_MIN ? 1.0 + (double)beta * in.conf * (1.0 - in.v) : 1.0;
-    frames++;
-    sum += bias;
-    sumToday += today;
-    active += bias > 1.001f ? 1 : 0;
-    activeToday += today > 1.001 ? 1 : 0;
-    if (!(bias >= 1.0f)) fail("bias below 1", bias, 1.0);
-    if (m == PatternBias::OFF) {
-        if (std::fabs(bias - today) > tol) fail("off: the bias isn't today's rule", bias, today);
-        return;
-    }
-    if (in.haveQ != rs.hasTrust()) fail("Q's presence isn't RhythmSignals'", in.haveQ, rs.hasTrust());
-    if (in.haveQ && in.q != rs.trust()) fail("Q isn't RhythmSignals' trust", in.q, rs.trust());
-    if (in.haveQ) {
-        withQ++;
-        sumQ += in.q;
-    }
-    // p_b recomputed: S3 holds a cycle of this period (4%, cross-multiplied), bin lround(phase nb) and its neighbours
-    bool havePb = false;
-    double pb = 0.0;
-    const int nb = rs.s3Bins();
-    const double c = rs.s3Cycle(), P = periodF;
-    if (m == PatternBias::Q_PB && rs.s3Active() && nb > 0 && P > 0 && c > 0) {
-        const double hi = std::max(P, c), lo = std::min(P, c);
-        if ((float)std::fabs((float)hi - (float)lo) <= 0.04f * (float)lo) {
-            havePb = true;
-            int b = (int)std::lround((double)std::min(std::max(phase, 0.0f), 1.0f) * nb);
-            if (b >= nb) b -= nb;
-            for (int k = -1; k <= 1; k++) pb = std::max(pb, (double)rs.s3P((b + k + nb) % nb));
-        }
-    }
-    if (in.havePb != havePb) fail("p_b read where S3 doesn't hold this period's cycle, or not read where it does",
-                                  in.havePb, havePb);
-    if (havePb && std::fabs(in.pb - pb) > tol) fail("p_b isn't S3's at the phase", in.pb, pb);
-    withPb += in.havePb ? 1 : 0;
-    const double v = in.havePb ? std::max((double)in.v, (double)in.pb) : in.v;
-    const double q = in.haveQ ? std::min(std::max((double)in.q, 0.0), 1.0) : 0.0;
-    const double want = in.haveQ ? 1.0 + std::min((double)beta * q * (1.0 - v), (double)PatternBias::CAP) : 1.0;
-    if (std::fabs(bias - want) > tol) fail("the bias isn't the rule", bias, want);
-    if (bias > 1.0f + PatternBias::CAP + 1e-6f) fail("the bias above its cap", bias, 1.0 + PatternBias::CAP);
-    const double qOnly = in.haveQ ? 1.0 + std::min((double)beta * q * (1.0 - in.v), (double)PatternBias::CAP) : 1.0;
-    if (bias > qOnly + tol) fail("p_b raised the bias", bias, qOnly);
-}
-void summary() {
-    if (mode < 0) return;
-    static const char* const NAMES[3] = {"off", "q", "qpb"};
-    const double n = frames > 0 ? (double)frames : 1.0;
-    std::fprintf(stderr,
-                 "[PATTERN-BIAS] mode=%s frames=%lld mean=%.6f mean_today=%.6f active=%.6f active_today=%.6f "
-                 "q_share=%.6f mean_q=%.6f pb_share=%.6f\n",
-                 NAMES[mode], frames, sum / n, sumToday / n, active / n, activeToday / n, withQ / n,
-                 withQ ? sumQ / withQ : 0.0, withPb / n);
-}
-}  // namespace BiasCheck
-
 // The CSV's `onsets` cell: the update's onsets as age_ms:strength, joined by '|' ("-": none). The age is how long before
 // the row the onset was heard; readers place it there (tracker_metrics.h), as the box does with the TRANSIENT line.
 static std::string onsetCell(const AudioTracker& t) {
@@ -957,7 +721,7 @@ static int g_verifierVote = -1;                  // --verifier-vote=NAME (Verifi
 static int g_voteMemory = -1;                    // --vote-memory=NAME (VoteMemory::Mode, or placebo); -1: not given
 namespace VoteCheck {
 using VV = VerifierVote;
-// The memory's rule written out again (VoteMemory.h): the scored candidates as learnt, the last N, oldest first.
+// The memory's rule written out again (VoteMemory.h): the scored candidates as learnt, the last CAP, oldest first.
 std::vector<std::pair<uint32_t, double>> heard;
 double judged(uint32_t frame, double x, double bar) {
     if (bar <= 2 * VoteMemory::TOL || heard.empty()) return x;
@@ -1005,6 +769,14 @@ void fail(const char* what, uint32_t frame, double got, double want) {
     if (violations++ < 10)
         std::fprintf(stderr, "verifier vote invariant: %s at frame %u (%.9g, expected %.9g)\n", what, frame, got, want);
 }
+// The verifier's settlements, by pick frame (an unmatched pick settles inside the frame's snare step, before the vote
+// sees it; the others 2 frames later, before the vote decides them): matched to the vote's picks at the run's end.
+struct Settled {
+    int st = -1;
+    float p = 0.0f;
+    uint32_t at = 0;
+};
+std::map<uint32_t, Settled> settled;
 void hook(VV::Event e, uint32_t pickFrame, uint32_t frame, float pulse, float pHit, float hEarly, float q, uint8_t qn,
           float x) {
     counts[e]++;
@@ -1021,8 +793,8 @@ void hook(VV::Event e, uint32_t pickFrame, uint32_t frame, float pulse, float pH
         rn = std::min(rn + 1, 255u);
         if (q != rq) fail("the quantile isn't its rule", frame, q, rq);
         if (qn != rn) fail("the quantile's count", frame, qn, rn);
-        heard.emplace_back(pickFrame, VoteMemory::stored(VoteMemory::logitOf(pHit)) / (double)VoteMemory::STEP);
-        if (heard.size() > VoteMemory::N) heard.erase(heard.begin());
+        heard.emplace_back(pickFrame, VoteMemory::scoreOf(std::lround(pHit * 65535.0f) / 65535.0f));   // as HitHistory keeps it
+        if (heard.size() > HitHistory::CAP) heard.erase(heard.begin());
         return;
     }
     const bool emits = e == VV::NOW_UNMATCHED || e == VV::NOW_WARMUP || e == VV::NOW_EARLY || e == VV::KEPT_LATE ||
@@ -1037,16 +809,19 @@ void hook(VV::Event e, uint32_t pickFrame, uint32_t frame, float pulse, float pH
     }
     if (e == VV::FLUSHED) fail("a held pick flushed (the mode is fixed for a run)", frame, pickFrame, 0);
     if (e == VV::NOW_UNMATCHED || e == VV::NOW_WARMUP || e == VV::NOW_EARLY || e == VV::HELD) {
-        if (pickFrame != frame) fail("a pick's first event isn't at its frame", frame, pickFrame, frame);
+        // its candidate's frame, at most the picker's gap ago
+        if (pickFrame > frame || frame - pickFrame > tracker->onsetMinGapFrames)
+            fail("a pick's first event isn't in its candidate's gap", frame, pickFrame, frame);
         if (picks.count(pickFrame)) fail("a pick seen twice", frame, pickFrame, 0);
         Pick& p = picks[pickFrame];
         p.pulse = pulse;
         p.first = e;
         if (e == VV::NOW_EARLY || e == VV::HELD) {
-            bool early = mode == VV::EARLY && rn >= VV::Q_WARMUP && hEarly + rq >= VV::LOGIT_CUT;
+            const bool pending = !settled.count(pickFrame);   // the verifier settles before the vote
+            bool early = pending && mode == VV::EARLY && rn >= VV::Q_WARMUP && hEarly + rq >= VV::LOGIT_CUT;
             const double bar = tracker->voteBarF();
             if (early && bar > 0) {
-                const double y = judged(frame, hEarly + rq, bar);
+                const double y = judged(pickFrame, hEarly + rq, bar);
                 early = y >= VV::LOGIT_CUT;
                 if (std::fabs(y - VV::LOGIT_CUT) < 1e-4) early = e == VV::NOW_EARLY;   // float against double, at the cut
             }
@@ -1069,14 +844,6 @@ void hook(VV::Event e, uint32_t pickFrame, uint32_t frame, float pulse, float pH
     if (d != 2) fail("a held pick not decided 2 frames after it (the score's n+2)", frame, d, 2);
     if (std::fabs(pulse - it->second.pulse) > 0.0f) fail("a held pick's strength changed", frame, pulse, it->second.pulse);
 }
-// The verifier's settlements, by pick frame (an unmatched pick settles inside the frame's snare step, before the vote
-// sees it; the others 2 frames later, before the vote decides them): matched to the vote's picks at the run's end.
-struct Settled {
-    int st = -1;
-    float p = 0.0f;
-    uint32_t at = 0;
-};
-std::map<uint32_t, Settled> settled;
 void onVerify(uint32_t f, RhythmSignals::VerifyStatus st, float p) {
     if (mode == VV::OFF) return;
     if (settled.count(f)) fail("a pick settled twice", f, st, settled[f].st);
@@ -1216,7 +983,6 @@ static double g_onsetPatternBias = -1.0;
 static double g_noPhasePrior = -1.0;    // --no-phase-prior=1: the accent fold's largest value (the wrong variant)
 static double g_plpFoldInteger = -1.0;  // --plp-fold-integer=1: the pre-4g integer-period fold (A/B)
 static double g_noRhythmSignals = -1.0; // --no-rhythm-signals=1: don't compute them (plan L4)
-static double g_beatGateTrust = -1.0;   // --beat-gate-trust=1: beat effects gate on the trust Q (plan 4a)
 static const char* g_signalsTrace = nullptr;  // --signals-trace=PATH: every RhythmSignals call (plan L3)
 static const char* g_s3Dump = nullptr;        // --s3-dump=PATH: S3's counts after each cycle call (plan 4.7)
 static double g_noKickEvidence = -1.0;        // --no-kick-evidence=1: the kick evidence off (plan 4.25, L4)
@@ -1233,54 +999,9 @@ static const char* g_plDump = nullptr;        // --pl-dump=PATH: the pattern loc
 static const char* g_nudgeOut = nullptr;      // --nudge-out=PATH: the hit nudge's own reports (ESP32-S3 builds)
 static const char* g_nudgeDump = nullptr;     // --nudge-dump=PATH: each cycle's estimate and trust signals (the hit nudge model)
 static const char* g_plRecord = nullptr;      // --pl-record=PATH: its cycle record after each cycle call (the stream's)
-static double g_plLockOff = -1.0;             // --pl-lock-off=N
 static int g_plFill = -1;                     // --pl-fill=off|on (plan 5.3m; the setting plfill); -1: not given
 static unsigned g_plViolations = 0;           // the pattern lock signal's invariants, checked as the harness runs
 static const char* g_voteDump = nullptr;      // --vote-dump=PATH: S2's kick+snare vote at each decision (item 8)
-static const char* g_s3Events = nullptr;      // --s3-events=kicks|high|snare (plan 4.28)
-static const char* g_s3CoupleDump = nullptr;  // --s3-couple-dump=PATH
-static const char* g_s3CoupleFrom = nullptr;  // --s3-couple-from=PATH
-
-// S3's couplings recorded on one run and replayed on another (--s3-couple-dump / --s3-couple-from; plan 4.28).
-namespace S3Couple {
-FILE* out = nullptr;
-std::vector<std::pair<uint32_t, bool>> reopens;   // the replayed decisions (frame, re-open), in order
-std::vector<uint32_t> restarts;                   // the replayed new-track calls, in order
-size_t nextReopen = 0, nextRestart = 0;
-[[noreturn]] void fail(const char* what, uint32_t frame) {
-    std::fprintf(stderr, "[S3COUPLE] %s at frame %u (decisions replayed %zu of %zu, restarts %zu of %zu)\n", what,
-                 static_cast<unsigned>(frame), nextReopen, reopens.size(), nextRestart, restarts.size());
-    std::exit(1);
-}
-bool record(uint32_t frame, bool reopen) {
-    std::fprintf(out, "D,%u,%d\n", static_cast<unsigned>(frame), reopen ? 1 : 0);
-    return reopen;
-}
-bool replay(uint32_t frame, bool) {
-    if (nextReopen >= reopens.size()) fail("a decision past the replayed ones", frame);
-    if (reopens[nextReopen].first != frame) fail("a decision at another frame than the replayed one", frame);
-    return reopens[nextReopen++].second;
-}
-bool restart(uint32_t frame) {
-    if (nextRestart < restarts.size() && restarts[nextRestart] < frame) fail("a replayed restart's call never came", frame);
-    if (nextRestart < restarts.size() && restarts[nextRestart] == frame) { nextRestart++; return true; }
-    return false;
-}
-bool load(const char* path) {
-    FILE* f = std::fopen(path, "r");
-    if (!f) return false;
-    unsigned frame = 0;
-    int v = 0;
-    char line[128];
-    while (std::fgets(line, sizeof line, f)) {
-        if (std::sscanf(line, "D,%u,%d", &frame, &v) == 2 && line[0] == 'D') reopens.emplace_back(frame, v != 0);
-        else if (std::sscanf(line, "R,%u", &frame) == 1 && line[0] == 'R') restarts.push_back(frame);
-        else { std::fclose(f); std::fprintf(stderr, "[S3COUPLE] unreadable line in %s: %s", path, line); return false; }
-    }
-    std::fclose(f);
-    return true;
-}
-}  // namespace S3Couple
 
 namespace SignalsTrace {
 FILE* out = nullptr;
@@ -1298,7 +1019,7 @@ void nudgeDump(uint32_t frame, const RhythmSignals& r) {
                  static_cast<double>(PatternLockSignal::barF(pl.cyclePeriod())), static_cast<double>(pl.lockEvidence()),
                  pl.hits(), pl.historyLength(), static_cast<unsigned>(r.switches()), v(r.hasLockSupport(), r.lockSupport()),
                  v(r.hasAgree(), r.agree()), v(r.hasAgreeLock(), r.agreeLock()), v(r.hasRepPred(), r.repPred()),
-                 v(r.hasPeakiness(), r.peakiness()), v(r.hasTrust(), r.trust()));
+                 static_cast<double>(NAN), static_cast<double>(NAN));   // two signals no longer measured (plan 5.3t)
     for (size_t j = 0; j < estimate.size(); j++) std::fprintf(nudgeOut, j ? ",%.5g" : "%.5g", static_cast<double>(estimate[j]));
     std::fputc('\n', nudgeOut);
     estimate.clear();
@@ -1314,88 +1035,13 @@ void nudgeReport(const AudioTracker::HitNudge::Report& r, const float* chance) {
     std::fputc('\n', nudgeReports);
 }
 #endif
-FILE* slotOut = nullptr;    // --slot-dump
-unsigned slotViolations = 0;
-// 4b's comparisons at the current cycle call (SlotCache::compareHook) and whether each slot beat S3 at the last
-// compared call (reset by a call without a comparison)
-float slotIc[SlotCache::SLOTS], slotIcS3 = 0.0f;
-bool slotScoredNow[SlotCache::SLOTS] = {false, false}, slotBeatNow[SlotCache::SLOTS] = {false, false};
-bool slotBeatPrev[SlotCache::SLOTS] = {false, false};
-void onSlotCompare(int k, float icK, float icS3) {
-    slotIc[k] = icK;
-    slotIcS3 = icS3;
-    slotScoredNow[k] = true;
-    slotBeatNow[k] = icK < icS3;
-}
-// After a cycle call: 4b's invariants (plan 5.3d) and the dump line.
-void slotDump(const float* in, const RhythmSignals& r) {
-    const SlotCache& c = r.slotCache();
-    const uint32_t frame = static_cast<uint32_t>(in[0]);
-    const uint8_t act = c.action();
-    const SlotCache::Mode mode = SlotCache::mode();
-    auto bad = [&](const char* what) {
-        std::fprintf(stderr, "slot cache invariant: frame %u action %d active %d recalled %d: %s\n",
-                     static_cast<unsigned>(frame), act, c.active(), c.recalled(), what);
-        slotViolations++;
-    };
-    if (mode == SlotCache::OFF) {
-        bool empty = act == 0 && c.active() < 0 && c.recalled() < 0;
-        for (int k = 0; k < SlotCache::SLOTS; k++) empty = empty && c.slot(k).nb == 0;
-        if (!empty) bad("off, yet it acted or holds a slot");
-    }
-    if ((act & SlotCache::A_SEED) &&
-        (!(act & SlotCache::A_RECALL) || (act & SlotCache::A_SAVE) || mode == SlotCache::OFF ||
-         c.active() != c.recalled() || c.active() < 0))
-        bad("a seed without its recall, saved back, outside add or replace, or not the active slot");
-    if (act & SlotCache::A_SAVE) {
-        if (!(r.hasTrust() && r.trust() >= SlotCache::SAVE_Q)) bad("a save with Q under the gate");
-        const int k = c.active();
-        if (k < 0) {
-            bad("a save with no active slot");
-        } else {
-            const SlotCache::Slot& s = c.slot(k);
-            bool same = s.nb == r.s3Bins() && std::fabs(s.periodF() - r.s3Cycle()) <= 0.5f / 256.0f;
-            for (int i = 0; same && i < s.nb; i++) same = SlotCache::nibble(s, i) == SlotCache::level(r.s3P(i));
-            if (!same) bad("the saved slot isn't S3's posterior");
-        }
-    }
-    if (act & SlotCache::A_RECALL) {
-        const int k = c.recalled();
-        if (k < 0 || !slotScoredNow[k] || !slotBeatNow[k] || !slotBeatPrev[k] ||
-            SlotCache::multiple(r.s3Cycle(), c.slot(k).periodF()) == 0.0f)
-            bad("a recall of a slot that didn't beat S3 on two scored cycles in a row, or off S3's family");
-    }
-    if (slotOut) {
-        auto icStr = [](bool scored, float x) { return scored ? static_cast<double>(x) : NAN; };
-        bool any = false;
-        for (int k = 0; k < SlotCache::SLOTS; k++) any = any || slotScoredNow[k];
-        std::fprintf(slotOut, "%u,%d,%d,%d,%d,%.9g,%.9g", static_cast<unsigned>(frame), act, c.active(), c.recalled(),
-                     r.s3Bins(), r.s3Cycle(), icStr(any, slotIcS3));
-        for (int k = 0; k < SlotCache::SLOTS; k++)
-            std::fprintf(slotOut, ",%d,%.9g,%d,%.9g", c.slot(k).nb, c.slot(k).periodF(), c.slot(k).lead,
-                         icStr(slotScoredNow[k], slotIc[k]));
-        std::fputc('\n', slotOut);
-    }
-    for (int k = 0; k < SlotCache::SLOTS; k++) {
-        slotBeatPrev[k] = c.compared() && slotScoredNow[k] && slotBeatNow[k];
-        slotScoredNow[k] = slotBeatNow[k] = false;
-    }
-}
 // The cycle record against the signal it reports (plan 4.27): read consistently after the call, every field the
-// signal's own, the masks bit for bit, the fold within its bins.
+// signal's own, the mask bit for bit.
 bool recordOk(const PatternLockSignal& pl, uint32_t frame, PatternLockSignal::Record& rec) {
     if (!pl.record(rec)) return false;
-    bool ok = rec.cycle == pl.cycles() && rec.frame == frame && rec.len == pl.len() && rec.locked == pl.locked() &&
-              rec.foldLocked == pl.foldLocked() && rec.foldLen == pl.foldLen() &&
-              rec.foldLen >= 0 && rec.foldLen <= PatternLockSignal::MAX_BINS && pl.foldRefused() == 0 &&
-              (rec.foldLen >= 3 || [&] {
-                  for (int j = 0; j < rec.foldLen; j++)
-                      if (pl.foldPredicted(j)) return false;
-                  return true;
-              }());
+    bool ok = rec.cycle == pl.cycles() && rec.frame == frame && rec.len == pl.len() && rec.locked == pl.locked();
     for (int j = 0; ok && j < PatternLockSignal::MASK_BYTES * 8; j++) {
-        const bool m = (rec.mask[j >> 3] >> (j & 7)) & 1u, f = (rec.fold[j >> 3] >> (j & 7)) & 1u;
-        ok = m == pl.predicted(j) && f == pl.foldPredicted(j);
+        ok = (((rec.mask[j >> 3] >> (j & 7)) & 1u) != 0) == pl.predicted(j);
     }
     return ok;
 }
@@ -1429,12 +1075,10 @@ void plDump(const float* in, const RhythmSignals& r) {
     PatternLockSignal::Record rec;
     if (len < 1 || len > PatternLockSignal::MAX_BINS || pl.cycleFrame() != frame || pl.hits() > pl.historyLength() ||
         pl.historyLength() > PatternLockSignal::HIST || (len < 3 && pl.predictedCount() > 0) ||
-        pl.foldHits() > pl.foldHistoryLength() || pl.foldHistoryLength() > PatternLockSignal::HIST ||
         !recordOk(pl, frame, rec)) {
-        std::fprintf(stderr, "pattern lock invariant: frame %u len %d cycle %u hits %d n %d predicted %d fold %d/%d "
-                     "refused %u\n", static_cast<unsigned>(frame), len, static_cast<unsigned>(pl.cycleFrame()),
-                     pl.hits(), pl.historyLength(), pl.predictedCount(), pl.foldHits(), pl.foldHistoryLength(),
-                     static_cast<unsigned>(pl.foldRefused()));
+        std::fprintf(stderr, "pattern lock invariant: frame %u len %d cycle %u hits %d n %d predicted %d\n",
+                     static_cast<unsigned>(frame), len, static_cast<unsigned>(pl.cycleFrame()),
+                     pl.hits(), pl.historyLength(), pl.predictedCount());
         g_plViolations++;
     } else if (plRecOut) {
         char buf[PatternLockSignal::RECORD_CHARS];
@@ -1471,7 +1115,6 @@ void hook(void*, char kind, const float* in, int n, const RhythmSignals& r) {
     if (s3Out && kind == 'C') s3Dump(in, r);
     if (kind == 'C') plDump(in, r);
     if (kind == 'C' && nudgeOut) nudgeDump(static_cast<uint32_t>(in[0]), r);
-    if (kind == 'C') slotDump(in, r);
     if (kind == 'F') s5Dump(in, r);
     if (kind == 'F' && tatumOut) {   // the chip's tau on the window as it stands, every frame (plan 4.16)
         float tau = 0.0f;
@@ -1500,12 +1143,12 @@ void hook(void*, char kind, const float* in, int n, const RhythmSignals& r) {
     for (int i = 0; i < n; i++) std::fprintf(out, ",%.9g", in[i]);
     // "not measured" prints nan (the harness isn't built with fast-math; the firmware uses the has...() flags)
     const auto v = [](bool have, float x) { return have ? static_cast<double>(x) : NAN; };
-    std::fprintf(out, "|%.9g,%d,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%u,%u,%.9g,%u", r.lockPeriod(), r.locked() ? 1 : 0,
+    std::fprintf(out, "|%.9g,%d,%.9g,%.9g,%.9g,%.9g,%.9g,%u,%u,%u", r.lockPeriod(), r.locked() ? 1 : 0,
                  v(r.hasLockSupport(), r.lockSupport()), v(r.hasAgree(), r.agree()), v(r.hasAgreeLock(), r.agreeLock()),
-                 v(r.hasRepPred(), r.repPred()), v(r.hasRepN(), r.repN()), v(r.hasPeakiness(), r.peakiness()),
-                 static_cast<unsigned>(r.switches()), static_cast<unsigned>(r.kickEvents()), v(r.hasTrust(), r.trust()),
+                 v(r.hasRepPred(), r.repPred()), v(r.hasRepN(), r.repN()),
+                 static_cast<unsigned>(r.switches()), static_cast<unsigned>(r.kickEvents()),
                  static_cast<unsigned>(r.highEvents()));
-    // The kick evidence (plan 4.25), after the 12 fields above (the mirror reads those 12; the pattern-sequence table's
+    // The kick evidence (plan 4.25), after the 10 fields above (the mirror reads those 10; the pattern-sequence table's
     // 4 and the cycle choice's 3 sat between until 2026-12-08): decided, confirmed and abstained totals, the last decided
     // event's frame (-1: none yet), P (Q8 dB), n and flag, and kcf.
     const KickEvidence& ke = r.kickEvidence();
@@ -1529,11 +1172,12 @@ static const char* g_onsetDetector = nullptr;  // --onset-detector=NAME
 
 // --rs-driver=DIR (alone): drive RhythmSignals directly from a call trace on stdin, one call per line in the
 // --signals-trace head format (plan 4.25, L3 on constructed inputs such as the kick gate's pending rule):
-// "F,frame,bassFlux,highFlux,superFlux,b0..b10", "D,frame,g,lag0,lag1,lag2,str0,str1,str2", "C,frame,back,period".
+// "F,frame,bassFlux,highFlux,candidate,b0..b10", "D,frame,g,lag0,lag1,lag2,str0,str1,str2", "C,frame,back,period".
 // Writes DIR/sig.csv (the trace with every call's outputs), DIR/s3.csv (S3's counts) and DIR/tatum.csv (the tatum after
 // each F call), as a harness run's --signals-trace, --s3-dump and --tatum-dump.
 static int rsDriver() {
     static RhythmSignals rs;
+    static HitHistory hits;   // none: the driver feeds no snare frames
     static float scratchA[PatternLockSignal::MAX_BINS], scratchB[PatternLockSignal::MAX_BINS];
     rs.reset();
     char line[2048];
@@ -1548,12 +1192,13 @@ static int rsDriver() {
         }
         const uint32_t frame = static_cast<uint32_t>(v[0]);
         if (kind == 'F' && n == 4 + KickEvidence::NB) {
+            hits.onFrame(frame);
             rs.onFrame(frame, v[1], v[2], v[3], v + 4);
         } else if (kind == 'D' && n == 8) {
             const int lags[3] = {static_cast<int>(v[2]), static_cast<int>(v[3]), static_cast<int>(v[4])};
             rs.onDecision(frame, v[1], lags, v + 5);
         } else if (kind == 'C' && n == 3) {
-            rs.onCycle(frame, v[1], v[2], scratchA, scratchB);
+            rs.onCycle(hits, frame, v[1], v[2], scratchA, scratchB);
         } else {
             std::fprintf(stderr, "rs-driver: bad command: %s", line);
             return 2;
@@ -1630,18 +1275,6 @@ int main(int rawArgc, char** rawArgv) {
             }
             if (std::strncmp(a, "--vote-dump=", 12) == 0) {
                 g_voteDump = eq + 1;
-                continue;
-            }
-            if (std::strncmp(a, "--s3-events=", 12) == 0) {
-                g_s3Events = eq + 1;
-                continue;
-            }
-            if (std::strncmp(a, "--s3-couple-dump=", 17) == 0) {
-                g_s3CoupleDump = eq + 1;
-                continue;
-            }
-            if (std::strncmp(a, "--s3-couple-from=", 17) == 0) {
-                g_s3CoupleFrom = eq + 1;
                 continue;
             }
             if (std::strncmp(a, "--snare-full-dump=", 18) == 0) {
@@ -1742,15 +1375,6 @@ int main(int rawArgc, char** rawArgv) {
                 g_s1Cycle = v[0] - '0';
                 continue;
             }
-            if (std::strncmp(a, "--slot-cache=", 13) == 0) {
-                const char* v = eq + 1;
-                g_slotCache = std::strcmp(v, "off") == 0       ? SlotCache::OFF
-                              : std::strcmp(v, "add") == 0     ? SlotCache::ADD
-                              : std::strcmp(v, "replace") == 0 ? SlotCache::REPLACE
-                                                               : -1;
-                if (g_slotCache < 0) return usage();
-                continue;
-            }
             if (std::strncmp(a, "--verifier-vote=", 16) == 0) {
                 const char* v = eq + 1;
                 g_verifierVote = std::strcmp(v, "off") == 0     ? VerifierVote::OFF
@@ -1770,24 +1394,6 @@ int main(int rawArgc, char** rawArgv) {
                 if (std::strcmp(v, "placebo") == 0) VoteMemory::barScale() = 0.382f;   // plan 5.3g's PLACEBO row
                 continue;
             }
-            if (std::strncmp(a, "--bias-q=", 9) == 0) {
-                const char* v = eq + 1;
-                g_biasQ = std::strcmp(v, "off") == 0   ? PatternBias::OFF
-                          : std::strcmp(v, "q") == 0   ? PatternBias::Q
-                          : std::strcmp(v, "qpb") == 0 ? PatternBias::Q_PB
-                                                       : -1;
-                if (g_biasQ < 0) return usage();
-                continue;
-            }
-            if (std::strncmp(a, "--phase-s5=", 11) == 0) {
-                const char* v = eq + 1;
-                g_phaseS5 = std::strcmp(v, "off") == 0      ? PhaseS5::OFF
-                            : std::strcmp(v, "on") == 0     ? PhaseS5::ON
-                            : std::strcmp(v, "events") == 0 ? PhaseS5::EVENTS
-                                                            : -1;
-                if (g_phaseS5 < 0) return usage();
-                continue;
-            }
             if (std::strncmp(a, "--tatum-period=", 15) == 0) {
                 const char* v = eq + 1;
                 g_tatumPeriod = std::strcmp(v, "off") == 0      ? TatumPeriod::OFF
@@ -1799,14 +1405,6 @@ int main(int rawArgc, char** rawArgv) {
             }
             if (std::strncmp(a, "--tatum-period-dump=", 20) == 0) {
                 g_tatumPeriodDump = eq + 1;
-                continue;
-            }
-            if (std::strncmp(a, "--phase-s5-dump=", 16) == 0) {
-                g_phaseS5Dump = eq + 1;
-                continue;
-            }
-            if (std::strncmp(a, "--slot-dump=", 12) == 0) {
-                g_slotDump = eq + 1;
                 continue;
             }
             if (std::strncmp(a, "--family-filter=", 16) == 0) {
@@ -1828,9 +1426,6 @@ int main(int rawArgc, char** rawArgv) {
             else if (std::strncmp(a, "--no-kick-evidence=", 19) == 0) g_noKickEvidence = v;
             else if (std::strncmp(a, "--no-kick-gate=", 15) == 0) g_noKickGate = v;
             else if (std::strncmp(a, "--no-snare=", 11) == 0) g_noSnare = v;
-            else if (std::strncmp(a, "--pl-lock-off=", 14) == 0) g_plLockOff = v;
-            else if (std::strncmp(a, "--slot-clear-on-switch=", 23) == 0) g_slotClear = v;
-            else if (std::strncmp(a, "--beat-gate-trust=", 18) == 0) g_beatGateTrust = v;
             else if (std::strncmp(a, "--onset-max-frames=", 19) == 0) g_onsetMaxFrames = v;
             else if (std::strncmp(a, "--onset-min-gap=", 16) == 0) g_onsetMinGap = v;
             else if (std::strncmp(a, "--flux-avg-frames=", 18) == 0) g_fluxAvgFrames = v;
@@ -1865,11 +1460,11 @@ int main(int rawArgc, char** rawArgv) {
     FILE* out = std::fopen(argv[2], "w");
     if (!out) { std::perror(argv[2]); return 1; }
     std::fprintf(out, "t_ms,phase,plp_pulse,pulse,onset,beat_count,bpm,period_f,rhythm,frames,level,energy,"
-                      "plp_conf,plp_value,act,periodicity,acf_peak,reliability,nn_agree,"
-                      "source,slot,accent_phase,pattern_len,plp_phase,"
-                      "lock_period,lock_support,agree,agree_lock,rep_pred,rep_n,peakiness,beat_trust,beat_gate,"
+                      "plp_conf,plp_value,act,periodicity,acf_peak,"
+                      "source,accent_phase,pattern_len,plp_phase,"
+                      "lock_period,lock_support,agree,agree_lock,rep_pred,rep_n,"
                       "kick_conf_share,kick_p_db,snare_decided,snare_events,snare_p,"
-                      "slot_resets,pl_lock,pl_hits,pl_n,pl_next,pl_nmask,sync,sync_dph,ver_p,tatum,tatum_ok,agree_t,duck,pump,onsets\n");
+                      "pl_lock,pl_hits,pl_n,pl_next,pl_nmask,sync,sync_dph,ver_p,tatum,tatum_ok,agree_t,duck,pump,onsets\n");
 
     HostTime time;
     HostPdm pdm;
@@ -1901,11 +1496,9 @@ int main(int rawArgc, char** rawArgv) {
     if (g_noRhythmSignals > 0) tracker.rhythmSignalsEnabled = false;
     // the vote's effective mode: without the rhythm signals there is no score, and the vote passes every pick (OFF)
     VoteCheck::mode = tracker.rhythmSignalsEnabled ? tracker.verifierVote : static_cast<uint8_t>(VerifierVote::OFF);
-    if (g_beatGateTrust > 0) tracker.beatGateTrust = true;
     if (g_noKickEvidence > 0) tracker.setKickEvidenceForTest(false);
     if (g_noKickGate > 0) tracker.setKickGateForTest(false);
     if (g_noSnare > 0) tracker.setSnareForTest(false);
-    if (g_plLockOff > 0) tracker.setPatternLockOffForTest(static_cast<int>(g_plLockOff));
     if (g_plFill >= 0) tracker.patternLockFill = g_plFill == 1;
     if (g_snareDump) {
         SnareDump::out = std::fopen(g_snareDump, "w");
@@ -1939,45 +1532,6 @@ int main(int rawArgc, char** rawArgv) {
     }
     SnareDump::tracker = &tracker;
     RhythmSignals::newTrackHook = SnareDump::newTrack;
-    if (g_s3Events) {
-        if (std::strcmp(g_s3Events, "kicks") == 0) RhythmSignals::s3Events = RhythmSignals::S3_KICKS;
-        else if (std::strcmp(g_s3Events, "high") == 0) RhythmSignals::s3Events = RhythmSignals::S3_HIGH;
-        else if (std::strcmp(g_s3Events, "snare") == 0) RhythmSignals::s3Events = RhythmSignals::S3_SNARE;
-        else {
-            std::fprintf(stderr, "--s3-events: kicks, high or snare, not %s\n", g_s3Events);
-            return 2;
-        }
-        if (RhythmSignals::s3Events != RhythmSignals::S3_KICKS && !(g_noKickGate > 0)) {
-            std::fprintf(stderr, "--s3-events=%s needs --no-kick-gate=1: the kick gate's evidence is the kick events'\n",
-                         g_s3Events);
-            return 2;
-        }
-        if (RhythmSignals::s3Events == RhythmSignals::S3_SNARE && g_noSnare > 0) {
-            std::fprintf(stderr, "--s3-events=snare needs the snare score (not --no-snare=1)\n");
-            return 2;
-        }
-    }
-    if (g_s3CoupleDump && g_s3CoupleFrom) {
-        std::fprintf(stderr, "--s3-couple-dump and --s3-couple-from: one run records, another replays\n");
-        return 2;
-    }
-    if (g_s3CoupleDump) {
-        S3Couple::out = std::fopen(g_s3CoupleDump, "w");
-        if (!S3Couple::out) {
-            std::fprintf(stderr, "cannot open %s\n", g_s3CoupleDump);
-            return 2;
-        }
-        SnareDump::coupleOut = S3Couple::out;
-        RhythmSignals::reopenHook = S3Couple::record;
-    }
-    if (g_s3CoupleFrom) {
-        if (!S3Couple::load(g_s3CoupleFrom)) {
-            std::fprintf(stderr, "cannot read %s\n", g_s3CoupleFrom);
-            return 2;
-        }
-        RhythmSignals::reopenHook = S3Couple::replay;
-        RhythmSignals::restartReplay = S3Couple::restart;
-    }
     if (g_voteDump) {
         if (!g_signalsTrace) {
             std::fprintf(stderr, "--vote-dump needs --signals-trace (it is written beside the trace's decisions)\n");
@@ -2225,32 +1779,6 @@ int main(int rawArgc, char** rawArgv) {
         tracker.setCandidateFilterHook(TatumPeriodCheck::snapshot, nullptr);
         tracker.setTatumPeriodHook(TatumPeriodCheck::hook, nullptr);
     }
-    if (g_biasQ > 0) PatternBias::mode() = static_cast<PatternBias::Mode>(g_biasQ);
-    PatternBias::hook = BiasCheck::hook;
-    if (g_phaseS5 > 0) PhaseS5::mode() = static_cast<PhaseS5::Mode>(g_phaseS5);
-    if (g_phaseS5Dump) {
-        PhaseCheck::dump = std::fopen(g_phaseS5Dump, "w");
-        if (!PhaseCheck::dump) {
-            std::fprintf(stderr, "cannot open %s\n", g_phaseS5Dump);
-            return 2;
-        }
-    }
-    PhaseCheck::tracker = &tracker;
-    PhaseS5::hook() = PhaseCheck::hook;
-    if (g_slotClear > 0 && g_slotCache <= SlotCache::OFF) {
-        std::fprintf(stderr, "--slot-clear-on-switch needs --slot-cache=add|replace (plan 5.3d)\n");
-        return 2;
-    }
-    if (g_slotCache > 0) SlotCache::mode() = static_cast<SlotCache::Mode>(g_slotCache);
-    if (g_slotClear > 0) SlotCache::clearOnSwitch() = true;
-    SlotCache::compareHook = SignalsTrace::onSlotCompare;
-    if (g_slotDump) {
-        SignalsTrace::slotOut = std::fopen(g_slotDump, "w");
-        if (!SignalsTrace::slotOut) {
-            std::fprintf(stderr, "cannot open %s\n", g_slotDump);
-            return 2;
-        }
-    }
     if (g_familyFilter && !g_family) {
         std::fprintf(stderr, "--family-filter needs --family\n");
         return 2;
@@ -2343,8 +1871,8 @@ int main(int rawArgc, char** rawArgv) {
         }
         uint32_t frames = tracker.getSpectral().getFrameCount();
         std::fprintf(out, "%.3f,%.5f,%.4f,%.4f,%.4f,%u,%.2f,%.3f,%.4f,%u,%.4f,%.4f,%.4f,%.4f,%.4f,"
-                          "%.4f,%.4f,%.4f,%.4f,%d,%d,%.4f,%d,%.5f,%.3f,%.4f,%.4f,%.4f,%.4f,%.3f,%.4f,%.4f,%.4f,"
-                          "%.4f,%.4f,%u,%u,%.4f,%u,%d,%d,%d,%.3f,%d,%.5f,%.4f,%.5f,%.5f,%.0f,%.4f,%.4f,%.0f,%s\n",
+                          "%.4f,%.4f,%d,%.4f,%d,%.5f,%.3f,%.4f,%.4f,%.4f,%.4f,%.3f,"
+                          "%.4f,%.4f,%u,%u,%.4f,%d,%d,%d,%.3f,%d,%.5f,%.4f,%.5f,%.5f,%.0f,%.4f,%.4f,%.0f,%s\n",
                      time.us / 1000.0, c.phase, c.plpPulse, c.pulse,
                      c.onset, tracker.getBeatCount(),  // delivered (gated) onset, as generators see it
                      tracker.getCurrentBpm(), tracker.getPlpPeriodF(), c.rhythmStrength,
@@ -2353,18 +1881,16 @@ int main(int rawArgc, char** rawArgv) {
                      // pattern at the current phase (bias = 1 + onsetPatternBias * conf * (1 - value)
                      // above conf 0.3), and the picker's activation (#340).
                      tracker.getPlpConfidence(), tracker.getPlpPulseValue(), tracker.getOnsetActivation(),
-                     tracker.getPeriodicityStrength(), tracker.getAcfPeakStrength(), tracker.getPlpReliability(),
-                     tracker.getPlpNNAgreement(), tracker.getPlpBestSource(),
-                     tracker.getActiveSlotId(), tracker.getPlpAccentPhase(), tracker.getPlpPatternLen(),
+                     tracker.getPeriodicityStrength(), tracker.getAcfPeakStrength(), tracker.getPlpBestSource(),
+                     tracker.getPlpAccentPhase(), tracker.getPlpPatternLen(),
                      tracker.getPlpPhase(),
                      rsv(rs.lockPeriod() > 0.0f, rs.lockPeriod()), rsv(rs.hasLockSupport(), rs.lockSupport()),
                      rsv(rs.hasAgree(), rs.agree()), rsv(rs.hasAgreeLock(), rs.agreeLock()),
                      rsv(rs.hasRepPred(), rs.repPred()), rsv(rs.hasRepN(), rs.repN()),
-                     rsv(rs.hasPeakiness(), rs.peakiness()), c.beatTrust, c.beatGate,
                      rsv(rs.kickEvidence().hasConf(), rs.kickEvidence().conf()),
                      rsv(rs.kickEvidence().hasLast(), rs.kickEvidence().lastPDb()),
                      rs.snare().decided(), rs.snare().events(), rsv(rs.snare().hasP(), rs.snare().p()),
-                     static_cast<unsigned>(tracker.getSlotResetCount()), pl.locked() ? 1 : 0, pl.hits(),
+                     pl.locked() ? 1 : 0, pl.hits(),
                      pl.historyLength(), rsv(haveNext, next), pl.predictedCount(),
                      rsv(rs.hasSync(), rs.sync()), rsv(rs.hasSync(), rs.syncPhaseMs()),
                      rsv(rs.hasVerify(), rs.verifyP()), rsv(rs.hasTatum(), rs.tatum()),
@@ -2471,13 +1997,6 @@ int main(int rawArgc, char** rawArgv) {
         std::fprintf(stderr, "[HARNESS] %u pattern lock signal invariant violation(s)\n", g_plViolations);
         return 1;
     }
-    if (PhaseCheck::pending) PhaseCheck::fail("the run ended with an event's phase after missing", 0, 0.0, 1.0);
-    if (PhaseCheck::dump) closeOut(PhaseCheck::dump);
-    if (g_phaseS5 >= 0) PhaseCheck::summary();
-    if (PhaseCheck::violations) {
-        std::fprintf(stderr, "[HARNESS] %u phase-s5 invariant violation(s)\n", PhaseCheck::violations);
-        return 1;
-    }
     VoteCheck::finish();
     if (g_verifierVote >= 0) VoteCheck::summary();
     if (VoteCheck::violations) {
@@ -2490,23 +2009,6 @@ int main(int rawArgc, char** rawArgv) {
         std::fprintf(stderr, "[HARNESS] %u tatum-period invariant violation(s)\n", TatumPeriodCheck::violations);
         return 1;
     }
-    if (g_biasQ >= 0) BiasCheck::summary();
-    if (BiasCheck::violations) {
-        std::fprintf(stderr, "[HARNESS] %u pattern bias invariant violation(s)\n", BiasCheck::violations);
-        return 1;
-    }
-    if (SignalsTrace::slotOut) closeOut(SignalsTrace::slotOut);
-    if (SignalsTrace::slotViolations) {
-        std::fprintf(stderr, "[HARNESS] %u slot cache invariant violation(s)\n", SignalsTrace::slotViolations);
-        return 1;
-    }
-    if (S3Couple::out) closeOut(S3Couple::out);
     if (SignalsTrace::voteOut) closeOut(SignalsTrace::voteOut);
-    if (g_s3CoupleFrom && (S3Couple::nextReopen != S3Couple::reopens.size() ||
-                           S3Couple::nextRestart != S3Couple::restarts.size())) {
-        std::fprintf(stderr, "[S3COUPLE] the run ended with replayed entries left: decisions %zu of %zu, restarts %zu of %zu\n",
-                     S3Couple::nextReopen, S3Couple::reopens.size(), S3Couple::nextRestart, S3Couple::restarts.size());
-        return 1;
-    }
     return 0;
 }

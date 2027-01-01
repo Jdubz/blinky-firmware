@@ -1,10 +1,10 @@
 #pragma once
 // The pattern lock signal's cycles from the host harness, on the labels' clock (docs/COUPLED_RHYTHM_PLAN_2026_12.md
-// 4.27; read by tests/tracker/phase_study.cpp and chip_pl.h, tested by tests/tracker/test_pl_cycles.cpp).
+// 4.27; read by chip_pl.h, tested by tests/tracker/test_pl_cycles.cpp).
 //
 // The harness's --pl-record writes, after each cycle call, the cycle record the chips stream as "plr"
-// (blinky-things/audio/PatternLockSignal.h, writeRecord): [cycle, variant, frame, backQ, pQ, lock, len, "mask",
-// foldLen, "fold", foldLock]. The cycle in force began backQ / 65536 frames before the report frame and lasts
+// (blinky-things/audio/PatternLockSignal.h, writeRecord): [cycle, variant, frame, backQ, pQ, lock, len, "mask"].
+// The cycle in force began backQ / 65536 frames before the report frame and lasts
 // pQ / 65536 frames; its predicted bins are the mask's set bits (byte i's bit k is bin 8 i + k), bin j at j / len of the
 // period from the start.
 //
@@ -21,7 +21,7 @@
 //
 // Must-fail mutants (PLS_MUTANT, built by tests/tracker/test_pl_cycles.sh; 0 in every real build): 1 the lag's sign
 // flipped, 2 bins at j P / (len + 1), 5 the frame clock at the loop's 60 fps, 6 the start at the report frame (back
-// ignored), 12 the fold's cycles placed from the signal's bins. Mutants 3, 4, 7 and 13 are in study_stats.h.
+// ignored). Mutants 3, 4, 7 and 13 are in study_stats.h.
 
 #include <cmath>
 #include <cstdint>
@@ -43,6 +43,7 @@ namespace plc {
 constexpr double FRAMES_PER_S = PLS_MUTANT == 5 ? 60.0 : 62.5;   // RhythmSignals' spectral frame clock
 constexpr double Q16 = 65536.0;                                   // PatternLockSignal::Q
 constexpr double KICK_EVENT_S = 0.0217;   // tests/tracker/harness_lag.py KICK_EVENT_S: the kick events' known lag
+constexpr int SEAM = 3;                   // PatternLockSignal::SEAM: a cycle's bins start this many frames after its accent
 constexpr int MAX_BINS = 264;             // PatternLockSignal::MAX_BINS
 constexpr int SAMPLES_PER_FRAME = 256;    // a spectral frame at 16 kHz
 
@@ -54,14 +55,17 @@ struct Record {
     long long backQ = 0, pQ = 0;
     bool lock = false;
     int len = 0;
-    std::vector<long long> bins;   // the signal's predicted bins, ascending
-    int foldLen = 0;
-    std::vector<long long> foldBins;
-    bool foldLock = false;
+    std::vector<long long> bins;   // the predicted bins, ascending
 
     // The cycle's start and period, frames on the frame clock (frame f ends at f).
     double startFrames() const { return static_cast<double>(frame) - (PLS_MUTANT == 6 ? 0.0 : backQ / Q16); }
     double periodFrames() const { return pQ / Q16; }
+    // The accent, which the lock's estimate and the nudge's places start from, and a bin's place among them.
+    double accentFrames() const { return startFrames() - SEAM; }
+    int placeOf(long long bin, int places, bool wrap = true) const {
+        const int j = static_cast<int>(std::lround((static_cast<double>(bin) / len * periodFrames() + SEAM) / periodFrames() * places));
+        return wrap ? j % places : j;
+    }
 };
 
 // A mask's bins: ceil(n / 8) bytes of lowercase or uppercase hex, byte i's bit k bin 8 i + k; an empty string for
@@ -96,13 +100,12 @@ inline std::vector<long long> maskBins(const std::string& hex, int n) {
 // text there.
 inline Record parseRecordValue(const blinky_scoring::json::Value& v, const std::string& where,
                                const std::string& line) {
-    if (!v.is_array() || v.size() != 11)
-        throw std::runtime_error(where + ": a cycle record must be an array of 11 fields: " + line);
+    if (!v.is_array() || v.size() != 8)
+        throw std::runtime_error(where + ": a cycle record must be an array of 8 fields: " + line);
     const auto& a = v.as_array();
-    for (int i : {0, 1, 2, 3, 4, 5, 6, 8, 10})
+    for (int i : {0, 1, 2, 3, 4, 5, 6})
         if (!a[i].is_int()) throw std::runtime_error(where + ": field " + std::to_string(i) + " not an integer: " + line);
-    if (!a[7].is_string() || !a[9].is_string())
-        throw std::runtime_error(where + ": the masks must be strings: " + line);
+    if (!a[7].is_string()) throw std::runtime_error(where + ": the mask must be a string: " + line);
     auto i64 = [&](int i) { return static_cast<long long>(a[i].as_number()); };
     Record r;
     r.cycle = i64(0);
@@ -110,17 +113,14 @@ inline Record parseRecordValue(const blinky_scoring::json::Value& v, const std::
     r.frame = i64(2);
     r.backQ = i64(3);
     r.pQ = i64(4);
-    const long long lock = i64(5), len = i64(6), flen = i64(8), flock = i64(10);
-    if (r.cycle < 1 || r.frame < 0 || r.pQ <= 0 || lock < 0 || lock > 1 || flock < 0 || flock > 1 || len < 1 ||
-        len > MAX_BINS || flen < 0 || flen > MAX_BINS)
+    const long long lock = i64(5), len = i64(6);
+    if (r.cycle < 1 || r.frame < 0 || r.pQ <= 0 || lock < 0 || lock > 1 || len < 1 ||
+        len > MAX_BINS)
         throw std::runtime_error(where + ": a malformed cycle record: " + line);
     r.lock = lock != 0;
-    r.foldLock = flock != 0;
     r.len = static_cast<int>(len);
-    r.foldLen = static_cast<int>(flen);
     try {
         r.bins = maskBins(a[7].as_string(), r.len);
-        r.foldBins = maskBins(a[9].as_string(), r.foldLen);
     } catch (const std::exception& e) {
         throw std::runtime_error(where + ": " + e.what() + ": " + line);
     }
@@ -191,24 +191,6 @@ inline std::vector<blinky_scoring::Cycle> placeCycles(const std::vector<Record>&
     std::vector<blinky_scoring::Cycle> out;
     out.reserve(recs.size());
     for (const auto& r : recs) out.push_back(placeCycle(r, lagS));
-    return out;
-}
-
-// The chip's fold on the same cycle (the record's reference, plan 4.27): its bins over foldLen (bin j at j / foldLen of
-// the period from the start); a record without a fold (foldLen 0) abstains. chip_pl.h's fold cycles, for the host.
-inline blinky_scoring::Cycle placeFoldCycle(const Record& r, double lagS) {
-    blinky_scoring::Cycle c = placeCycle(r, lagS);
-    const std::vector<long long>& bins = PLS_MUTANT == 12 ? r.bins : r.foldBins;
-    const int n = PLS_MUTANT == 12 ? r.len : r.foldLen;
-    c.times = n > 0 ? blinky_scoring::place(c.start, c.period, bins, n) : std::vector<double>{};
-    c.nb = n;
-    return c;
-}
-
-inline std::vector<blinky_scoring::Cycle> placeFoldCycles(const std::vector<Record>& recs, double lagS) {
-    std::vector<blinky_scoring::Cycle> out;
-    out.reserve(recs.size());
-    for (const auto& r : recs) out.push_back(placeFoldCycle(r, lagS));
     return out;
 }
 

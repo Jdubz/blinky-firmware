@@ -385,12 +385,48 @@ def _finish_808(tr: Track) -> None:
     tr.truth.others["bass"] = sorted(tr.truth.others.get("bass", []) + bass)
 
 
+ROOM_RMS = 0.05   # the room's pink noise under a mix whose kick peaks near 1
+
+
+def room(tr: Track, seed: int = 0) -> Track:
+    """A scene the hit score (SnareScore::pHit, fitted on real tracks) can read: the kick with a noise layer on it (0.5-
+    7.9 kHz), over quiet pink noise. The score normalises each feature over the track's own candidates, so identical bare
+    hits in digital silence all score near 0 (A1's kicks 0.0001, its hats 0.002): the pattern lock then predicts the
+    hats and never locks. Here a kick scores about 0.7. For the tests of what reads the pattern. Its own generator, so
+    every other sound stays as it was. Call before the hits are placed."""
+    rng = np.random.default_rng([seed, 19])
+    k = kick(rng)
+    tr.sounds["K"] = k + 0.35 * band_noise(rng, len(k), 500.0, 7900.0) * np.exp(-np.arange(len(k)) / SR / 0.05)
+    tr.x += ROOM_RMS * pink(len(tr.x), rng)
+    return tr
+
+
+def ghost_hats(seconds: float = 60.0) -> Track:
+    """A1 in a room (room) plus off-pattern ghost hats: two per bar on odd 16ths (A1's hats are on the off-beat 8ths), at
+    levels spread over 30 dB. On A1 itself the bias changes nothing: every onset is far from the picker's threshold, so
+    the bias's at most 1.3x delta can't move it. Graded ghosts put some onsets inside that band, off the pattern, where
+    the bias is meant to act."""
+    tr = room(Track(seconds, seed=0))
+    tr.bars(FOUR_FLOOR, 128, 0.0, 32)
+    rng = np.random.default_rng(5)
+    step = 60 / 128 / 4
+    for b in range(32):
+        for s in rng.choice([1, 3, 5, 7, 9, 11, 13, 15], 2, replace=False):
+            tr.hit("H", b * 16 * step + s * step, float(10 ** rng.uniform(-1.5, 0.0)))
+    return tr
+
+
 def scenario(name: str, seed: int = 0, solo: str | None = None) -> tuple[np.ndarray, Truth]:
     """A1..A17, A2d, A12p, A12h, A13h and A15c of the plan's sections 3.2, 4.15, 4.25, 4.26 and 11, and "steady:<bpm>" (A1's pattern at any tempo, 60 s). solo: render only
-    these classes (comma-separated Track keys, e.g. "S" or "H,N"); the truth is the full scenario's."""
+    these classes (comma-separated Track keys, e.g. "S" or "H,N"); the truth is the full scenario's. "<name>+room": the scenario in
+    a room (room)."""
+    name, _, layer = name.partition("+")
+    if layer not in ("", "room"):
+        raise ValueError(f"unknown layer {layer}")
 
     def Track(seconds, seed_):  # noqa: N802 (the scenarios below read as before)
-        return _Track(seconds, seed_, solo)
+        t = _Track(seconds, seed_, solo)
+        return room(t, seed_) if layer else t
 
     if name.startswith("steady:"):
         bpm = float(name.split(":", 1)[1])

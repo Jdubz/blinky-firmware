@@ -121,9 +121,6 @@ FPS_SPECTRAL = 62.5
 TOL = 0.04
 
 
-PEAK_MIN = 0.5
-
-
 # T3's offset at the known lag: none (owner, 2026-12-05; plan section 6). The predictions reach the label clock by the
 # run's known detection lag (harness_lag), and D3 explained what the +-100 ms search used to absorb: on the tracker's
 # own cycles the median residual is 0.0 ms (plan section 9). The search's one visible effect was a false maximum
@@ -138,11 +135,11 @@ OFFSET_SEARCH_S = np.arange(-0.100, 0.1001, 0.004)   # the cross-check's grid (t
 NULL_DRAWS = 20
 
 
-ROW_SIGNALS = ["plp_conf", "rhythm", "periodicity", "acf_peak", "reliability", "nn_agree"]  # beatStability retired (phase 1)
+ROW_SIGNALS = ["plp_conf", "rhythm", "periodicity", "acf_peak"]  # beatStability retired (phase 1)
 
 
 # The firmware's coupled-rhythm signals (plan phase 3), when the harness writes them.
-FW_SIGNALS = ["lock_support", "agree", "agree_lock", "rep_pred", "rep_n", "fw_peakiness", "beat_trust"]
+FW_SIGNALS = ["lock_support", "agree", "agree_lock", "rep_pred", "rep_n"]
 
 
 def read_patterns(path: Path) -> list[tuple[float, float, np.ndarray]]:
@@ -173,6 +170,7 @@ class TrackerCycle(NamedTuple):
     period_f: float
     pattern: np.ndarray
     decisions: int = 0
+    bins: np.ndarray | None = None   # the lock's predictions, shares of the cycle from its start (--pl-dump); None: not read
 
     @property
     def start(self) -> float:
@@ -191,7 +189,7 @@ def report_start(frame: float, back: float) -> float:
     return (frame - back) / FPS_SPECTRAL
 
 
-def tracker_cycles(sig_path: Path) -> list[TrackerCycle]:
+def tracker_cycles(sig_path: Path, pl_path: Path | None = None) -> list[TrackerCycle]:
     """T3's cycles: the tracker's cycle reports in a --signals-trace, in order, each with the pattern it held at the
     report (the P call immediately before its C call; none, an empty pattern, when the tracker had no pattern yet).
 
@@ -199,7 +197,8 @@ def tracker_cycles(sig_path: Path) -> list[TrackerCycle]:
     phase falls by more than 0.5, so it misses forward corrections near half a cycle and adds the re-crossing after a
     backward one. Why the pattern at the report: that is the prediction the tracker makes for the cycle as it starts
     it (the pattern bias reads it from that frame on until the next analysis, and the chip's fold peakiness is taken
-    from it), and it uses nothing after the start. A later pattern would score a prediction made with hindsight."""
+    from it), and it uses nothing after the start. A later pattern would score a prediction made with hindsight.
+    pl_path: the same run's --pl-dump, for the bins the lock predicts (T3 needs them)."""
     out, nd, pat = [], 0, None
     with open(sig_path) as fh:
         for line in fh:
@@ -211,29 +210,34 @@ def tracker_cycles(sig_path: Path) -> list[TrackerCycle]:
             elif kind == "D,":
                 nd += 1
             pat = (np.array([float(x) for x in line.split("|", 1)[0].split(",")[1:]]) if kind == "P," else None)
-    return out
+    if pl_path is None:
+        return out
+    bins = lock_bins(pl_path)
+    if [f for f, _ in bins] != [c.frame for c in out]:
+        raise ValueError(f"{pl_path}: not the same cycle reports as {sig_path}")
+    return [c._replace(bins=(t - c.start) / c.period_s) for c, (_, t) in zip(out, bins)]
 
 
 def cycle_predictions(cycles: list[TrackerCycle]) -> list[tuple[float, float, np.ndarray]]:
-    """The one placement of a T3 prediction (T3 and its horizons come through here): per tracker cycle (start s,
-    period s, the times it predicts in its own cycle), on the harness clock. A cycle predicts its own pattern's peaks
-    (local maxima >= PEAK_MIN) at bin / bins of the cycle from its start."""
-    if any(not isinstance(c, TrackerCycle) for c in cycles):
-        raise TypeError("T3's cycles are the tracker's reports (tracker_cycles), not pattern-dump wraps")
-    return [(c.start, c.period_s, place(c.start, c.period_s, peaks(c.pattern), len(c.pattern))) for c in cycles]
+    """T3's predictions (T3 and its horizons come through here): per tracker cycle (start s, period s, the times it
+    predicts), on the harness clock: the chip's own predicted bins (the pattern lock's mask, --pl-dump), placed by
+    lock_bins. Read, not worked out again from the pattern: the lock folds the bar's bins onto
+    the cycle's circle, and a second copy of that rule here counted a beat at a cycle's end twice (2026-12-31)."""
+    if any(not isinstance(c, TrackerCycle) or c.bins is None for c in cycles):
+        raise TypeError("T3's cycles are the tracker's reports with the lock's bins (tracker_cycles with a --pl-dump)")
+    return [(c.start, c.period_s, c.start + c.bins * c.period_s) for c in cycles]
 
 
-def place(start: float, period_s: float, bins, nb: int) -> np.ndarray:
-    """Predicted bins of a cycle as times: bin b of nb sits b / nb of the period after the start (bin 0 = the start,
-    the accent). The one placement every T3 uses (cycle_predictions)."""
-    return start + np.asarray(bins, float) / max(1, nb) * period_s
-
-
-def peaks(pat: np.ndarray, min_peak: float = PEAK_MIN) -> np.ndarray:
-    if len(pat) < 3:
-        return np.zeros(0, int)
-    left, right = np.roll(pat, 1), np.roll(pat, -1)
-    return np.flatnonzero((pat >= left) & (pat > right) & (pat >= min_peak))
+def lock_bins(pl_path: Path) -> list[tuple[int, np.ndarray]]:
+    """Every line of a --pl-dump: the report's frame and the times (s, harness clock) its cycle predicts. Its bins start
+    after the accent (PatternLockSignal::SEAM), so the dump's own start places them, not the tracker's."""
+    out = []
+    for line in Path(pl_path).read_text().splitlines():
+        head, bins = line.split("|")
+        h = head.split(",")
+        b = np.array([int(b) for b in bins.split(",") if b], float)
+        out.append((int(h[0]), report_start(int(h[0]), float(h[1])) + b / int(h[3]) * float(h[2]) / FPS_SPECTRAL))
+    return out
 
 
 def pair_index(ref: np.ndarray, est: np.ndarray, tol: float) -> list[tuple[int, int]]:
@@ -475,9 +479,8 @@ def score_windows(rows: np.ndarray, cycles: list[TrackerCycle], kicks: np.ndarra
     sig_rows = {s: rows[s] for s in ROW_SIGNALS}
     names = rows.dtype.names or ()
     for s_ in FW_SIGNALS:
-        col = "peakiness" if s_ == "fw_peakiness" else s_
-        if col in names:
-            sig_rows[s_] = rows[col]
+        if s_ in names:
+            sig_rows[s_] = rows[s_]
     lock_ok = None
     if "lock_period" in names:
         # nan before the firmware's first lock (lock_period 0): no lock yet is not a wrong lock
@@ -489,7 +492,6 @@ def score_windows(rows: np.ndarray, cycles: list[TrackerCycle], kicks: np.ndarra
         lock_ok[np.isfinite(lp)] = hit[np.isfinite(lp)]
     per = rows["periodicity"]
     sig_rows["presence"] = np.where(per > 1e-6, rows["rhythm"] / np.maximum(per, 1e-6), np.nan)
-    sig_rows["slot_active"] = (rows["slot"] >= 0).astype(float)
     pat_t = np.array([c[0] - lag for c in placed]) if placed else np.zeros(0)
     pat_peaky = np.array([1.0 - float(c.pattern.mean()) if len(c.pattern) else np.nan for c in cycles])
 
@@ -557,8 +559,8 @@ def parse_trace(path):
         parts = head.split(",")
         kind, ins = parts[0], [float(x) for x in parts[1:]]
         o = tail.split(",")
-        outs = (float(o[0]), int(o[1]), float(o[2]), float(o[3]), float(o[4]), float(o[5]), float(o[6]), float(o[7]),
-                int(o[8]), int(o[9]), float(o[10]), int(o[11]))
+        outs = (float(o[0]), int(o[1]), float(o[2]), float(o[3]), float(o[4]), float(o[5]), float(o[6]),
+                int(o[7]), int(o[8]), int(o[9]))
         out.append((kind, ins, outs))
     return out
 
@@ -567,7 +569,7 @@ def parse_trace(path):
 
 
 # trace output columns (parse_trace)
-O_L, O_LOCKED, O_SUP, O_AGREE, O_AGREE_L, O_REP, O_REPN, O_PEAK, O_SW, O_KICKS, O_TRUST, O_HIGHS = range(12)
+O_L, O_LOCKED, O_SUP, O_AGREE, O_AGREE_L, O_REP, O_REPN, O_SW, O_KICKS, O_HIGHS = range(10)
 
 
 @dataclass
@@ -598,10 +600,10 @@ def harness(exe: str, pcm: Path, d: Path, extra=(), fps: float = 60.0, seed: int
     """Run the harness with every dump this module reads; returns the file paths. seed: the harness's loop-jitter
     seed (1 unless a study measures run to run)."""
     d.mkdir(parents=True, exist_ok=True)
-    f = {k: d / f"{k}.csv" for k in ("rows", "pat", "frames", "acf", "sig")}
+    f = {k: d / f"{k}.csv" for k in ("rows", "pat", "frames", "acf", "sig", "pl")}
     subprocess.run([exe, str(pcm), str(f["rows"]), str(fps), "0.25", str(seed), f"--pattern-dump={f['pat']}",
                     f"--frame-features={f['frames']}", f"--acf-trace={f['acf']}", f"--signals-trace={f['sig']}",
-                    PICKER_ONLY, *extra], check=True)
+                    f"--pl-dump={f['pl']}", PICKER_ONLY, *extra], check=True)
     return f
 
 
@@ -610,10 +612,10 @@ def load(files: dict[str, Path]) -> Run:
                frames=np.genfromtxt(files["frames"], delimiter=",", names=True),
                acf=np.atleast_1d(np.genfromtxt(files["acf"], delimiter=",", names=True)),
                pats=read_patterns(files["pat"]), rows_path=files["rows"], files=dict(files),
-               cycles=tracker_cycles(files["sig"]), decisions=kick_decisions(files["sig"]))
+               cycles=tracker_cycles(files["sig"], files["pl"]), decisions=kick_decisions(files["sig"]))
 
 
-KE_AT = 12   # the kick evidence's 8 trace fields follow the 12 outputs: decided total, ..., event frame, P, n, kick
+KE_AT = 10   # the kick evidence's 8 trace fields follow the 10 outputs: decided total, ..., event frame, P, n, kick
 
 
 def kick_decisions(sig: Path) -> list[tuple[int, int, bool]]:
@@ -660,34 +662,40 @@ def _f_lines(path: Path) -> list[str]:
     return [ln for ln in path.read_text().splitlines() if ln.startswith("F")]
 
 
-PRE_EXISTING_COLUMNS = 24   # t_ms .. plp_phase; the signal columns follow
+# What shows the pattern lock's pattern, its lock or its evidence (the one pattern, 2026-12-31), by design changed by
+# every signal that feeds the lock. The picks read it too, as their bias: the L4 checks run with the bias at 0, so that
+# everything else, the picks included, must be byte-identical.
+PATTERN_COLUMNS = ("plp_pulse", "plp_value", "plp_conf", "pattern_len", "sync", "sync_dph",
+                   "pl_lock", "pl_hits", "pl_n", "pl_next", "pl_nmask")
+L4_BIAS = "--onset-pattern-bias=0"
+SIGNAL_COLUMNS_FROM = "lock_period"   # the first of RhythmSignals' own columns
 
 
 def l4_check(on: dict[str, Path], off: dict[str, Path]) -> dict:
-    """L4 (plan 3.1): with RhythmSignals switched off (--no-rhythm-signals=1) every pre-existing output is
-    byte-identical: the harness rows' first 24 columns, the pattern dump, the frame dump and the acf trace."""
-    def prefix(path):  # noqa: E306
-        return [",".join(line.split(",")[:PRE_EXISTING_COLUMNS]) for line in path.read_text().splitlines()]
-    out = {"rows_identical": prefix(on["rows"]) == prefix(off["rows"])}
-    for k in ("pat", "frames", "acf"):
+    """L4 (plan 3.1): with RhythmSignals switched off (--no-rhythm-signals=1) and the bias at 0 (L4_BIAS) every output
+    that isn't RhythmSignals' or the pattern's is byte-identical: the harness rows' columns before its own, without
+    PATTERN_COLUMNS, the frame dump (the picks included) and the acf trace."""
+    def kept(path):  # noqa: E306
+        head = path.read_text().split("\n", 1)[0].split(",")
+        return rows_without(path, {*PATTERN_COLUMNS, *head[head.index(SIGNAL_COLUMNS_FROM):]})
+    out = {"rows_identical": kept(on["rows"]) == kept(off["rows"])}
+    for k in ("frames", "acf"):
         out[f"{k}_identical"] = on[k].read_bytes() == off[k].read_bytes()
-    out["rows"] = len(prefix(on["rows"]))
+    out["rows"] = len(kept(on["rows"]))
     return out
 
 
-# The kick gate's L4 (plan 4.25, owner 2026-12-06): what it may change, and nothing else. S3's outputs (repPred, repN),
-# the trust Q that reads repPred (reported; the LEDs read it only with beatgatetrust on, off by default). The trace's
-# first fields are (L, locked, support, agree, agree_lock, rep_pred, rep_n, peakiness, switches, kick_total, trust,
-# high_total). (The pattern-sequence table and the cycle choice, which read S3 too, were removed 2026-12-08.)
+# The kick gate's L4 (plan 4.25, owner 2026-12-06): what it may change, and nothing else: S3's outputs (repPred, repN).
+# The trace's first fields are (L, locked, support, agree, agree_lock, rep_pred, rep_n, switches, kick_total, high_total).
 # The pattern lock signal's columns (plan 4.27, reported only): it folds and checks the gated kick events, so the
 # gate and the kick evidence that feeds it change them by design. Nothing reads them.
 PL_COLUMNS = ("pl_lock", "pl_hits", "pl_n", "pl_next", "pl_nmask")
 
 
-GATE_COLUMNS = ("rep_pred", "rep_n", "beat_trust", *PL_COLUMNS)
+GATE_COLUMNS = ("rep_pred", "rep_n", *PL_COLUMNS)
 
 
-GATE_TRACE = frozenset({5, 6, 10})
+GATE_TRACE = frozenset({5, 6})
 
 
 def gate_l4_check(on: dict[str, Path], off: dict[str, Path]) -> dict:
@@ -768,12 +776,13 @@ def ke_fields(sig: Path) -> list[tuple]:
 
 def ke_l4_check(on: dict[str, Path], off: dict[str, Path], dumps: tuple | None = None) -> dict:
     """With the kick evidence off (--no-kick-evidence=1) every other output is byte-identical: the harness rows
-    without its 2 columns and the pattern lock signal's (plan 4.27: it reads the gated kick events), the trace without
-    its 8 fields (inputs included), the pattern, frame and acf dumps, and any (on, off) dump pairs given."""
+    without its 2 columns and the pattern's (the lock reads the gated kick events), the trace without its 8 fields and
+    the pattern's (inputs included), the pattern, frame and acf dumps, and any (on, off) dump pairs given. Runs at
+    L4_BIAS: the bias reads the lock."""
     def rows(path):  # noqa: E306
         lines = Path(path).read_text().splitlines()
         head = lines[0].split(",")
-        keep = [i for i, c in enumerate(head) if c not in KE_COLUMNS + PL_COLUMNS]   # the lock reads gated kicks
+        keep = [i for i, c in enumerate(head) if c not in KE_COLUMNS + PATTERN_COLUMNS]
         return [",".join(ln.split(",")[i] for i in keep) for ln in lines]
 
     def trace(path):  # noqa: E306
@@ -781,7 +790,8 @@ def ke_l4_check(on: dict[str, Path], off: dict[str, Path], dumps: tuple | None =
         for ln in Path(path).read_text().splitlines():
             head, tail = ln.split("|")
             t = tail.split(",")
-            out.append(head + "|" + ",".join(t[:KE_AT] + t[KE_AT + KE_N:]))
+            t = t[:KE_AT] + t[KE_AT + KE_N:]
+            out.append(head + "|" + ",".join(t))
         return out
     r = {"rows_identical": rows(on["rows"]) == rows(off["rows"]),
          "trace_identical": trace(on["sig"]) == trace(off["sig"])}
@@ -859,12 +869,18 @@ def rows_without(path: Path, drop=SNARE_COLUMNS) -> list[str]:
     return [",".join(ln.split(",")[i] for i in keep) for ln in lines]
 
 
+def trace_without_pattern(path: Path) -> list[str]:
+    """The signals trace without what shows the pattern: its P lines (a cycle with a pattern)."""
+    return [ln for ln in Path(path).read_text().splitlines() if not ln.startswith("P")]
+
+
 def snare_l4_check(on: dict[str, Path], off: dict[str, Path], also=()) -> dict:
-    """L4: with the snare score off (--no-snare=1) the harness rows without the snare columns and the pattern
-    lock's (it weighs its candidates by the score), and every other file
-    both runs wrote (pairs in `also`), are byte-identical; the score ran in one run and not in the other."""
-    drop = (*SNARE_COLUMNS, *PL_COLUMNS)
-    out = {"rows_identical": rows_without(on["rows"], drop) == rows_without(off["rows"], drop)}
+    """L4: with the snare score off (--no-snare=1; no scored candidate, so no pattern) and the bias at 0 (L4_BIAS) the
+    harness rows without the snare columns and the pattern's, the signals trace without the pattern's, and every other
+    file both runs wrote (pairs in `also`), are byte-identical; the score ran in one run and not in the other."""
+    drop = (*SNARE_COLUMNS, *PATTERN_COLUMNS)
+    out = {"rows_identical": rows_without(on["rows"], drop) == rows_without(off["rows"], drop),
+           "trace_identical": trace_without_pattern(on["sig"]) == trace_without_pattern(off["sig"])}
     for k, (a, b) in enumerate(also):
         out[f"also{k}_identical"] = Path(a).read_bytes() == Path(b).read_bytes()
     ron, roff = np.genfromtxt(on["rows"], delimiter=",", names=True), np.genfromtxt(off["rows"], delimiter=",", names=True)
@@ -970,22 +986,12 @@ def same_bytes(a: Path, b: Path) -> bool:
     return Path(a).read_bytes() == Path(b).read_bytes()
 
 
-def base_args(d: Path) -> tuple[list[str], dict]:
-    """The S3 switches' base harness options with their dump paths under d, and those paths by name: S2's vote per
-    decision and S3's couplings to S1 and the snare score (--s3-couple-from replays them)."""
-    p = {"s3": d / "s3dump.csv", "snare": d / "snare.csv", "phase_trace": d / "phase.csv", "pl": d / "pl.csv",
-         "vote": d / "vote.csv", "couple": d / "couple.txt", "pump": d / "pump.csv"}
-    return ([f"--s3-dump={p['s3']}", f"--snare-dump={p['snare']}", f"--phase-trace={p['phase_trace']}",
-             f"--pl-dump={p['pl']}", "--frame-features-exact=1", f"--vote-dump={p['vote']}",
-             f"--s3-couple-dump={p['couple']}", f"--pumping-dump={p['pump']}"], p)
-
-
 # --- the phase trace -----------------------------------------------------------------------------------------------------
 
 
 def read_phase_trace(path: Path) -> list[tuple]:
     """--phase-trace lines in order: ("F", frame, phase, periodF, kicks), ("D", frame, target, periodF, jump),
-    ("A", frame, bin0, rotated, pattern), ("S", frame, pattern)."""
+    ("A", frame, bin0, frames, pattern)."""
     out = []
     for line in Path(path).read_text().splitlines():
         v = line.split(",")
@@ -996,10 +1002,7 @@ def read_phase_trace(path: Path) -> list[tuple]:
             out.append(("D", f, float(v[2]), float(v[3]), float(v[4]) != 0.0))
         elif k == "A":
             n = int(v[4])
-            out.append(("A", f, float(v[2]), float(v[3]) != 0.0, np.array(v[5:5 + n], float)))
-        elif k == "S":
-            n = int(v[2])
-            out.append(("S", f, np.array(v[3:3 + n], float)))
+            out.append(("A", f, float(v[2]), float(v[3]), np.array(v[5:5 + n], float)))
         else:
             raise ValueError(f"unknown phase-trace line: {line[:40]}")
     return out
@@ -1009,32 +1012,25 @@ def read_phase_trace(path: Path) -> list[tuple]:
 
 
 def pattern_check(run: Run, phase: list) -> dict:
-    """At each of today's cycle calls (frame f), the phase trace's pattern then (its last A or S line stamped before f)
-    against the signals trace's P call before the C call (before the first analysis, the tracker's initial pattern: all
-    zeros): {"cycles", "mismatches", "first"}."""
-    k = 0
-    timeline = [(r[1], r[4] if r[0] == "A" else r[2]) for r in phase if r[0] in ("A", "S")]
-    cur = None             # before the first analysis the tracker holds its initial pattern, all zeros (no peaks)
-    want, prev = [], None
+    """The phase trace's patterns (its A lines, in order) against the signals trace's: each P call and the C call of the
+    same cycle. An A line is right when its pattern is the P call's, its bin 0 the cycle's start (frame - back) and its
+    frames a whole number of the cycle's periods: {"cycles", "patterns", "mismatches", "first"}."""
+    want, prev, cycles = [], None, 0
     for kind, ins, _ in run.trace:
-        if kind == "P":
-            prev = np.asarray(ins, float)
-        elif kind == "C":
-            want.append((int(ins[0]), prev if prev is not None else np.zeros(0)))
-            prev = None
-        else:
-            prev = None
-    bad, first = 0, None
-    for f, p in want:
-        while k < len(timeline) and timeline[k][0] < f:
-            cur = timeline[k][1]
-            k += 1
-        same = (not np.any(p)) if cur is None else (len(cur) == len(p) and np.array_equal(np.float32(cur), np.float32(p)))
-        if not same:
+        if kind == "C":
+            cycles += 1
+            if prev is not None:
+                want.append((ins[0] - ins[1], ins[2], prev))
+        prev = np.asarray(ins, float) if kind == "P" else None
+    got = [r for r in phase if r[0] == "A"]
+    bad, first = abs(len(want) - len(got)), None
+    for (start, period, p), (_, f, bin0, frames, q) in zip(want, got):
+        n = round(frames / period)
+        if not (len(p) == len(q) and np.array_equal(np.float32(p), np.float32(q)) and abs(bin0 - start) < 1e-3
+                and n >= 1 and abs(frames - n * period) < 1e-2):
             bad += 1
-            if first is None:
-                first = f
-    return {"cycles": len(want), "mismatches": bad, "first": first}
+            first = f if first is None else first
+    return {"cycles": cycles, "patterns": len(got), "mismatches": bad, "first": first}
 
 
 # --- the hi-hat grid's harness runs (--tatum-filter) ---------------------------------------------------------------------
@@ -1244,26 +1240,21 @@ class Series:
     highs: np.ndarray            # high-band event times (s)
     dec: list                    # per decision: (t, g, L, locked, agree, agree_lock, switches)
     cyc: list                    # per cycle scored: (cycle start t, repPred or nan, repN or nan, switches, period)
-    peak: list                   # per cycle start: (t, peakiness or nan, pattern length)
 
 
 def series(run: Run) -> Series:
     t = run.frames["t"].astype(float)
-    dec, cyc, peak = [], [], []
-    plen, last_peak = 0, math.nan
+    dec, cyc = [], []
     prev_c = None
     for kind, ins, o in run.trace:
         if kind == "D":
             dec.append((ins[0] / FPS, ins[1], o[O_L], bool(o[O_LOCKED]), o[O_AGREE], o[O_AGREE_L], o[O_SW]))
-        elif kind == "P":
-            plen, last_peak = len(ins), o[O_PEAK]
         elif kind == "C":
-            peak.append((ins[0] / FPS, last_peak, plen))
             if prev_c is not None:
                 cyc.append(((prev_c[0] - prev_c[1]) / FPS, o[O_REP], o[O_REPN], o[O_SW], prev_c[2]))
             prev_c = (ins[0], ins[1], ins[2])
     return Series(kicks=t[fw_event_rows(run, O_KICKS)], highs=t[fw_event_rows(run, O_HIGHS)],
-                  dec=dec, cyc=cyc, peak=peak)
+                  dec=dec, cyc=cyc)
 
 
 class Fail(AssertionError):
@@ -1499,16 +1490,3 @@ def check_no_reset_at_fills(cyc: list, fills_s: list[float], bar_s: float, excus
     out = {"fills": len(fills_s), "drops (fill, cycle, repN, next repN, switches)": bad[:5]}
     _need(not bad, f"S3 counts fell at a fill: {out}")
     return out
-
-
-def check_peakiness(peak: list, after_s: float, lo: float) -> dict:
-    """Fold peakiness at each cycle start: always in its known range [0, 1 - 1/len] (plan 4.10 L1: a single spike is
-    1 - 1/len, a flat pattern 0), and on steady four-on-the-floor (A1) at least `lo` once the fold has built up."""
-    vals = [(round(t, 2), v, n) for t, v, n in peak if not math.isnan(v) and n > 0]
-    out_of_range = [x for x in vals if not (0.0 <= x[1] <= 1.0 - 1.0 / x[2] + 1e-6)]
-    late = [v for t, v, _ in vals if t >= after_s]
-    out = {"n": len(vals), "out_of_range": out_of_range[:5], "late_min": round(min(late, default=math.nan), 3)}
-    _need(not out_of_range, f"peakiness outside [0, 1 - 1/len]: {out}")
-    _need(late and min(late) >= lo, f"peakiness below {lo} on steady material: {out}")
-    return out
-

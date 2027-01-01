@@ -4,6 +4,7 @@
 
 #include <Preferences.h>
 #include <nvs.h>
+#include "BlobPrefix.h"
 #include "../../config/ConfigStorage.h"
 #include "../../inputs/SerialConsole.h"
 
@@ -70,8 +71,13 @@ bool ConfigBackend::ready() { return flashOk; }
 
 size_t ConfigBackend::load(uint8_t* buf, size_t n) {
     if (!flashOk) return 0;
-    if (prefs.getBytesLength(NVS_KEY) == 0) return 0;
-    return prefs.getBytes(NVS_KEY, buf, n);
+    const size_t len = prefs.getBytesLength(NVS_KEY);
+    const size_t got = readBlobPrefix(prefs, NVS_KEY, buf, n);
+    if (len > 0 && got == 0) {
+        BLINKY_SERIAL.print(F("[ERROR] NVS: the stored config can't be read, bytes="));
+        BLINKY_SERIAL.println(static_cast<uint32_t>(len));
+    }
+    return got;
 }
 
 void ConfigBackend::reportLoaded(const char* deviceName, bool deviceValid) {
@@ -98,7 +104,7 @@ bool ConfigBackend::write(const uint8_t* d, size_t n) {
 int ConfigBackend::readCopy(int i, uint8_t* buf, size_t n) {
     (void)i;
     memset(buf, 0, n);
-    return static_cast<int>(prefs.getBytes(NVS_KEY, buf, n));
+    return static_cast<int>(readBlobPrefix(prefs, NVS_KEY, buf, n));
 }
 
 void ConfigBackend::printStatus(Print& out) {

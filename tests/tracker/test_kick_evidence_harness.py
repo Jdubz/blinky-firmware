@@ -53,10 +53,11 @@ def runs(name, tmp_path_factory, level_db: float = S.DEVICE_LEVEL_DB):
         # Both runs with the kick gate off (plan 4.25, 2026-12-06): S3 reads the kick evidence
         # through the gate, so its L4 is "nothing else changes" with the gate's reading of it removed; the gate's own L4
         # is test_kick_gate_harness.py. The kick evidence's own outputs don't depend on the gate.
-        on = G.harness(EXE, p, tmp / "on", [f"--s3-dump={dumps[0]}", "--no-kick-gate=1"])
+        on = G.harness(EXE, p, tmp / "on", [f"--s3-dump={dumps[0]}", "--no-kick-gate=1", G.L4_BIAS])
         off = None
         if level_db == S.DEVICE_LEVEL_DB:
-            off = G.harness(EXE, p, tmp / "off", ["--no-kick-evidence=1", f"--s3-dump={dumps[1]}", "--no-kick-gate=1"])
+            off = G.harness(EXE, p, tmp / "off", ["--no-kick-evidence=1", f"--s3-dump={dumps[1]}", "--no-kick-gate=1",
+                                                 G.L4_BIAS])
         _cache[key] = (on, off, dumps, truth)
     return _cache[key]
 
@@ -113,17 +114,10 @@ def test_kick_evidence_off_changes_nothing_else(name, tmp_path_factory):
 
 @pytest.fixture(scope="module")
 def ghosts(tmp_path_factory):
-    """A1 plus graded off-pattern ghost hats (test_rhythm_harness.ghosts' construction), where the bias moves picks."""
+    """synth.ghost_hats, where the bias moves picks."""
     tmp = tmp_path_factory.mktemp("ke_ghosts")
-    tr = S.Track(60, seed=0)
-    tr.bars(S.FOUR_FLOOR, 128, 0.0, 32)
-    rng = np.random.default_rng(5)
-    step = 60 / 128 / 4
-    for b in range(32):
-        for s in rng.choice([1, 3, 5, 7, 9, 11, 13, 15], 2, replace=False):
-            tr.hit("H", b * 16 * step + s * step, float(10 ** rng.uniform(-1.5, 0.0)))
     p = tmp / "in.pcm"
-    tr.render().tofile(p)
+    S.ghost_hats().render().tofile(p)
     base = G.harness(EXE, p, tmp / "base", ["--onset-pattern-bias=0.3"])
     bias0 = G.harness(EXE, p, tmp / "bias0", ["--onset-pattern-bias=0"])
     return base, bias0

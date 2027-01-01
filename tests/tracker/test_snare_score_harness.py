@@ -51,9 +51,9 @@ def runs(name, tmp_path_factory):
         p, truth = pcm_of(name, tmp)
         on = G.snare_harness(EXE, p, tmp / "on", ["--onset-pattern-bias=0.3"])
         b0 = G.snare_harness(EXE, p, tmp / "b0", ["--onset-pattern-bias=0"])
-        # L4: the pattern lock weighs its candidates by the score, so its columns follow it; everything else must not
-        xon = G.harness(EXE, p, tmp / "xon", ["--onset-pattern-bias=0.3"])
-        xoff = G.harness(EXE, p, tmp / "xoff", ["--onset-pattern-bias=0.3", "--no-snare=1"])
+        # L4: the pattern lock weighs its candidates by the score, so the pattern follows it; everything else must not
+        xon = G.harness(EXE, p, tmp / "xon", [G.L4_BIAS])
+        xoff = G.harness(EXE, p, tmp / "xoff", [G.L4_BIAS, "--no-snare=1"])
         _cache[name] = (on, b0, xon, xoff, truth)
     return _cache[name]
 
@@ -79,7 +79,7 @@ def test_r3_is_not_vacuous(tmp_path_factory):
 @pytest.mark.parametrize("name", ALL)
 def test_score_off_changes_nothing_else(name, tmp_path_factory):
     _, _, xon, xoff, _ = runs(name, tmp_path_factory)
-    also = [(xon[k], xoff[k]) for k in ("pat", "frames", "acf", "sig")]
+    also = [(xon[k], xoff[k]) for k in ("frames", "acf")]
     r = G.snare_l4_check(xon, xoff, also)
     assert all(v for k, v in r.items() if k.endswith("_identical")), r
     if name.startswith("kit") or name in ("A4", "A5", "A6"):
