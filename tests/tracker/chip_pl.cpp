@@ -23,7 +23,7 @@
 // counts only. --verifier-flips: why paired picks flip across the cut-off (chip_verifier.h's flip study). Exit 1 when a
 // run fails its checks (drum F not the box's), 2 on a malformed bundle.
 //
-//   g++ -std=c++17 -O2 -pthread -I<corpus>/cpp -Iblinky-things -Itests/tracker tests/tracker/chip_pl.cpp -o build/chip_pl
+//   g++ -std=c++17 -O2 -pthread -DARDUINO_ARCH_NRF52 -I<corpus>/cpp -Iblinky-things -Itests/tracker tests/tracker/chip_pl.cpp -o build/chip_pl
 //   build/chip_pl [--corpus corpus/edm] [--compare config:A config:B ... | --verifier] [--jobs N]
 //     [--json out.json] DIR ...
 
