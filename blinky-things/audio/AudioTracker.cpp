@@ -337,6 +337,7 @@ void AudioTracker::processFrame(bool mayRunExpensive, float elapsedFrames) {
         // the one list of recent hits: the pattern lock, the vote's memory and the hit nudge read it (HitHistory.h)
         const SnareScore& sn = rhythmSignals_.snare();
         if (sn.decided() != decided && sn.lastScored()) {
+            BLINKY_ASSERT_ONCE(finiteBits(sn.pHit()) && sn.pHit() >= 0.0f && sn.pHit() <= 1.0f, "hit score outside 0..1");
 #ifdef BLINKY_PLATFORM_ESP32S3
             hits_.push(sn.lastFrame(), sn.pHit(), sn.hitLow(), sn.hitStrength());
 #else
@@ -1871,8 +1872,13 @@ void AudioTracker::pickOnset(const OnsetEvidence& ev, const OnsetDetectorParams&
         // its gap that clears it makes the candidate a pick, at the candidate's own time.
         if (candidateOpen_ && onsetPicker_.peak() && o > 0.0f && o >= mean + delta * patternBias) {
             candidateOpen_ = false;
-            BLINKY_ASSERT_ONCE(framePickN_ < 2, "onset picker: more than two picks in a frame (dropped)");
-            if (framePickN_ < 2) framePicks_[framePickN_++] = {act, candidateFrame_, candidateUs_};
+            // Two steps of one frame can both be picks only with onsetmingap 0: one onset, its strength the larger.
+            if (framePickN_ > 0 && framePicks_[framePickN_ - 1].frame == candidateFrame_) {
+                framePicks_[framePickN_ - 1].pulse = fmaxf(framePicks_[framePickN_ - 1].pulse, act);
+            } else {
+                BLINKY_ASSERT_ONCE(framePickN_ < 2, "onset picker: more than two picks in a frame (dropped)");
+                if (framePickN_ < 2) framePicks_[framePickN_++] = {act, candidateFrame_, candidateUs_};
+            }
             lastPulseFrame_ = frameClock_;  // no look-ahead: this step is the peak
             hadOnset_ = true;
 

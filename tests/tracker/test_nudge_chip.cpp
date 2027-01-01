@@ -1,4 +1,4 @@
-// nudge_chip.h against known answers; its must-fail mutants (NC_MUTANT 1-6) must fail here.
+// nudge_chip.h against known answers; its must-fail mutants (NC_MUTANT 1-7) must fail here.
 #include <cstdio>
 
 #include "blinky_scoring/pattern_lock.h"   // SplitMix64
@@ -22,6 +22,11 @@ int main() {
     rec.cycle = 7, rec.frame = 1026, rec.backQ = -(1 << 16), rec.pQ = 32 << 16, rec.len = 32, rec.bins = {5, 21, 28, 29};   // from 3 frames after 1024
     CHECK(nchip::ownOf(rec, 4) == 11, "the lock's own answers, bin 31 on the first place");
     CHECK((nchip::predictions(rec, r) == std::vector<double>{10.5, 21, 28, 29}), "kept, dropped, added, and not done");
+    nchip::Report first = r;   // place 0 added, the lock's own answer there gone: 3 frames before the seam is the cycle's end
+    first.own = 0, first.say = 1;
+    plc::Record none = rec;
+    none.bins = {};
+    CHECK((nchip::predictions(none, first) == std::vector<double>{29}), "an addition before the seam goes to the cycle's end");
     const hitnudge::Say rule{1, -1, 0, 16};
     CHECK(nchip::sayHolds(r, rule), "the say is the rule's");
     nchip::Report bad = r;

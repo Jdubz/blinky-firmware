@@ -28,10 +28,10 @@ int main() {
         push(h, start + 97, 0.9f);    // before the newest: ignored
         push(h, start + 98, 0.9f);    // at it: ignored
         push(h, start + 101, 0.9f);   // not heard yet
-        push(h, start + 99, 1.5f);
-        push(h, start + 100, -0.2f);
+        push(h, start + 99, 1.0f);
+        push(h, start + 100, 0.0f);
         CHECK(h.size() == 3 && h.frameOf(0) == start + 98 && h.frameOf(2) == start + 100 && h.age(0) == 2, "frame order: %d held", h.size());
-        CHECK(h.p8(0) == 128 && h.p8(1) == 255 && h.p8(2) == 0, "p in 1/255, rounded and clamped: %d %d %d", h.p8(0), h.p8(1), h.p8(2));
+        CHECK(h.p8(0) == 128 && h.p8(1) == 255 && h.p8(2) == 0, "p in 1/255, rounded: %d %d %d", h.p8(0), h.p8(1), h.p8(2));
         CHECK(std::fabs(h.p(0) - 0.5f) < 1e-5f && h.p(1) == 1.0f && h.p(2) == 0.0f, "p: %g %g %g", h.p(0), h.p(1), h.p(2));
     }
     // every step of 1/255 comes back as itself

@@ -88,7 +88,7 @@ jobs:
         # SharedSpectralAnalysis, AdaptiveMic, BlinkyAssert; SerialOut.h since #85), their scripts, the TFLite pin
         # the NN harness builds against, the corpus they replay (and .gitmodules, which decides
         # what its checkout fetches), and this workflow.
-        audio='^(blinky-things/audio/|blinky-things/hal/|blinky-things/inputs/AdaptiveMic\.|blinky-things/inputs/SerialOut\.|blinky-things/types/BlinkyAssert\.|blinky-simulator/include/|tests/tracker/|tests/unit/test_sliding_acf\.cpp$|tests/unit/test_acf_peak_lag\.cpp$|tests/unit/test_phase_clock\.cpp$|tests/unit/test_rhythm_signals\.cpp$|tests/unit/test_drum_events\.cpp$|tests/unit/test_peak_picker\.cpp$|tests/unit/test_snare_score\.cpp$|tests/unit/test_pattern_lock_signal\.cpp$|tests/unit/test_hit_history\.cpp$|tests/unit/test_s1_cycle\.cpp$|tests/unit/test_tatum\.cpp$|tests/unit/test_fold_linear\.cpp$|tests/unit/test_pumping\.cpp$|tests/unit/test_onset_timing\.cpp$|tests/unit/test_onset_peak_level\.cpp$|tests/unit/test_tatum_period\.cpp$|tests/unit/test_verifier_vote\.cpp$|tests/unit/test_pdm_blocks\.cpp$|tools/gen_snare_weights\.py$|blinky-things/core/audio/|tests/unit/test_audio_bus\.cpp$|tests/unit/test_load_governor\.cpp$|tests/unit/test_pcm_stream\.cpp$|tools/setup_tflite_lib\.sh$|tools/firmware_toolchain\.json$|tools/targets/nrf52840\.json$|corpus$|\.gitmodules$|\.github/workflows/pr-validation\.yml$)'
+        audio='^(blinky-things/audio/|blinky-things/hal/|blinky-things/inputs/AdaptiveMic\.|blinky-things/inputs/SerialOut\.|blinky-things/types/BlinkyAssert\.|blinky-simulator/include/|tests/tracker/|tests/unit/test_sliding_acf\.cpp$|tests/unit/test_acf_peak_lag\.cpp$|tests/unit/test_phase_clock\.cpp$|tests/unit/test_rhythm_signals\.cpp$|tests/unit/test_drum_events\.cpp$|tests/unit/test_peak_picker\.cpp$|tests/unit/test_snare_score\.cpp$|tests/unit/test_pattern_lock_signal\.cpp$|tests/unit/test_hit_history\.cpp$|tests/unit/test_blob_prefix\.cpp$|tests/unit/test_tatum\.cpp$|tests/unit/test_fold_linear\.cpp$|tests/unit/test_pumping\.cpp$|tests/unit/test_onset_timing\.cpp$|tests/unit/test_onset_peak_level\.cpp$|tests/unit/test_tatum_period\.cpp$|tests/unit/test_verifier_vote\.cpp$|tests/unit/test_pdm_blocks\.cpp$|tools/gen_snare_weights\.py$|blinky-things/core/audio/|tests/unit/test_audio_bus\.cpp$|tests/unit/test_load_governor\.cpp$|tests/unit/test_pcm_stream\.cpp$|tools/setup_tflite_lib\.sh$|tools/firmware_toolchain\.json$|tools/targets/nrf52840\.json$|corpus$|\.gitmodules$|\.github/workflows/pr-validation\.yml$)'
         # Every file the harness sources include, asked of the compiler (both builds; -MG: the
         # NN build's TFLite headers aren't here), so a new include outside the list above
         # still runs them.
@@ -991,11 +991,11 @@ jobs:
           fi
         done
         g++ -std=c++17 -Wall -Wextra -Werror -Wno-psabi -O2 -Icorpus/cpp -Itests/tracker tests/tracker/nudge_parity.cpp -o build/nudge_parity
-        # its reports as a chip streams them, and the chip study (nudge_chip.h, NC_MUTANT 1-6)
+        # its reports as a chip streams them, and the chip study (nudge_chip.h, NC_MUTANT 1-7)
         C="-std=c++17 -Wall -Wextra -Werror -Wno-psabi -Icorpus/cpp -Itests/tracker"
         g++ $C -O1 -g -fsanitize=undefined,address -no-pie -fno-sanitize-recover=all tests/tracker/test_nudge_chip.cpp -o build/test_nudge_chip
         build/test_nudge_chip
-        for m in 1 2 3 4 5 6; do
+        for m in 1 2 3 4 5 6 7; do
           g++ $C -O1 -DNC_MUTANT=$m tests/tracker/test_nudge_chip.cpp -o build/test_nudge_chip_m$m
           if build/test_nudge_chip_m$m > build/nc_mutant_$m.txt 2>&1; then
             echo "mutant $m passed the tests: they don't catch it"; exit 1
@@ -1208,6 +1208,13 @@ jobs:
           fi
         done
         build/stress_gate build/tracker_harness_ubsan
+        # The picker's gap at 0 and 8, which no other run uses, on a song that has both faults #675's review found: two
+        # picks of one candidate in a frame (0), a pick after its candidate was decided (8). The harness fails on either.
+        FFMPEG="$(python -c 'import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())')"
+        "$FFMPEG" -v error -y -i corpus/edm/techno-machine-drum.mp3 -t 60 -ac 1 -ar 16000 -af volume=-20dB -f s16le build/gap.pcm
+        for gap in 0 8; do
+          build/tracker_harness_ubsan build/gap.pcm build/gap.csv --onset-min-gap=$gap --onset-pattern-bias=2 --verifier-vote=early
+        done
 
     # The corpus gate's repetition consistency (tests/tracker/consistency.h) on synthetic audio whose repeats are known.
     - name: Repetition consistency on synthetic loops

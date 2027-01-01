@@ -708,7 +708,7 @@ unsigned violations = 0;
 struct Pick {
     float pulse = 0.0f;
     int first = -1, resolved = -1;   // the vote's event at the pick's frame; a held pick's decision
-    uint32_t resolvedAt = 0;
+    uint32_t firstAt = 0, resolvedAt = 0;   // the frames of both
     double judged = NAN;             // the held pick's score with the memory, by the rule above (NAN: no memory)
     int ver = -1;                    // the verifier's status (RhythmSignals::VerifyStatus), -1 until settled
     float verP = 0.0f;
@@ -778,6 +778,7 @@ void hook(VV::Event e, uint32_t pickFrame, uint32_t frame, float pulse, float pH
         Pick& p = picks[pickFrame];
         p.pulse = pulse;
         p.first = e;
+        p.firstAt = frame;
         if (e == VV::NOW_EARLY || e == VV::HELD) {
             const bool pending = !settled.count(pickFrame);   // the verifier settles before the vote
             bool early = pending && mode == VV::EARLY && rn >= VV::Q_WARMUP && hEarly + rq >= VV::LOGIT_CUT;
@@ -803,7 +804,9 @@ void hook(VV::Event e, uint32_t pickFrame, uint32_t frame, float pulse, float pH
     it->second.verP = pHit;   // checked against the verifier's below
     const uint32_t d = frame - pickFrame;
     maxDelay = std::max(maxDelay, d);
-    if (d != 2) fail("a held pick not decided 2 frames after it (the score's n+2)", frame, d, 2);
+    // the score's n+2, or the pick's own frame when it came later (a candidate the bias let through further into its gap)
+    if (frame != std::max(pickFrame + 2, it->second.firstAt))
+        fail("a held pick not decided at its candidate's n+2 or its own frame", frame, d, 2);
     if (std::fabs(pulse - it->second.pulse) > 0.0f) fail("a held pick's strength changed", frame, pulse, it->second.pulse);
 }
 void onVerify(uint32_t f, RhythmSignals::VerifyStatus st, float p) {
@@ -875,7 +878,7 @@ void finish() {
                     want = p.judged >= VV::LOGIT_CUT ? VV::KEPT_LATE : VV::DROPPED;
                 else if (!std::isnan(p.judged)) want = p.resolved;
                 if (p.resolved != want) fail("a held pick's decision isn't the rule (pHit >= the cut, or the memory's average)", f, p.resolved, want);
-                if (p.resolvedAt != p.verAt) fail("a held pick decided off its candidate's decision", f, p.resolvedAt, p.verAt);
+                if (p.resolvedAt != std::max(p.verAt, p.firstAt)) fail("a held pick decided off its candidate's decision", f, p.resolvedAt, p.verAt);
             }
         }
     }
