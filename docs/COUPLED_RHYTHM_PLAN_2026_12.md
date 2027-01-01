@@ -4984,6 +4984,23 @@ Step 3's other condition holds: the tracker tests pass, noise and hats alone inc
 - **Audio overruns and `[ASSERT]`: none.**
 - **Late LED frames: none in the music, by inference.** `framesLate` rose by 143 (nRF52840) and 72 (S3) over the job, all "not staged". `json settings`, sent once before each play, costs about 4 and 2 each, measured alone on the idle chips; 36 plays account for the whole rise. Stable b321 does the same. The job does not read the counter per play, so the hardware test, which reads it while streaming, confirms it.
 
+### 5.3u The fill-ins once more, on the single tracker (written 2027-01-01, the owner's go-ahead; before any number)
+
+5.3m's chip run failed on one condition: the nRF52840's drum F fell by 0.007 [-0.013, -0.001]. Its cause was not found. What it ran on is gone:
+
+- The nRF52840's microphone driver delivered each block 16 ms late, with clicks (#652).
+- The audio work that run suspected is a third less (#646, #648).
+- The predictor whose gaps were filled is replaced: the long cycle and beat sharing (#653), one tracker, one hit list, one picker (#675). It may already predict what the fill-ins added.
+- The box plays mono.
+
+One link is new: the lock's evidence is now the pattern bias's confidence (5.3t), and the lock judges its fill-ins. So they can move the hits through the bias as well as through the vote's memory.
+
+**The computer's check first (bugs and a sanity gate).** One build, `plfill` off and on, 18 reviews, both chips' host builds, clean audio at -50 dB. It goes to the chips if the mean PL_f gain is above 0 and drum F falls by no more than 0.005, on both.
+
+**The chips decide, by 5.3m's five conditions unchanged:** `today` {} against `fill` {plfill 1}, 18 reviews x 3 runs, both chips, no shadow stream, one firmware.
+
+**This run is the last.** If all five hold, the fill-ins replace today's rule and the switch is deleted. If one fails on either chip, the code is deleted. A second test of one idea has a second chance to pass by luck, so the conditions are not relaxed and there is no third.
+
 ### 5.4 Loops: each one and why it is safe
 
 | Loop | Path | Type | Why it can't run away | Tested by |
@@ -5004,6 +5021,67 @@ Step 3's other condition holds: the tracker tests pass, noise and hats alone inc
 | **L13** verifier vote (4e) | un-biased candidate → pHit → vote → emitted onsets | Output only | The score reads the un-biased candidates (R3); nothing reads the emitted onsets | §5.3g's identity check; L4; the harness's invariants |
 
 Forbidden edges, collected: picked onsets into any estimator (R3); stored evidence into any confidence (L3); `repS` as a tuning target (R7); agreement used as truth (R7); hats as a target (R2), also when their grid serves as period evidence (§4.16); section seeds or any teacher's output as truth (R2, §4.20, §4.23); the verifier into picking until the owner approves (R1; approved 2026-12-26 as 4e's vote, §5.3g).
+
+**The computer's check (2027-01-01): it goes to the chips.** Both builds the same: PL_f +0.009 [+0.005, +0.013] (0.416 to 0.425), up on 14 tracks and down on none; drum F +0.000. 5.3m's check on clean audio read +0.022, so the new predictor covers part of the gaps. The chips: job 4aefba9100eb, 2f882a8d.
+
+### 5.3v The hi-hat grid on the single tracker (2027-01-01; descriptive, no rule was written before it)
+
+5.3j gave the grid (`tatumperiod` 1) a narrow place on the old tracker: PL_f +0.009 on the nRF52840, +0.008 on the ESP32-S3, missing its exact test (p 0.019 against 0.0167). Since then the long cycle and beat sharing (#653) and the single tracker (#675) came in. On 2f882a8d's code, host, 18 reviews, grid on less off:
+
+| | PL_f | drum F |
+|---|---|---|
+| Clean audio (both builds the same) | +0.000 [-0.004, +0.004] | -0.001 |
+| The same with fill-ins on | -0.001 [-0.006, +0.004] | -0.000 |
+| Through the nRF52840's measured mic path, 3 noise seeds | -0.003, -0.002, -0.002 (each about +/-0.011) | -0.001 to +0.000 |
+| Through the ESP32-S3's | +0.002, +0.003, +0.003 (each about +/-0.011) | -0.001 to +0.000 |
+
+- **The gain is gone.** The widest interval still allows +0.014 on the ESP32-S3. No chip has run it on this firmware.
+- **The mic path can be believed here:** with the grid off it reads drum F 0.784 / 0.787 and PL_f 0.481 / 0.472, where the chips measured 0.776 / 0.781 and 0.501 / 0.500 (5.3t).
+- **The cost, on or off:** about 72 us a frame on the nRF52840 and 37 on the ESP32-S3, the band's last 256 frames, two headers, a stream field and its checks. Nothing acts on the grid while `tatumperiod` is off: only the reported signals read it.
+
+**The chips decide (written 2027-01-01, the owner's go-ahead; before any number of it, and before the fill-ins' result).** The table above is the computer's; the only chip result is 5.3j's gain on the old tracker. So the grid runs once on this one, right after 5.3u's job: 2f882a8d, 18 reviews x 3 runs, both chips, no shadow stream.
+
+- **The configs:** `today` against `grid`, which adds {tatumperiod 1}. If the fill-ins passed 5.3u, {plfill 1} is on in both; if they failed, or their run isn't valid, it is off in both.
+- **It passes if 5.3m's five conditions hold,** with `grid` for `fill`: (1) PL_f's 95% interval above 0 on one chip and its low end above -0.01 on the other; (2) the same without the track that gains most; (3) the low ends of drum F and kickR50 above -0.01 on both; (4) wrong and locked up by no more than 0.02 on either; (5) no late frame in the music, no audio overrun.
+- **This run is the last.** If it passes, the grid is on for good and the switch goes. If it fails, `TatumPeriod.h`, `Tatum.h`, the setting, the stream's grid fields and their checks are deleted. December's result is not pooled with it: the tracker it measured is gone.
+
+### 5.3w What the reported signals know that the lock doesn't (written 2027-01-01, the owner's request; before any number)
+
+S1 (`lp`, `lsup`), S2 (`agr`, `agl`), S3 (`rp`, `rn`), S5 (`sy`, `dph`) and the pumping score (`dk`, `pmp`) steer nothing today. Each was built to tell the system something. The lock now has its own confidence, its evidence E (`plpc`). The question is what each still adds to it, on the chips.
+
+**The data:** job 699a69f1de82 (bd58d30a, the single tracker, 18 reviews x 2 plays, both chips), whose captures hold every field. The outcome of a cycle is the F of the lock's predictions for it against the labelled kicks and snares (50 ms), from 10 s on; a signal is read on the line that reports the cycle, so before its outcome. Cycles lost in the stream are left out.
+
+**The measure:** Spearman's rank correlation with the outcome, and the partial one given E, over all cycles pooled; the tracks resampled (10,000 draws). The same with each track's mean rank removed is reported beside it: pooled says which songs the lock handles, within a track says when.
+
+**The rule:** a signal knows something the lock doesn't if its partial correlation's 99% interval leaves out 0 on both chips, with the same sign. That earns it a designed use and a test, not a place. One that fails is a candidate for removal. The owner decides; the 54 plays of 4aefba9100eb's `today` rows repeat the measurement when that job is done.
+
+**And the wiring:** a host build without the signals must give byte-identical hits, lock and LED inputs, or something does read them.
+
+**The result (2027-01-01): S3's `repPred`, `rn` and S1's lock pass; S2, S5 and the pumping score don't.** 3,889 cycles on the ESP32-S3, 3,900 on the nRF52840:
+
+| At the cycle's start | Partial correlation given E, ESP32-S3 (99%) | nRF52840 (99%) | Passes |
+|---|---|---|---|
+| S3 `repPred` | +0.320 [+0.173, +0.440] | +0.367 [+0.195, +0.484] | yes |
+| S3 `rn` | +0.358 [+0.155, +0.522] | +0.304 [+0.102, +0.465] | yes |
+| The cycle in force fits S1's lock (`lp`) | +0.141 [+0.043, +0.239] | +0.176 [+0.085, +0.276] | yes |
+| S1 `lsup` | +0.068 [-0.081, +0.205] | +0.081 [-0.070, +0.237] | no |
+| S2 `agr` | +0.232 [-0.022, +0.413] | +0.254 [+0.001, +0.443] | no |
+| S2 `agl` | +0.212 [-0.035, +0.394] | +0.204 [-0.019, +0.393] | no |
+| S5 `sy` | +0.128 [-0.085, +0.307] | +0.135 [-0.078, +0.345] | no |
+| S5 size of `dph` | -0.006 [-0.138, +0.195] | +0.005 [-0.137, +0.205] | no |
+| Pumping `dk` | -0.046 [-0.137, +0.054] | -0.036 [-0.126, +0.054] | no |
+| Pumping `pmp` | -0.035 [-0.242, +0.114] | -0.003 [-0.204, +0.143] | no |
+
+(E alone: +0.434 and +0.431.) Looked at afterwards, deciding nothing:
+
+- **Within a track** only two still add to E on both chips: `repPred` (+0.115, +0.130) and S1's fit (+0.111, +0.149). `rn` says which songs, not when.
+- **S2 is a near miss.** Given E and `repPred` its interval spans 0 on both chips (+0.181 [-0.040, +0.352], +0.158 [-0.033, +0.330]).
+- **S1's fit is rare:** 5-6% of cycles are off S1's lock, with F 0.27-0.29 against 0.76-0.77. E is under 0.5 on over half of them, and 82% come within two cycles of a jump between families. It mostly says "the cycle just jumped".
+- **No ready use.** E and `repPred` averaged by rank order the songs better (+0.052 [-0.040, +0.124], +0.094 [+0.004, +0.148]) and the moments within a song worse (-0.074, -0.045). `repPred` needs a fitted small weight, held out by track, before it can join the one confidence.
+
+**The wiring (host, both builds, 18 reviews plus 9 joins of song, 40 s of silence, song).** S1, S2, S3's memory, S5, the pumping score and the high-band events' log switched off in the source: every other column, the lock's records and the vote's dumps are byte-identical. One thing inside S3 is live: its silence clock restarts the snare score for a new song. It was kept as a clock alone; without it the hits after the silence change. So are the kick evidence (the lock's check skips the kicks it rejects), the snare events (the lock's check) and `pHit` (the vote), which the code's comments still call "reported only".
+
+**The cost.** State: S3's arrays 528 B, S1's window 384 B, pumping 236 B, the high-band log and picker 176 B, S5 12 B, of 3,896. Time: tens of microseconds a frame together. The large one is the parked nudge model on the ESP32-S3: about 2 ms a frame (2,006 and 2,114 us, read on the hat), and it reads S1, S2 and S3.
 
 ## 6. How correctness is measured (on all complete reviews)
 
