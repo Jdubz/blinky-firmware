@@ -1536,6 +1536,7 @@ void AudioTracker::signalsCycle(float period, uint32_t laterAccents) {
     // cppcheck-suppress knownConditionTrueFalse  // equal today; the assert guards a later change
     static_assert(PatternLockSignal::MAX_BINS <= MAX_PATTERN_LEN, "the pattern lock's fold fits the scratch buffers");
     rhythmSignals_.setPatternLockFill(patternLockFill);
+    rhythmSignals_.setPatternLockCarry(patternLockCarry);
     const uint32_t pl0 = RsProfile::acc()[RsProfile::PATTERN_LOCK];
     rhythmSignals_.onCycle(hits_, signalFrame_, back, period, scratchRaw_, scratchVar_);
     takePattern();

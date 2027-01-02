@@ -34,6 +34,8 @@
 //   predicted hit, nan when none, and the predicted bins of the cycle in force).
 //   --pl-fill=off|on  the pattern lock's gaps filled from hits repeated a bar apart (plan 5.3m; the chips' setting
 //                    plfill, default off).
+//   --pl-carry=off|on  a cycle's pattern goes on until the next cycle starts (plan 5.3y; the chips' setting plcarry,
+//                    default off).
 //   --pl-dump=PATH  after each cycle call: frame,back,period,len,lock,hits,n,run_splits|the predicted bins (indices < len)
 //   --pl-record=PATH  after each cycle call: the cycle record, the stream's "plr" text (PatternLockSignal::
 //                     formatRecord)
@@ -199,6 +201,7 @@ int usage() {
         "  --tatum-dump=PATH --tatum-decisions=PATH --tatum-filter=N [--tatum-filter-dump=PATH]  the hi-hat grid\n"
         "  --pumping-dump=PATH [--pump-band=low|pad]  the pumping score's decided events\n"
         "  --pl-fill=off|on  the pattern lock's gaps filled from repeated confident hits (plan 5.3m)\n"
+        "  --pl-carry=off|on  a cycle's pattern goes on until the next cycle starts (plan 5.3y)\n"
         "  --verifier-vote=off|wait|early  4e: the onset verifier as a vote (plan 5.3g)\n"
         "  --vote-memory=off|locked|always|placebo  the vote's memory of the bars before (placebo: at 0.382 bars)\n"
         "  --tatum-period=off|beat|period [--tatum-period-dump=PATH]  H2: the hi-hat grid as period evidence (plan 5.3h)\n");
@@ -932,6 +935,7 @@ static const char* g_nudgeOut = nullptr;      // --nudge-out=PATH: the hit nudge
 static const char* g_nudgeDump = nullptr;     // --nudge-dump=PATH: each cycle's estimate and trust signals (the hit nudge model)
 static const char* g_plRecord = nullptr;      // --pl-record=PATH: its cycle record after each cycle call (the stream's)
 static int g_plFill = -1;                     // --pl-fill=off|on (plan 5.3m; the setting plfill); -1: not given
+static int g_plCarry = -1;                    // --pl-carry=off|on (plan 5.3y; the setting plcarry); -1: not given
 static unsigned g_plViolations = 0;           // the pattern lock signal's invariants, checked as the harness runs
 static const char* g_voteDump = nullptr;      // --vote-dump=PATH: S2's kick+snare vote at each decision (item 8)
 
@@ -1234,6 +1238,12 @@ int main(int rawArgc, char** rawArgv) {
                 if (g_plFill < 0) return usage();
                 continue;
             }
+            if (std::strncmp(a, "--pl-carry=", 11) == 0) {
+                const char* v = eq + 1;
+                g_plCarry = std::strcmp(v, "off") == 0 ? 0 : (std::strcmp(v, "on") == 0 ? 1 : -2);
+                if (g_plCarry < 0) return usage();
+                continue;
+            }
             if (std::strncmp(a, "--pl-dump=", 10) == 0) {
                 g_plDump = eq + 1;
                 continue;
@@ -1409,6 +1419,7 @@ int main(int rawArgc, char** rawArgv) {
     if (g_noKickGate > 0) tracker.setKickGateForTest(false);
     if (g_noSnare > 0) tracker.setSnareForTest(false);
     if (g_plFill >= 0) tracker.patternLockFill = g_plFill == 1;
+    if (g_plCarry >= 0) tracker.patternLockCarry = g_plCarry == 1;
     if (g_snareDump) {
         SnareDump::out = std::fopen(g_snareDump, "w");
         if (!SnareDump::out) {
