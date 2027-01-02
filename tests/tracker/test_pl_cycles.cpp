@@ -146,6 +146,30 @@ static void testCarryOn() {
     CHECK(throws([&] { auto y = c; plc::carryOn(y, {true}); }), "too few flags");
 }
 
+// A pattern that goes on for four periods scores as the same pattern reported anew each period, its chance level too.
+static void testByPeriod() {
+    std::vector<blinky_scoring::Cycle> each, held;
+    for (int i = 0; i < 60; i++) {
+        const double s = 10.0 + 0.5 * i;
+        each.push_back({s, 0.5, {s + 0.125, s + 0.25}, 32});
+        if (i % 4 == 0 || i == 59) held.push_back(each.back());
+    }
+    plc::carryOn(held, std::vector<bool>(held.size() - 1, true));
+    std::vector<double> anchors, starts;
+    for (int i = 0; i < 60; i++) anchors.push_back(10.125 + 0.5 * i);
+    for (double w = 10.0; w + 4.0 <= 40.0; w += 1.0) starts.push_back(w);
+    const auto pl = [&](const std::vector<blinky_scoring::Cycle>& c) {
+        return blinky_scoring::pattern_lock(c, anchors, {}, starts, 40.0, 1, {}, nullptr, std::nullopt, blinky_scoring::TAU_CAP_S,
+                                            nullptr, nullptr, 0.125).micro[0];
+    };
+    const auto a = pl(each), b = pl(plc::byPeriod(held));
+    CHECK(near(a.PL, b.PL) && near(a.F0, b.F0) && a.F0 > 0.1, "PL %.9g and chance %.9g, want %.9g and %.9g", b.PL, b.F0, a.PL, a.F0);
+    const auto same = plc::byPeriod(each);
+    bool ok = same.size() == each.size();
+    for (size_t i = 0; ok && i < each.size(); i++) ok = same[i].start == each[i].start && same[i].times == each[i].times;
+    CHECK(ok, "cycles of one period are left alone");
+}
+
 static void testRunSeconds() {
     CHECK(near(plc::runSeconds(3457358), 108.032), "6752 whole frames of 256 samples: 108.032 s, not %.9g",
           plc::runSeconds(3457358));
@@ -223,6 +247,7 @@ int main() {
     testSequence();
     testPlacement();
     testCarryOn();
+    testByPeriod();
     testRunSeconds();
     testStats();
     if (failures) {

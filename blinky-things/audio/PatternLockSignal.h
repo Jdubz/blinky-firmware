@@ -201,16 +201,21 @@ public:
             const int64_t ad = d < 0 ? -d : d, ab = best < 0 ? -best : best;
             if (!found || ad < ab || (ad == ab && d > best)) best = d, found = true;
         };
-        // the predictions a period either side of the event hold the nearest (mutant 32: this cycle only)
+        // The predictions a period either side of the event hold the nearest (mutant 32: this cycle only). The cycle in force
+        // begins at 0, so for an event before it that is its first period (mutant 92: short of it).
+        const int64_t last = (e > 0 || PL_MUTANT == 92 ? e : 0) + curPQ_;
         int64_t at = 0;
         if (current) {
             Train t(mask_, curLen_, havePrev_ || PL_MUTANT == 32 ? 0 : -(int64_t)curPQ_, curPQ_, e - curPQ_, PL_MUTANT != 32);
-            while (t.next(at) && at <= e + curPQ_) near(at);
+            while (t.next(at) && at <= last) near(at);
         }
         if (havePrev_ && PL_MUTANT != 32 && prevPQ_ > 0) {
             // those before this cycle's start; with nothing in the cycle in force, the last one's hits go on
             const int64_t x = current && e > 0 ? 0 : e;
-            Train t(check_.prevMask, check_.prevLen, previousStart() + curBackQ_, prevPQ_, x - prevPQ_, carry_ || !current);
+            // a pattern that doesn't go on can have ended more than a period ago: read whole (mutant 93: a period back)
+            const bool on = carry_ || !current;
+            const int64_t start = previousStart() + curBackQ_;
+            Train t(check_.prevMask, check_.prevLen, start, prevPQ_, on || PL_MUTANT == 93 ? x - prevPQ_ : start, on);
             while (t.next(at) && at <= x + prevPQ_)
                 if (at < 0 || !current) near(at);
         }

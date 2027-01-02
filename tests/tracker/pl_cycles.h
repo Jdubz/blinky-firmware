@@ -21,7 +21,7 @@
 //
 // Must-fail mutants (PLS_MUTANT, built by tests/tracker/test_pl_cycles.sh; 0 in every real build): 1 the lag's sign
 // flipped, 2 bins at j P / (len + 1), 5 the frame clock at the loop's 60 fps, 6 the start at the report frame (back
-// ignored). Mutants 3, 4, 7 and 13 are in study_stats.h.
+// ignored), 8 repeats past the next start, 14 repeats folded in the chance level. Mutants 3, 4, 7 and 13 are in study_stats.h.
 
 #include <cmath>
 #include <cstdint>
@@ -208,6 +208,25 @@ inline void carryOn(std::vector<blinky_scoring::Cycle>& cycles, const std::vecto
                 if (t + rep * cycles[i].period < cycles[i + 1].start || PLS_MUTANT == 8)   // mutant 8: past it
                     cycles[i].times.push_back(t + rep * cycles[i].period);
     }
+}
+
+// The cycles as the per-cycle chance level reads them: a cycle whose pattern goes on becomes one cycle a period, each with
+// its own hits. The chance level turns a cycle's hits within one period (blinky_scoring::expected_lock_windows), so the
+// repeats of one long cycle would all land on its first period: no chance hits where the repeats are, and a chance level
+// too low. Cycles of one period are unchanged. (The bar chance level groups the hits by the music's bars and needs none
+// of this.)
+inline std::vector<blinky_scoring::Cycle> byPeriod(const std::vector<blinky_scoring::Cycle>& cycles) {
+    if (PLS_MUTANT == 14) return cycles;   // mutant 14: the repeats folded onto the first period
+    std::vector<blinky_scoring::Cycle> out;
+    for (const auto& c : cycles) {
+        out.push_back({c.start, c.period, {}, c.nb});
+        int rep = 0;
+        for (double t : c.times) {   // in time order
+            for (; t >= c.start + (rep + 1) * c.period - 1e-9; rep++) out.push_back({c.start + (rep + 1) * c.period, c.period, {}, c.nb});
+            out.back().times.push_back(t);
+        }
+    }
+    return out;
 }
 
 // The run's length on the frame clock (s): its whole spectral frames (the PCM's samples / 256) / 62.5, the end of

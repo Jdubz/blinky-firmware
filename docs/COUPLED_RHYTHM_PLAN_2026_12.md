@@ -9970,24 +9970,19 @@ The chips decide, with the run of 5.3v as amended. Nothing is deleted before it.
 
 **The fix (`plcarry`).** One list of a cycle's predictions as times (`PatternLockSignal::Train`): its bins, period after period, until the next cycle starts. The check, `nextHit`, `hitOffset` and the fill-ins' gap rule all read it, and the scorer reads a run with the setting the same way (`plc::carryOn`). There is no constant. The cycle record is unchanged. The switch is for the chip run only.
 
-**Exploratory, before the build (the existing chip captures re-read, nothing fed back), PL_f less today:**
+**Corrected 2027-01-01, before any number of the chip run: most of the first gain was the scorer's.** This section first reported +0.028 / +0.025 (host) and +0.024 / +0.024 (captures re-read). Those read the per-cycle chance level, which turns a cycle's hits within one period: the repeats of a cycle that goes on all landed on its first period, so the chance level was too low (found by Copilot's review of #681). `plc::byPeriod` now gives it one cycle a period. The deciding measure, on the bar chance level, never had the fault.
 
-| | nRF52840 | ESP32-S3 |
+| PL_f less today, 18 reviews | nRF52840 | ESP32-S3 |
 |---|---|---|
-| One more period | +0.019 [+0.012, +0.027] | +0.018 [+0.009, +0.029] |
-| Up to three periods | +0.021 [+0.013, +0.030] | +0.022 [+0.010, +0.034] |
-| Until the next cycle (chosen: no constant) | +0.024 [+0.014, +0.034] | +0.024 [+0.012, +0.038] |
-| The same without its best track | +0.021 [+0.012, +0.031] | +0.021 [+0.009, +0.034] |
+| The host (each chip's mic path), `plcarry`, bar chance level (deciding) | +0.007 [-0.000, +0.016] | +0.008 [+0.001, +0.016] |
+| The same, per cycle, corrected | +0.008 [-0.000, +0.017] | +0.008 [+0.002, +0.016] |
+| The same, per cycle, as first reported | +0.028 | +0.025 |
+| The host, without its best track, bar | +0.005 [-0.002, +0.012] | +0.005 [+0.000, +0.012] |
+| Job 09773c96f517's `today` captures re-read as carried, bar | +0.004 [-0.001, +0.009] | +0.005 [+0.001, +0.010] |
+| The host, `plfill` alone, bar | +0.008 [+0.001, +0.018] | +0.010 [+0.003, +0.019] |
+| The host, `plfill` on top of `plcarry`, bar | +0.008 [+0.001, +0.017] | +0.009 [+0.002, +0.018] |
 
-The bar's own later bins instead of the cycle's repeated: +0.028 / +0.024 on the host against +0.028 / +0.025, so the simpler one.
-
-**The host, one build, 18 reviews through each chip's measured mic path** (off: every prediction and hit is staging's):
-
-| Less today | nRF52840 PL_f | ESP32-S3 PL_f | drum F |
-|---|---|---|---|
-| `plcarry` | +0.028 [+0.013, +0.044] | +0.025 [+0.012, +0.040] | -0.000 / +0.000 |
-| `plfill` | +0.008 [+0.000, +0.017] | +0.008 [+0.001, +0.017] | -0.000 / +0.000 |
-| Both | +0.037 [+0.019, +0.055] | +0.033 [+0.017, +0.050] | -0.000 / +0.000 |
+Drum F moves by less than 0.0005 in every row. With everything off, every prediction and hit is staging's. So the gap is a real fault and its repair is worth little: the repeats fill the time, but only about half of them are right. The choice between one more period, three, or until the next cycle was made on the faulty numbers; the last stands because it needs no constant.
 
 Part of `plcarry`'s gain is the record's readers seeing what `nextHit` already said; the hits hardly move. Time locked: -0.004 / -0.012, since the predictions in the gap are now judged, and fewer of them are right (0.53-0.55 against 0.80).
 

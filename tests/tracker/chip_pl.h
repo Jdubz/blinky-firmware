@@ -659,7 +659,7 @@ inline ChipScore scoreChip(const Unit& u, const std::string& chip, const Value& 
     const auto gaps = lostSpans(recs, out.clock);
     for (const auto& [lo, hi] : gaps) out.lostS += hi - lo;
     const bs::Truth t = withoutSpans(truth, gaps, out.anchorsSkipped);
-    out.sig = bs::score_cycles(cyc, t, out.tFrom, out.end);
+    out.sig = bs::score_cycles(plc::byPeriod(cyc), t, out.tFrom, out.end);
     if (out.sig.error) {
         out.error = *out.sig.error;
         return out;

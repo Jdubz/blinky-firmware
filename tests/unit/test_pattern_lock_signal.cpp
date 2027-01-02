@@ -134,6 +134,14 @@ static std::string str(const std::vector<int>& v) {
 }
 
 struct PatternLockSignalTest {
+    // the cycle in force from frame 1000 and the one before from `before`, each predicting one bin a frame wide
+    static void twoCycles(PatternLockSignal& pl, int p, int bin, uint32_t before, int p0, int bin0) {
+        pl.reset();
+        pl.curFrame_ = 1000, pl.curBackQ_ = 0, pl.curPQ_ = p * 65536, pl.curLen_ = (int16_t)p, pl.haveCur_ = true;
+        pl.prevFrame_ = before, pl.prevBackQ_ = 0, pl.prevPQ_ = p0 * 65536, pl.check_.prevLen = (int16_t)p0, pl.havePrev_ = true;
+        pl.mask_[bin >> 3] = (uint8_t)(1u << (bin & 7));
+        pl.check_.prevMask[bin0 >> 3] = (uint8_t)(1u << (bin0 & 7));
+    }
     // the evidence rules' chance level at the newest frame, as a check on both kinds of event reads it
     static float chance(const PatternLockSignal& pl) {
         return pl.chanceLevel(PatternLockSignal::Reader(*pl.events_, pl.events_->last()), pl.events_->last(), PatternLockSignal::LATE);
@@ -446,6 +454,16 @@ static void testHitOffset() {
     CHECK(d.pl.hitOffset(1011, off) && off == 1.0f, "an event of the cycle before: offset %g, want 1", off);
     CHECK(d.pl.hitOffset(1029, off) && off == -1.0f, "just before its next start: offset %g, want -1", off);
     CHECK(!d.pl.hitOffset(1034, off), "an event of the cycle that predicts nothing: nothing to place");
+    // An event just before the cycle in force, whose first hit is over a period after it: 34 frames early on that, not 93
+    // late on the last cycle's (Copilot's review of #681).
+    PatternLockSignal two;
+    PatternLockSignalTest::twoCycles(two, 32, 31, 1000 - 128, 128, 32);
+    CHECK(two.hitOffset(997, off) && off == -34.0f, "before the cycle in force: offset %g, want -34", off);
+    // The last cycle lasted two of its periods and its pattern ended with the first: its hit at 960 is the nearest.
+    PatternLockSignalTest::twoCycles(two, 64, 48, 1000 - 64, 32, 24);
+    CHECK(two.hitOffset(1000, off) && off == 40.0f, "a cycle that ended a period ago: offset %g, want 40", off);
+    two.setCarry(true);   // it went on: a hit at 992
+    CHECK(two.hitOffset(1000, off) && off == 8.0f, "the same, going on: offset %g, want 8", off);
     // A fractional cycle: 40.5 frames from 999.75 (reported at 1000, back 0.25), a hit on the frame nearest each half
     // cycle: 999.75 + 20.25 = 1020, to half a bin (the bins run from the seam, 1.0125 frames apart).
     Drive q;
