@@ -7,7 +7,7 @@ twice.
       is unmatched except in the score's first 2 frames (it starts a candidate only with 2 frames before it). Each
       scored pick carries exactly the snare dump's pHit for the candidate at its frame, and the picks are the onsets the
       rows report, at most the picker's gap after their candidates.
-  L4  (tests/tracker/test_synchrony_harness.py's scenes) the verifier changes no other output: the row columns before
+  L4  the verifier changes no other output: the row columns before
       ver_p are those of a harness built without it (checked by the PR's L4 run, not here).
 The known answers and the must-fail variants are C++ (tests/unit/test_rhythm_signals.cpp, VER_MUTANT 1-4). Needs the
 host harness: TRACKER_HARNESS=build/tracker_harness.

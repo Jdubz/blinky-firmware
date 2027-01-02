@@ -700,27 +700,6 @@ jobs:
           echo "audit mutant $m caught: $(grep -c FAIL build/rs_mutant_$m.txt) check(s) failed"
         done
 
-    # The hi-hat grid (plan 4.16; blinky-things/audio/Tatum.h, the one implementation): known answers by construction at -O1 and -Ofast, then each must-fail mutant (TATUM_MUTANT 1-11: the
-    # beat-range search, the largest peak, no refinement, no floor, no harmonic support, no reduction, no tolerance, an
-    # undoubled vote, a peak read at one lag, the leaving sample left in the table, the beat
-    # not explained) must fail them.
-    - name: Tatum unit tests and mutants (UBSan; -O1 and -Ofast)
-      run: |
-        mkdir -p build
-        for opt in -O1 -Ofast; do
-          g++ -std=c++17 -Wall -Wextra -Werror $opt -g -fsanitize=undefined,float-cast-overflow,float-divide-by-zero \
-            -fno-sanitize-recover=all -Iblinky-things tests/unit/test_tatum.cpp -o build/test_tatum
-          build/test_tatum
-        done
-        for m in $(seq 1 11); do
-          g++ -std=c++17 -Wall -Wextra -Werror -O1 -DTATUM_MUTANT=$m -Iblinky-things tests/unit/test_tatum.cpp \
-            -o build/test_tatum_m$m
-          if build/test_tatum_m$m > build/tatum_mutant_$m.txt; then
-            echo "tatum mutant $m passed the tests: they don't catch it"; exit 1
-          fi
-          echo "tatum mutant $m caught: $(grep -c FAIL build/tatum_mutant_$m.txt) check(s) failed"
-        done
-
     # The fractional fold (blinky-things/audio/FoldLinear.h): addRuns adds exactly what the per-sample fold adds,
     # compared as bytes at every binade edge, on ties and at the folds' own starts, at -O1, -O2 and -Ofast; then each
     # must-fail mutant (FOLD_MUTANT 1-2: one run per epoch, runs one sample into the next binade) must fail.
@@ -739,26 +718,6 @@ jobs:
             echo "fold mutant $m passed the tests: they don't catch it"; exit 1
           fi
           echo "fold mutant $m caught: $(grep -c FAIL build/fold_mutant_$m.txt) check(s) failed"
-        done
-
-    # The pumping score (plan 4.19; blinky-things/audio/Pumping.h, the one implementation): known answers from each
-    # case's construction and the event's frames from M3's definition in seconds, at -O1 and -Ofast, then each must-fail
-    # mutant (PUMP_MUTANT 1-9) must fail them.
-    - name: Pumping unit tests and mutants (UBSan; -O1 and -Ofast)
-      run: |
-        mkdir -p build
-        for opt in -O1 -Ofast; do
-          g++ -std=c++17 -Wall -Wextra -Werror $opt -g -fsanitize=undefined,float-cast-overflow,float-divide-by-zero \
-            -fno-sanitize-recover=all -Iblinky-things tests/unit/test_pumping.cpp -o build/test_pumping
-          build/test_pumping
-        done
-        for m in $(seq 1 9); do
-          g++ -std=c++17 -Wall -Wextra -Werror -O1 -DPUMP_MUTANT=$m -Iblinky-things tests/unit/test_pumping.cpp \
-            -o build/test_pumping_m$m
-          if build/test_pumping_m$m > build/pumping_mutant_$m.txt; then
-            echo "pumping mutant $m passed the tests: they don't catch it"; exit 1
-          fi
-          echo "pumping mutant $m caught: $(grep -c FAIL build/pumping_mutant_$m.txt) check(s) failed"
         done
 
     # The recent hits' one list (blinky-things/audio/HitHistory.h): known answers at both chips' sizes, then each
@@ -787,7 +746,7 @@ jobs:
             -fno-sanitize-recover=all -DARDUINO_ARCH_NRF52 -Iblinky-things tests/unit/test_pattern_lock_signal.cpp -o build/test_pattern_lock_signal
           build/test_pattern_lock_signal
         done
-        for m in 2 $(seq 6 9) $(seq 12 16) 18 19 $(seq 21 25) 31 32 $(seq 70 83) $(seq 85 92) 94; do
+        for m in 2 $(seq 6 9) $(seq 12 16) 18 19 $(seq 21 25) 31 $(seq 70 83) $(seq 85 88) 90 91 94; do
           g++ -std=c++17 -Wall -Wextra -Werror -O1 -DPL_MUTANT=$m -DARDUINO_ARCH_NRF52 -Iblinky-things tests/unit/test_pattern_lock_signal.cpp \
             -o build/test_pattern_lock_signal_m$m
           if build/test_pattern_lock_signal_m$m > build/mutant_$m.txt; then
@@ -881,28 +840,6 @@ jobs:
             echo "mutant $m passed the tests: they don't catch it"; exit 1
           fi
           echo "mutant $m caught: $(grep -c FAIL build/vv_mutant_$m.txt) check(s) failed"
-        done
-
-    # H2, the hi-hat grid as period evidence (plan 5.3h; blinky-things/audio/TatumPeriod.h, AudioTracker's decision path
-    # behind the setting tatumperiod, off by default): known answers by construction at -O1 and -Ofast (a cross-family
-    # best rejected where the tatum contradicts it, today's choice where there is no tatum or nothing it supports, the
-    # three-beat bar kept, the fractional beat, the 4% edges, no stale tau, the triplet limit), then
-    # each must-fail mutant (TP_MUTANT 1-5: the whole period in the beat mode, no abstain, H1 for the vote's family, a
-    # stale tau, the integer beat) must fail them.
-    - name: H2 tatum period unit tests and mutants (UBSan; -O1 and -Ofast)
-      run: |
-        for opt in -O1 -Ofast; do
-          g++ -std=c++17 -Wall -Wextra -Werror $opt -g -fsanitize=undefined,float-cast-overflow,float-divide-by-zero \
-            -fno-sanitize-recover=all -DARDUINO_ARCH_NRF52 -Iblinky-things tests/unit/test_tatum_period.cpp -o build/test_tatum_period
-          build/test_tatum_period
-        done
-        for m in 1 2 3 4 5 6; do
-          g++ -std=c++17 -Wall -Wextra -Werror -O1 -DTP_MUTANT=$m -DARDUINO_ARCH_NRF52 -Iblinky-things tests/unit/test_tatum_period.cpp \
-            -o build/test_tatum_period_m$m
-          if build/test_tatum_period_m$m > build/tp_mutant_$m.txt; then
-            echo "mutant $m passed the tests: they don't catch it"; exit 1
-          fi
-          echo "mutant $m caught: $(grep -c FAIL build/tp_mutant_$m.txt) check(s) failed"
         done
 
     # The chip's microphone path (tests/tracker/mic_path.h): made-up rooms with known filters, delays, clock drift, noise and
@@ -1181,30 +1118,6 @@ jobs:
         FFMPEG="$(python -c 'import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())')"
         build/vote_check --harness build/tracker_harness_ubsan --mutant build/tracker_harness_vv_m9 \
           --memory-mutant build/tracker_harness_vm_m1 --ffmpeg "$FFMPEG"
-
-    # H2's synthetic known answers (plan 5.3h; tests/tracker/tatum_period_scene.cpp): the 3-3-2 kick with 16th hats,
-    # where today's period is cross-family and H2 (beat) puts whole beats in force; the same kicks bare, where the
-    # tatum is absent and both modes are byte-identical to off; hats stopping at 30 s, after which H2 is today's.
-    # Seeds 0-3, the UBSan build (the harness's tatum-period invariants too). Then each harness mutant the scenes can
-    # see must fail: 3 (H1 for the vote's family) and 4 (a stale tau) through the invariants. 1, 2 and 5 change
-    # nothing on these scenes (whole bars, nothing to abstain on, integral beats) and are the unit tests' to catch.
-    - name: H2 tatum-period scenes (known answers; must-fail mutants)
-      run: |
-        g++ -std=c++17 -O2 -Wall -Wextra -Werror -Itests/tracker tests/tracker/tatum_period_scene.cpp \
-          -o build/tatum_period_scene
-        build/tatum_period_scene --harness build/tracker_harness_ubsan --expect pass
-        SRCS="tests/tracker/tracker_harness.cpp blinky-things/audio/AudioTracker.cpp \
-          blinky-things/audio/SharedSpectralAnalysis.cpp blinky-things/inputs/AdaptiveMic.cpp \
-          blinky-things/types/BlinkyAssert.cpp"
-        FLAGS="-std=c++17 -DBLINKY_HOST_HARNESS -DARDUINO_ARCH_NRF52 -DBLINKY_PLATFORM_NRF52840 \
-          -Iblinky-simulator/include -Iblinky-things"
-        for m in 3 4; do
-          g++ $FLAGS -O2 -DTP_MUTANT=$m $SRCS -o build/tracker_harness_tp_m$m
-          if build/tatum_period_scene --harness build/tracker_harness_tp_m$m --seeds 0 > build/tps_mutant_$m.txt 2>&1; then
-            echo "mutant $m passed the scenes: they don't catch it"; cat build/tps_mutant_$m.txt; exit 1
-          fi
-          echo "mutant $m caught: $(grep -E -m1 'FAIL|invariant' build/tps_mutant_$m.txt | cut -c1-160)"
-        done
 
     # tests/tracker/stress_gate.cpp; first its own must-fail check: a fake harness with each fault must fail it.
     - name: UBSan stress (silence, gap, clip, noise, hum, clicks at 15/60/250 fps)

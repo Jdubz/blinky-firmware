@@ -2,22 +2,17 @@
 // Coupled-rhythm signals (docs/COUPLED_RHYTHM_PLAN_2026_12.md, phase 3).
 //
 // Fed by AudioTracker at these points, it computes the signals below. Read elsewhere: the pattern lock (the pattern, its predictions and
-// the one confidence), the verifier vote and, with its setting on, H2; the rest is reported:
+// the one confidence) and the verifier vote; the rest is reported:
 //   onFrame     every spectral frame: un-biased kick (bass-flux) events, gated on the
 //               onset candidates ("music present", plan 4.4), and the kick evidence (4.25, KickEvidence.h: is each kick
-//               event a percussive column above the kick band or a bass note?); S5 phase synchrony (4.8, Synchrony.h): each
-//               kick event against the nearest hit the pattern lock predicts;
-//               the pumping score (4.19, Pumping.h): each kick event's pad-band dip after it, and whether pumping is in
-//               force
+//               event a percussive column above the kick band or a bass note?)
 //   onDecision  every tempo decision: S1 period supervisor (plan 4.5), S2 agreement of the votes with the
-//               period in force and with the lock (4.6); the hi-hat grid (4.16, Tatum.h): the tatum of the high band's
-//               last 4.1 s (pushed each onFrame), whether today's period is a tatum multiple, and S2's agreement with
-//               the tatum's vote added
+//               period in force and with the lock (4.6)
 //   onCycle     every phase wrap: S3 section memory over the previous cycle, following S1's lock (4.7). The
 //               pattern-sequence table (4.18) and the cycle choice (4.24) that rode on S3's cycles were removed
 //               2026-12-08: neither beat the fold's own rule on the same kick input (plan section 9)
 //   onSnareFrame every spectral frame: the snare score on the onset picker's candidates (SnareScore.h;
-//               SNARE_DETECTION_RESEARCH_2026_12.md section 9, stage D): the lock's check, the drum vote and S5
+//               SNARE_DETECTION_RESEARCH_2026_12.md section 9, stage D): the lock's check and the drum vote
 //   onPick      each picked onset, before that frame's onSnareFrame: the onset verifier gives it the hit score (pHit) of
 //               the un-biased candidate at its frame (owner, 2026-12-24; ONSET_VERIFIER_DESIGN_2026_12.md), which the vote reads
 // The pattern lock signal for the LEDs (PatternLockSignal.h, plan 4.27) rides on these: it reads the gated kick
@@ -41,7 +36,7 @@
 
 // Must-fail mutants of the 2027-01-01 audit's fixes (tests/unit/test_rhythm_signals.cpp, built once per mutant by CI):
 // 1 the silence clock counts a cut cycle's whole period, 2 S3's cycle starts on the accent, 3 a pending switch
-// is never withdrawn, 4 the old lock's support kept after a switch, 5 rejected kicks reach S5 and the evidence gate, 6 the
+// is never withdrawn, 4 the old lock's support kept after a switch, 5 rejected kicks reach the evidence gate, 6 the
 // event votes not doubled into the beat range, 7 an event vote is one whole frame, 8 events a frame apart counted as two,
 // 9 an 8-beat cycle's bins not a multiple of 8, 10 two cycles' windows not joined (each from its own bin width).
 #ifndef RS_MUTANT
@@ -52,17 +47,14 @@
 #include "KickEvidence.h"
 #include "PatternLockSignal.h"
 #include "PeakPicker.h"
-#include "Pumping.h"
 #include "SnareScore.h"
-#include "Synchrony.h"
-#include "Tatum.h"
 #include "VerifierVote.h"
 
 // Cost profile (plan L6; json info rsStageUs): time spent in the stages inside RhythmSignals' calls, read by
 // AudioTracker after each call. Static (function-local, C++11-safe), so the state's size (rsBytes) is unchanged;
 // timing only, no output depends on it. now() is unset (nullptr) in the unit tests: nothing is timed there.
 struct RsProfile {
-    enum Stage : uint8_t { KICK_EVIDENCE = 0, VOTES, PATTERN_LOCK, TATUM, COUNT };
+    enum Stage : uint8_t { KICK_EVIDENCE = 0, VOTES, PATTERN_LOCK, COUNT };
     typedef uint32_t (*Now)();
     static Now& now() { static Now f = nullptr; return f; }
     static uint32_t* acc() { static uint32_t a[COUNT] = {0}; return a; }
@@ -99,7 +91,6 @@ public:
     // and the shortest one beat. At x4, one beat and a two-bar cycle of the same music read as two tempos, and S1 switched
     // between them (A11, 2026-12-30).
     static constexpr int FAMILY_MAX = 8;
-    static_assert(TATUM_MUTANT != 0 || Tatum::FAMILY_TOL == FAMILY_TOL, "the hi-hat grid's families are S1's");
     static_assert(VerifierVote::ALPHA == SnareCfgTarget::ALPHA && VerifierVote::Q_STEP == SnareCfgTarget::Q_STEP,
                   "4e's quantile moves at the snare normaliser's rates");
     static constexpr float T_SWITCH = 4.5f * FPS;      // S1 window (frames)
@@ -123,8 +114,6 @@ public:
     static constexpr uint16_t COUNT_CEIL_Q8 = 200 * 256;
     // At most one kick event per frame (MIN_GAP >= 1), each decided exactly K frames later: never more than K pending.
     static_assert(MIN_GAP >= 1 && KickEvidence::PENDING >= KickEvidence::K, "the kick evidence's queue holds every event");
-    static_assert(Pumping::NB == KickEvidence::NB, "the pumping score reads the kick evidence's band means");
-    static_assert(MIN_GAP >= 2, "the pumping score's queue: a cut event is decided the frame after the next event");
     static constexpr float FREEZE = 2.0f * FPS, FREEZE_MAX = 30.0f * FPS;
     static constexpr float NOVELTY_EMA = 8.0f * FPS, NOVELTY_MARGIN = 0.3f;
     static constexpr int NOVELTY_CYCLES = 2;
@@ -143,13 +132,6 @@ public:
     bool hasRepPred() const { return haveRep_; }
     float repN() const { return repN_; }
     bool hasRepN() const { return haveRepN_; }
-    // S5 (plan 4.8): synchrony, the running signed offset (ms, + late) and the last event's own offset (has: once an
-    // event was placed), and the events placed.
-    float sync() const { return sync_.s; }
-    float syncPhaseMs() const { return sync_.dMs; }
-    float syncLastOffsetMs() const { return lastSyncOffMs_; }
-    bool hasSync() const { return sync_.has(); }
-    uint32_t syncEvents() const { return sync_.n; }
     // The onset verifier (owner 2026-12-24: SnareScore::pHit carried to each picked onset, read by the vote). Each pick is
     // settled once: SCORED (the un-biased candidate at its frame was decided and scored: its pHit), WARMUP (decided in
     // the score's normaliser warm-up: no pHit) or UNMATCHED (no candidate at its frame:
@@ -165,25 +147,6 @@ public:
     // Host only (the harness's --verifier-dump, the unit tests): each settled pick, in pick order.
     static inline void (*verifyHook)(uint32_t pickFrame, VerifyStatus st, float pHit) = nullptr;
 #endif
-    // The hi-hat grid (plan 4.16, Tatum.h; reported only), as of the last decision: tau, the tatum in frames (has: the
-    // window full and a supported peak); tatumOk, today's period a tatum multiple (has: tau and a period); agreeT, S2's
-    // agree with the tatum's vote added (has: as agree; equal to agree when tau is absent).
-    float tatum() const { return tau_; }
-    bool hasTatum() const { return haveTau_; }
-    bool tatumOk() const { return tatumOk_; }
-    bool hasTatumOk() const { return haveTatumOk_; }
-    float agreeT() const { return agreeT_; }
-    bool hasAgreeT() const { return haveAgreeT_; }
-    // High-flux samples outside [0, 1] the tatum refused (a bug upstream; the harness checks 0).
-    uint32_t tatumRejected() const { return tatum_.rejected(); }
-    const Tatum& tatumWindow() const { return tatum_; }
-    // The pumping score (plan 4.19, Pumping.h; reported only): the latest scored kick event's duck, the pad band's dip
-    // after it in dB (has: an event scored); pumping in force (has: 32 scored events decided).
-    bool hasDuck() const { return pump_.hasDuck(); }
-    float duck() const { return pump_.duck(); }
-    bool hasPumping() const { return pump_.hasInForce(); }
-    bool pumping() const { return pump_.inForce(); }
-    const Pumping& pumpingScore() const { return pump_; }
     uint16_t switches() const { return switches_; }
     uint32_t s3SkippedLong() const { return s3SkippedLong_; }   // cycles too long for S3's bins (stream "s3x")
     uint32_t lastKickFrame() const { return haveKick_ ? lastKick_ : 0; }
@@ -195,7 +158,7 @@ public:
     float s3P(int i) const { return p(i); }
     uint16_t s3Alpha(int i) const { return alpha_[i]; }
     uint16_t s3Beta(int i) const { return beta_[i]; }
-    // The kick evidence (plan 4.25; the kicks it rejects are left out of the lock's check, S1-S5 and the kick gate): each kick event's percussiveness, decided K frames later.
+    // The kick evidence (plan 4.25; the kicks it rejects are left out of the lock's check, S1, S2 and the kick gate): each kick event's percussiveness, decided K frames later.
     const KickEvidence& kickEvidence() const { return ke_; }
     // Off (L4): nothing is pushed or decided; nothing else changes.
     void setKickEvidence(bool on) { keOn_ = on; if (!on) ke_.reset(); }
@@ -237,7 +200,7 @@ public:
         snare_.step(frame, in);
         if (snare_.events() != events) {
             ev_.add(DrumEvents::SNARE, snare_.lastFrame());   // a decided snare event: the lock's check
-            placeDrum(snare_.lastFrame());
+            drumHeard(snare_.lastFrame());
         }
         if (pickFill_) settlePicks();
     }
@@ -261,8 +224,7 @@ public:
     // ---------------------------------------------------------------------------------------------------
     // candidate: the onset candidate's strength this frame, 0 = none (AudioTracker::getCandidatePulse).
     // rawBands: the frame's 11 band means before the compressor (KickEvidence::bandMeans), or nullptr (no kick evidence).
-    void onFrame(uint32_t frame, float bassFlux, float highFlux, float candidate, const float* rawBands = nullptr) {
-        tatum_.push(highFlux);   // every frame: the hi-hat grid reads the band, never its events (R3)
+    void onFrame(uint32_t frame, float bassFlux, float candidate, const float* rawBands = nullptr) {
         if (candidate > 0.0f) lastPresence_ = frame, havePresence_ = true;
         const bool present = havePresence_ && frame - lastPresence_ <= PRESENCE_FRAMES;
         const bool kick = kickPick_.step(bassFlux, KICK_DELTA, PRE_MAX, PRE_AVG, MIN_GAP, frame) && present;
@@ -270,31 +232,27 @@ public:
         if (kick) {
             ev_.add(DrumEvents::KICK, frame);
             if (!(keOn_ && rawBands)) {   // no kick evidence to wait for
-                lastKick_ = frame, haveKick_ = true;
-                placeDrum(frame);
+                drumHeard(frame);
             }
             kickTotal_++;
         }
-        if (rawBands) pump_.push(frame, rawBands, kick);   // the un-biased kick events, as the kick evidence's
         if (keOn_ && rawBands) {
             RsProfScope prof(RsProfile::KICK_EVIDENCE);
             // A decided event the kick evidence rejected is marked: the kick gate and the lock's check leave it out.
             if (ke_.push(frame, rawBands, kick)) {
                 if (!ke_.lastKick()) ev_.add(DrumEvents::REJECTED, ke_.lastFrame());
-                if (ke_.lastKick() || RS_MUTANT == 5) placeDrum(ke_.lastFrame());
+                if (ke_.lastKick() || RS_MUTANT == 5) drumHeard(ke_.lastFrame());
             }
         }
     }
 
     // g: today's period (frames; <= 0 = no candidate). srcLag/srcStr: each ACF source's best beat lag, the lag in
     // 20-80 frames (every one) where its normalized autocorrelation is largest, and that value (plan 4.6;
-    // AudioTracker::acfSnapshot). tauIn: the tatum already measured for this decision (H2 on, at its snapshot: plan
-    // 5.3h), reported as is; nullptr (H2 off, the default): measured here on the window as it stands.
-    void onDecision(uint32_t frame, float g, const int srcLag[3], const float srcStr[3],
-                    const Tatum::Measured* tauIn = nullptr) {
+    // AudioTracker::acfSnapshot).
+    void onDecision(uint32_t frame, float g, const int srcLag[3], const float srcStr[3]) {
         // A kept kick or a snare at most 2 s back, inclusive (plan 4.5): age <= 125 frames.
         const bool evidence = hasEvidence(frame);
-        float votes[6];   // the three sources, the two event votes, and the tatum's
+        float votes[5];   // the three sources and the two event votes
         int nv = 0;
         for (int s = 0; s < 3; s++) votes[nv++] = (srcStr[s] > 0.05f && srcLag[s] > 0) ? (float)srcLag[s] : 0.0f;
         {
@@ -312,18 +270,6 @@ public:
         // synthetic A9 until 2026-12-04; plan 4.6 expects undefined).
         haveAgree_ = evidence && agreement(g, votes, nv, agree_);
         haveAgreeLock_ = evidence && agreement(L_, votes, nv, agreeLock_);
-        // The hi-hat grid (plan 4.16): tau on the window as it stands, its mark on today's period, and agree_t
-        if (tauIn) {
-            haveTau_ = tauIn->have;
-            if (haveTau_) tau_ = tauIn->tau;
-        } else {
-            RsProfScope prof(RsProfile::TATUM);
-            haveTau_ = tatum_.compute(tau_);
-        }
-        haveTatumOk_ = haveTau_ && g > 0.0f;
-        tatumOk_ = haveTatumOk_ && Tatum::ok(g, tau_);
-        if (haveTau_) votes[nv++] = Tatum::vote(tau_);
-        haveAgreeT_ = evidence && agreement(g, votes, nv, agreeT_);
     }
 
     // A phase wrap began a cycle of `periodF` frames `back` frames before `frame` (back = phase x period): S1's
@@ -528,15 +474,9 @@ private:
         return nf ? counts[best] : 0;
     }
 
-    // S5 (plan 4.8): a drum the lock checks itself on (a kick the kick evidence kept, or a snare), once it is decided,
-    // against the nearest hit it predicts. Until 2027-01-01 every bass-flux event counted, and most of those are bass
-    // notes the lock leaves out (the kick evidence keeps 10-50% of them on the reviews).
-    void placeDrum(uint32_t frame) {
+    // S1's and S2's evidence: a drum the lock checks itself on (a kick the kick evidence kept, or a snare), once it is decided.
+    void drumHeard(uint32_t frame) {
         if (!haveKick_ || (int32_t)(frame - lastKick_) > 0) lastKick_ = frame, haveKick_ = true;
-        float off;
-        if (!pl_.hitOffset(frame, off)) return;
-        lastSyncOffMs_ = off * (1000.0f / FPS);
-        sync_.update(lastSyncOffMs_);
     }
 
     // --- S3 ---
@@ -711,7 +651,6 @@ private:
     // S3's new-track signal: the snare score's normaliser restarts.
     void newTrackSignal() {
         snare_.newTrack();
-        pump_.reset();   // its verdict is over the last 32 events: the last song's
 #ifdef BLINKY_HOST_HARNESS
         if (newTrackHook) newTrackHook();
 #endif
@@ -980,11 +919,6 @@ private:
 #endif
     }
 
-    Tatum tatum_;                 // the hi-hat grid (plan 4.16): the high band's last 256 frames, Q24
-    Pumping pump_;                // the pumping score (plan 4.19): the pad band's last 32 levels, the events in flight
-    float tau_ = 0.0f, agreeT_ = 0.0f;
-    Synchrony sync_;              // S5 (plan 4.8)
-    float lastSyncOffMs_ = 0.0f;  // the last placed event's own offset, ms
     static constexpr int PICK_RING = 4;
     uint32_t picks_[PICK_RING] = {0};   // the verifier's waiting picks
     uint8_t pickFill_ = 0;
@@ -1000,11 +934,10 @@ private:
     bool havePresence_ = false, haveKick_ = false, locked_ = false, haveSupport_ = false;
     bool haveAgree_ = false, haveAgreeLock_ = false, s3Active_ = false, haveEma_ = false, haveRep_ = false;
     bool haveRepN_ = false, havePrev_ = false, gateOn_ = true, keOn_ = true, snareOn_ = true;
-    bool haveTau_ = false, tatumOk_ = false, haveTatumOk_ = false;
-    bool haveAgreeT_ = false, haveCollected_ = false;
+    bool haveCollected_ = false;
 };
 
 // R6 (plan 8; the owner's hard cap, 2026-12-07): all of RhythmSignals' state within 4 KB on the nRF52840, raised to
-// 5 KB for the hi-hat grid's exact port (owner, 2026-12-24; ask before going past it), where the json info's rsBytes is
+// 5 KB (owner, 2026-12-24; ask before going past it), where the json info's rsBytes is
 // this sizeof (it has no pointers, so the host's equals the chip's).
 static_assert(sizeof(RhythmSignals) <= 5120, "RhythmSignals over R6's 5 KB: pack or find room, don't trim features");
