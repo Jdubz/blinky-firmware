@@ -10018,3 +10018,25 @@ Part of `plcarry`'s gain is the record's readers seeing what `nextHit` already s
 | Lower floors (0.2) | present 78%, right 97%, one point more wrong time |
 
 So the signal is right, and the idea is implemented more crudely than its source, but there is little wrong tempo left for it to correct. The softer, joint weighting with memory is not built; its ceiling is the same +0.01. By 5.3v's rule the grid's code goes; the owner decides.
+
+### 5.3aa Every signal gets the grid's treatment (written 2027-01-02, the owner's request: "make sure all signals get the full treatment, then we can decide which to remove"; before any number of it)
+
+5.3w and 5.3x asked one question of S1, S2, S3, S5 and the pumping score: does it say how well the next cycle will go, beyond the lock's own evidence E? That is fair to a confidence signal. Pumping was built to tell kicks from bass notes, S5's offset to correct timing, S1 to choose the cycle. Those jobs were last tested before the single tracker and before 5.3x's repairs, or never. The live signals (the kick evidence, the snare score's events and `pHit`, the vote's memory, the pattern bias) are checked the same way, so that one list covers them all.
+
+**For each signal, in this order:**
+
+1. **The source.** What the paper does with it, and every departure of ours that could matter.
+2. **Its own job.** Does it do what it was built for? Measured on job 09773c96f517's 54 `today` plays (83c7517a, both chips), against the labels.
+3. **The ceiling.** What PL_f (bar chance level) would gain if the signal did that job without error, everything else as it is.
+4. **A real use.** The simplest use its source supports, with any constant fitted with the scored track held out. Steering can't be replayed from a capture, so a use that changes the tracker runs on the host through both chips' measured mic paths.
+5. **Overlap.** Whether another signal already does the job.
+
+**The rule:**
+
+- **It earns a chip run** if the real use gains PL_f on the mean of 18 tracks on both chips' data, its 95% interval is above 0 on one and its low end above -0.01 on the other, and drum F's low end is above -0.01 on both. The chips then decide by 5.3m's five conditions.
+- **It is a candidate for removal** if its ceiling is under +0.01 on both, or it fails at its own job on both (no better than chance, 95%).
+- **Otherwise it is open:** the job is worth doing and this signal, as used, doesn't do it. What is missing is written down, and the owner decides.
+- At most three uses are tried for one signal, and every one tried is reported. With this many signals one may pass by luck: the chip run is the guard.
+- A live signal is judged by taking it out. It stays unless removing it costs nothing.
+
+Nothing is deleted on this section's word. The owner decides from the full list.
