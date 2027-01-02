@@ -9996,6 +9996,25 @@ Part of `plcarry`'s gain is the record's readers seeing what `nextHit` already s
 
 **The first try at the run stopped early (job 0446edc0ca25, f976af6d, 2027-01-01): 29 of 162 plays, not judged.** The nRF52840 hung at the end of its 29th play and its watchdog reset it. `live()`, which fills the stream's lines, read the lock in the middle of a cycle's report: the new cycle's bins with the old one's length, none within it, so `nextHit`'s new period-after-period loop never ended. It does not depend on `plcarry`; the recorded cycles pass through that state 7 times in 29 plays on the nRF52840 and 6 on the ESP32-S3. Fixed in #683 (the stream reads a whole copy). The run starts again from the beginning on the fixed build, all 162 plays; the conditions above are unchanged and none of the 29 plays' scores is used.
 
+**The chips (2027-01-02, job 5aaa4f8bfd70, e9a63707, all 162 plays): the gap fix alone fails; the fill-ins on top of it pass.**
+
+| Condition | `carry` less `today`, ESP32-S3 | nRF52840 | `carryfill` less `carry`, ESP32-S3 | nRF52840 |
+|---|---|---|---|---|
+| 1. PL_f (bar null) | +0.008 [-0.007, +0.024] | +0.007 [-0.003, +0.017] | +0.011 [+0.004, +0.019] | +0.009 [+0.002, +0.017] |
+| 2. Without the top track | +0.002 [-0.010, +0.015] | +0.003 [-0.005, +0.010] | +0.008 [+0.002, +0.014] | +0.007 [-0.000, +0.013] |
+| 3. Drum F | -0.001 [-0.007, +0.006] | -0.001 [-0.003, +0.002] | +0.005 [-0.001, +0.011] | -0.001 [-0.005, +0.002] |
+| 3. kickR50 | -0.004 [-0.010, +0.002] | +0.004 [-0.002, +0.010] | +0.005 [-0.001, +0.012] | -0.002 [-0.008, +0.003] |
+| 4. Wrong and locked | +0.002 | -0.001 | +0.000 | +0.003 |
+| 5. Longest frame in the music | 19 ms | 22 ms | 20 ms | 22 ms |
+| | **fails: above 0 on neither** | | **passes** | |
+
+Top tracks left out: techno-minimal-01 (both chips) for `carry`; reggaeton-fuego-lento (ESP32-S3) and dubstep-edm-halftime (nRF52840) for `carryfill`. As in 5.3v, the captures don't hold the count of late frames or overruns, only the longest frame.
+
+- **Both together against `today` (not a comparison the rule named):** PL_f +0.018 [+0.003, +0.034] on the ESP32-S3 and +0.016 [+0.008, +0.024] on the nRF52840; without techno-minimal-01, +0.014 [-0.000, +0.028] and +0.014 [+0.006, +0.021]. Drum F +0.004 and -0.002, kickR50 +0.001 on both, wrong and locked +0.002 and +0.001.
+- **The fill-ins' three tries:** PL_f +0.011, +0.013, +0.009 on the nRF52840 and +0.009, +0.011, +0.011 on the ESP32-S3 (the first two without the gap fix). The first failed on the nRF52840's drum F, the second on condition 2. The gain is the same size each time; what moved is which side of a line the margins fell.
+- **U moves within noise:** +0.007 and -0.010 for `carry`, +0.010 and +0.017 for the fill-ins on top.
+- **By the rule** the gap fix's code would go and the fill-ins' place is the owner's decision. The two are not independent: the fill-ins passed on top of the fix, and without it the lock's check and `nextHit` disagree again about what is predicted in the gap.
+
 ### 5.3z What the hi-hat grid is for, and whether the signal is used as its source does (2027-01-01, the owner's question; exploratory, on job 09773c96f517's captures)
 
 **What it is for.** The hi-hats' even spacing (the tatum) says which beat periods are possible: a true beat is 2, 3, 4, ... tatums long. `tatumperiod` 1 removes the candidate periods that don't fit it.
