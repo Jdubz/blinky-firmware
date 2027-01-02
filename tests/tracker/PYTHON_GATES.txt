@@ -23,8 +23,6 @@ tests/tracker/test_rhythm_harness.py
 tests/tracker/test_rhythm_signals_l2.py
 tests/tracker/test_rhythm_signals_l4_harness.py
 tests/tracker/test_snare_score_harness.py
-tests/tracker/test_synchrony_harness.py
 tests/tracker/test_synth_kit.py
 tests/tracker/test_synth.py
-tests/tracker/test_tatum_harness.py
 tests/tracker/test_verifier_harness.py

@@ -170,7 +170,7 @@ static Value bundle(const Value& cap, int run, double seek, double dur) {
     Value u = Value::object();
     u.set("track", Value(STEM));
     Value st = Value::object();
-    st.set("tatumperiod", Value(true));
+    st.set("votememory", Value(true));
     u.set("config", Value("full"));
     u.set("settings", st);
     u.set("run", Value::integer(run));
@@ -259,7 +259,7 @@ static void testUnit() {
     const Value cap = capture(s, 230.0);
     const Value good = bundle(cap, 2, 5.0, 90.0);
     const cpl::Unit u = cpl::parseUnit(good, fileFor(2));
-    CHECK(u.track == STEM && u.row.name() == "config:full" && u.settings == "{\"tatumperiod\": true}" && u.run == 2 &&
+    CHECK(u.track == STEM && u.row.name() == "config:full" && u.settings == "{\"votememory\": true}" && u.run == 2 &&
               u.seek == 5.0 && u.durationS == 90.0 && u.trackS == 120.0 && !u.failed,
           "a good unit: %s %s %s run %d", u.track.c_str(), u.row.name().c_str(), u.settings.c_str(), u.run);
     auto edit = [&](const std::function<void(Value&)>& f) {

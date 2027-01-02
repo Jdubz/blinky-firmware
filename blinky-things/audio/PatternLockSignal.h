@@ -34,7 +34,7 @@
 // window, two misses for a right prediction, found writing these tests, 2026-12-10.)
 //
 // This is the only pattern (2026-12-31): AudioTracker reads the bar it folded at each cycle (takePattern) for the
-// LEDs' pulse and the picker's bias, and S5 places each kick event against its predicted hits (hitOffset).
+// LEDs' pulse and the picker's bias.
 //
 // The cycle record (reported only; plan 4.27, "The pattern lock signal on the box's chips"): what a scorer needs to
 // place each cycle's predictions on the chip's frame clock: the cycle's number, predictor's number (PREDICTOR),
@@ -171,47 +171,6 @@ public:
     float cyclePeriod() const { return curP_; }
     uint32_t cycles() const { return cycles_; }
     uint32_t runSplits() const { return check_.runSplits; }
-    // S5's input (plan 4.8; RhythmSignals' Synchrony): the signed offset, in frames, of an event at `frame` from the
-    // nearest predicted bin, over the cycle before, the cycle in force and the one after (its bins shifted a period; so is
-    // the one before when there was none). False when there is none to place (no cycle, or none of its bins predicted). Causal:
-    // the cycle in force when the event is heard, so an event just before a report is placed on the cycle ending.
-    // Halfway between two positions the earlier wins (the event is late): of two equally near, the positive offset is
-    // kept. The scan isn't in time order across the cycle boundary (bin 0's next-cycle copy comes before the later bins),
-    // so the tie is decided by the sign, not by which came first (review, 2026-12-24).
-    bool hitOffset(uint32_t frame, float& offsetFrames) const {
-        if (!haveCur_ || curLen_ <= 0 || curPQ_ <= 0) return false;
-        // the event relative to the cycle's start, Q16 (a signed 32-bit frame difference: events are recent)
-        const int64_t e = (int64_t)(int32_t)(frame - curFrame_) * Q + curBackQ_;
-        // Its own cycle must predict something, or it would be placed far off a neighbour's hits. An event is settled 2-4
-        // frames late, so that can be the cycle before.
-        const bool previous = e < 0 && havePrev_ && PL_MUTANT != 89;   // mutant 89: always the cycle in force
-        const bool current = predictedCount() > 0;
-        if (previous ? !predictedBefore() : !current) return false;
-        bool found = false;
-        int64_t best = 0;
-        const auto near = [&](int64_t at) {
-            const int64_t d = e - at;
-            const int64_t ad = d < 0 ? -d : d, ab = best < 0 ? -best : best;
-            if (!found || ad < ab || (ad == ab && d > best)) best = d, found = true;
-        };
-        // The predictions a period either side of the event hold the nearest (mutant 32: this cycle only). The cycle in force
-        // begins at 0, so for an event before it that is its first period (mutant 92: short of it).
-        const int64_t last = (e > 0 || PL_MUTANT == 92 ? e : 0) + curPQ_;
-        int64_t at = 0;
-        if (current) {
-            Train t(mask_, curLen_, havePrev_ || PL_MUTANT == 32 ? 0 : -(int64_t)curPQ_, curPQ_, e - curPQ_);
-            while (t.next(at) && at <= last) near(at);
-        }
-        if (havePrev_ && PL_MUTANT != 32 && prevPQ_ > 0) {
-            // those before this cycle's start; with nothing in the cycle in force, the last one's hits go on
-            const int64_t x = current && e > 0 ? 0 : e;
-            Train t(check_.prevMask, check_.prevLen, previousStart() + curBackQ_, prevPQ_, x - prevPQ_);
-            while (t.next(at) && at <= x + prevPQ_)
-                if (at < 0 || !current) near(at);
-        }
-        if (found) offsetFrames = (float)best / (float)Q;
-        return found;
-    }
     // The last bar's multiple of the period (1 before the first).
     int lastMultiple() const { return lastMult_; }
     // The bar: the power of two that brings periodF into 1.5-3 s (93.75 to 187.5 frames); 1 when the
@@ -367,11 +326,6 @@ private:
         }
     };
     // The previous cycle's start (Q16, relative to the report frame).
-    bool predictedBefore() const {
-        for (int j = 0; j < check_.prevLen; j++)
-            if (bitAt(check_.prevMask, (uint32_t)j)) return true;
-        return false;
-    }
     int64_t previousStart() const { return (int64_t)(int32_t)(prevFrame_ - curFrame_) * Q - prevBackQ_; }
     // The peak rule (the predicted bins): local maxima >= 0.5 of a circular pattern of nb
     // bins, the later of two equal neighbours; none under 3 bins.

@@ -3,7 +3,6 @@
 #include "RhythmSignals.h"
 #include "RsOwnTime.h"
 #include "CostWindow.h"
-#include "TatumPeriod.h"
 #include "VerifierVote.h"
 #include "AudioControl.h"
 #include "../hal/Platform.h"
@@ -191,13 +190,6 @@ public:
     void setSnareForTest(bool on) { rhythmSignals_.setSnare(on); }
     using RhythmOverrideHook = float (*)(void* ctx, int src, float value);
     void setRhythmOverrideHook(RhythmOverrideHook hook, void* ctx) { rhythmOverrideHook_ = hook; rhythmOverrideCtx_ = ctx; }
-    // Test hook (plan 4.16, the hi-hat grid's what-if): once per decision, after pass 1 has listed its candidates and
-    // before pass 2 scores any, with the snapshot's frame on RhythmSignals' clock and each candidate's period,
-    // multiplier and derived flag; the hook sets keep[i] (all true on entry), and pass 2 skips a candidate it clears.
-    // Unset (the default, and every device build): every candidate is scored, as without it.
-    using CandidateFilterHook = void (*)(void* ctx, uint32_t signalFrame, const int* period, const int* multiplier,
-                                         const bool* derived, int n, bool* keep);
-    void setCandidateFilterHook(CandidateFilterHook hook, void* ctx) { candFilterHook_ = hook; candFilterCtx_ = ctx; }
     // Test hook (plan 4.17, the phase filter's shadow, reported only): what a second phase estimate beside today's needs
     // to know of the tracker, with the frame on RhythmSignals' clock. 'D' each applied decision, after the phase
     // correction: v = {target phase, fractional period, 1 if the phase snapped (period jump) else 0}. 'A' each cycle's
@@ -206,24 +198,6 @@ public:
     using PhaseTraceHook = void (*)(void* ctx, char kind, uint32_t signalFrame, const double* v, int nv,
                                     const float* pattern, int n);
     void setPhaseTraceHook(PhaseTraceHook hook, void* ctx) { phaseTraceHook_ = hook; phaseTraceCtx_ = ctx; }
-    // Test hook (plan 5.3h, H2's invariants): once per decision, after H2 chose, with the snapshot's frame on
-    // RhythmSignals' clock, H2's state (its tau and action), every scored candidate (fractional period, integer period,
-    // multiplier, score; n of them, in pass 2's order), the running best's fractional period (0: none) and the
-    // period put in force (0: none). Unset (the default, and every device build):
-    // nothing is called.
-    struct TatumPeriodTrace {
-        uint32_t snapSignalFrame;
-        const TatumPeriod* tp;
-        const float* periodF;
-        const int16_t* period;
-        const uint8_t* multiplier;
-        const bool* longCycle;
-        const float* score;
-        int n;
-        float unfilteredF, inForceF;
-    };
-    using TatumPeriodHook = void (*)(void* ctx, const TatumPeriodTrace& t);
-    void setTatumPeriodHook(TatumPeriodHook hook, void* ctx) { tatumPeriodHook_ = hook; tatumPeriodCtx_ = ctx; }
 #endif
 
     // Alias for JSON audio stream ("onset" field)
@@ -340,10 +314,9 @@ public:
     // RS_STAGE_DECISION is S1 and S2's agreement; S2's event votes are RS_STAGE_VOTES. The pattern-sequence table's and
     // the cycle choice's stages (after S3) went with them on 2026-12-08: the snare and the votes moved up two. The
     // pattern lock signal's cycle work (plan 4.27: the check and the fold) is RS_STAGE_PATTERN_LOCK, appended
-    // 2026-12-10 (RS_STAGE_S3 no longer includes it). The hi-hat grid's tau at a decision (plan 4.16) is RS_STAGE_TATUM,
-    // appended 2026-12-24 (RS_STAGE_DECISION no longer includes it).
+    // 2026-12-10 (RS_STAGE_S3 no longer includes it).
     enum RsStage { RS_STAGE_KE_BANDS = 0, RS_STAGE_PICKERS, RS_STAGE_KICK_EVIDENCE, RS_STAGE_DECISION, RS_STAGE_S3,
-                   RS_STAGE_SNARE, RS_STAGE_VOTES, RS_STAGE_PATTERN_LOCK, RS_STAGE_TATUM, RS_STAGES };
+                   RS_STAGE_SNARE, RS_STAGE_VOTES, RS_STAGE_PATTERN_LOCK, RS_STAGES };
     uint32_t getRsStageUs(int k) const { return (k >= 0 && k < RS_STAGES) ? rsStageCost_[k].mean : 0; }
     uint32_t getRsStageMaxUs(int k) const { return (k >= 0 && k < RS_STAGES) ? rsStageCost_[k].maxClosed : 0; }
     // The code's own time (audio/RsOwnTime.h): per stage, its mean per call over the spans no interrupt landed in
@@ -422,10 +395,6 @@ public:
     // (the hit score) and its memory (the pattern lock's state). false = not
     // computed (harness --no-rhythm-signals=1 proves the existing outputs don't depend on them, plan L4).
     bool rhythmSignalsEnabled = true;
-    // H2, the hi-hat grid as period evidence (plan 5.3h; TatumPeriod::Mode): serial `tatumperiod`, runtime only, so
-    // part C can run it on the chips. 0 off (the default: today's decision), 1 the candidates' beat in the tatum's
-    // family, 2 the whole period in it. Read at each decision's snapshot.
-    uint8_t tatumPeriod = TatumPeriod::OFF;
 
     // NN profiling
     bool nnProfile = false;
@@ -697,9 +666,6 @@ private:
     int acfBestSource_ = 0;
     int acfBestMultiplier_ = 1;
     bool acfBestDerived_ = false;
-    // H2 (plan 5.3h; TatumPeriod.h): the best kept among the candidates the tatum supports, beside the running best;
-    // tatumPeriod 0 (the default) keeps nothing, as before
-    TatumPeriod tp_;
     // Snapshot
     int acfSnapCount_[3] = {0, 0, 0};
     uint32_t acfSnapFrame_ = 0;
@@ -730,21 +696,8 @@ private:
     void* signalsTraceCtx_ = nullptr;
     RhythmOverrideHook rhythmOverrideHook_ = nullptr;
     void* rhythmOverrideCtx_ = nullptr;
-    CandidateFilterHook candFilterHook_ = nullptr;
-    void* candFilterCtx_ = nullptr;
     PhaseTraceHook phaseTraceHook_ = nullptr;
     void* phaseTraceCtx_ = nullptr;
-    bool acfCandKeep_[ACF_MAX_CANDIDATES] = {};
-    TatumPeriodHook tatumPeriodHook_ = nullptr;
-    void* tatumPeriodCtx_ = nullptr;
-    uint32_t acfSnapSignalFrame_ = 0;   // the snapshot's frame on RhythmSignals' clock (H2's trace)
-    // pass 2's scored candidates, in its order (H2's trace)
-    float acfScoredF_[ACF_MAX_CANDIDATES] = {};
-    int16_t acfScoredP_[ACF_MAX_CANDIDATES] = {};
-    uint8_t acfScoredM_[ACF_MAX_CANDIDATES] = {};
-    bool acfScoredL_[ACF_MAX_CANDIDATES] = {};
-    float acfScoredS_[ACF_MAX_CANDIDATES] = {};
-    int acfScoredN_ = 0;
 #endif
     uint32_t lastFrameEndSampleIdx_ = 0;  // See getLastFrameEndSampleIdx()
     bool haveFrameEnd_ = false;           // lastFrameEndSampleIdx_ is a real frame end (PhaseClock)

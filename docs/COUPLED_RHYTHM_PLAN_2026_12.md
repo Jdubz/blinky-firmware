@@ -10112,3 +10112,8 @@ Nothing is deleted on this section's word. The owner decides from the full list.
 - **Dubstep locks better with the hit score out of the fold** (0.35 to 0.51, 0.31 to 0.50). Not explained; one track.
 - **If S1 goes,** S3's memory must follow the tracker's period (it follows S1's lock), and the parked nudge model (#669) loses inputs it was trained on.
 - **Where the room is:** the hit score. Nothing else measured here has a ceiling near drum F +0.17.
+
+**The owner's decision (2027-01-02): the hi-hat grid, pumping, S1, S2 and S5 go; S3 stays.** In two steps:
+
+1. **The grid (with H2 and `tatumperiod`), pumping and S5 are deleted.** Nothing live read them. Gone: `Tatum.h`, `TatumPeriod.h`, `Pumping.h`, `Synchrony.h`, `PatternLockSignal::hitOffset`, the stream's `tt`, `tok`, `agt`, `dk`, `pmp`, `sy`, `dph`, `json info`'s `tatumPeriod`, the ninth entry of its `rsStage*` arrays (the grid's time), and their tests and harness options. On the 18 reviews (clean audio, both chips' host builds) the hits, the cycle records and every remaining signal are the same, byte for byte. `rsBytes` falls from 4152 to 2944.
+2. **S1 and S2 go next, on their own:** S3's memory has to move from S1's lock to the tracker's own period first, and the nudge model loses three of its inputs.

@@ -39,10 +39,6 @@
 //   last scored picked onset's SnareScore::pHit, nan until one). --verifier-dump=PATH: each settled pick, "frame,status,
 //   phit" (status 0 scored, 1 in the score's warm-up, 2 no un-biased candidate at its frame); the run fails if a pick
 //   is lost or settled twice.
-// S5, phase synchrony (plan 4.8; RhythmSignals' Synchrony, reported only): the rows end with sync,sync_dph (nan until
-//   a kick event was placed). --s5-dump=PATH: after each onFrame call that placed a kick event,
-//   frame,sync,dph_ms,offset_ms (the event's own offset from the nearest kick the fold predicts). Every frame checks
-//   its range (sync in [-1, 0.95], dph within +-100 ms): a violation fails the run.
 //   The harness checks the signal's invariants as it runs (bins within the cycle, hits <= n <= 16, the next hit ahead
 //   of the frame and within three periods) and exits 1 on a violation.
 // --level-dump=PATH: one row per spectral frame: sframe,end_sample,loop,level,mic_level,valley,peak. level is rhythm
@@ -56,32 +52,6 @@
 //   instead of their signals (coupled-rhythm plan D1). --rhythm-oracle-dump=PATH logs "frame,value" for
 //   every frame where the first overridden source read a pulse (the L0/L2 check of the placement).
 //
-// The hi-hat grid (plan 4.16; RhythmSignals' Tatum, reported only): the rows end with tatum,tatum_ok,agree_t as of the
-//   last decision (nan when absent). --tatum-dump=PATH: after each onFrame call, sframe,tau (0 = absent), the chip's
-//   tau on the window as it stands. --tatum-decisions=PATH: after each onDecision call, frame,g,tau,tatum_ok,agree,
-//   agree_t (nan where not measured), the chip's own values. Any high-flux sample the tatum refused (outside [0, 1])
-//   fails the run.
-// The pumping score (plan 4.19; RhythmSignals' Pumping, reported only): the rows end with duck,pump (the latest scored
-//   kick event's pad-band dip in dB, pumping in force; nan until measured). --pumping-dump=PATH: each decided kick
-//   event, in decision order: frame,decided,scored,duck,rejected,in_force (duck nan when unscored; in_force the rule's
-//   state the event was judged by), the chip's own values. --pump-band=low: the low band (FFT bins 1-4, M3's second
-//   band) in place of the pad band (host only). Any event lost (dropped(): a jump in frames, or the queue's unreachable
-//   overflow) or two decided on one frame fails the run.
-// --tatum-filter=N [--tatum-filter-dump=PATH]: the hi-hat grid's what-if. At each decision the candidates are filtered
-//   by the chip's tau at the snapshot's frame: N bit 1 H1 (Tatum::ok), bit 2 H2 (Tatum::inVoteFamily); N = 0 filters
-//   nothing (the hook installed, the L4 check). When tau is absent or no candidate passes, every candidate is kept. The
-//   dump logs one row per candidate: sframe,tau,mode,action,i,period,mult,derived,keep.
-// --tatum-period=off|beat|period: H2, the hi-hat grid as period evidence (plan 5.3h; blinky-things/audio/
-//   TatumPeriod.h, the chip's own decision path and its setting tatumperiod, which this sets). beat: at each decision
-//   where the tatum is present at its snapshot, the period in force is the best scored candidate whose beat (period /
-//   multiplier) is in the tatum vote's x1/x2/x4 family; period: whose whole period is (plan 4.16's what-if H2). No
-//   tatum, or none such scored: today's choice. --tatum-period-dump=PATH: one line per decision,
-//   "sframe,action,tau,unfiltered,in_force" (action: TatumPeriod's A_*; tau 0 when absent; periods 0 for none).
-//   With --tatum-period given (any mode) the run prints "[TATUM-PERIOD] mode=... decisions=N absent=N abstain=N
-//   kept=N moved=N" (moved: H2's decision not today's) and checks, at every decision (exit 1): tau and its presence
-//   are the window's at the snapshot (measured here at the snapshot); the action is the rule's (off, absent, abstain
-//   or kept) from every scored candidate's test recomputed in double; H2's decision is the first best-scored passing
-//   candidate (today's when off, absent or abstaining). Not with --tatum-filter (it drops candidates first).
 // --verifier-vote=off|wait|early: 4e, the onset verifier as a vote (plan 5.3g; blinky-things/audio/VerifierVote.h, the
 //   firmware setting verifiervote). wait: a pick whose un-biased candidate starts at its frame, past the score's warm-up,
 //   is held until the candidate is decided (2 frames) and emitted iff pHit >= the cut (VerifierVote::CUT); a pick without one is emitted at
@@ -194,11 +164,8 @@ int usage() {
         "  --pl-dump=PATH\n"
         "  --pl-record=PATH  the pattern lock signal (plan 4.27)\n"
         "  --level-dump=PATH  each frame's rhythm source 2 (its level) beside the mic's (plan 11)\n"
-        "  --tatum-dump=PATH --tatum-decisions=PATH --tatum-filter=N [--tatum-filter-dump=PATH]  the hi-hat grid\n"
-        "  --pumping-dump=PATH [--pump-band=low|pad]  the pumping score's decided events\n"
         "  --verifier-vote=off|wait|early  4e: the onset verifier as a vote (plan 5.3g)\n"
-        "  --vote-memory=off|locked|always|placebo  the vote's memory of the bars before (placebo: at 0.382 bars)\n"
-        "  --tatum-period=off|beat|period [--tatum-period-dump=PATH]  H2: the hi-hat grid as period evidence (plan 5.3h)\n");
+        "  --vote-memory=off|locked|always|placebo  the vote's memory of the bars before (placebo: at 0.382 bars)\n");
     return 2;
 }
 
@@ -522,152 +489,7 @@ float hook(void*, int src, float value) {
 }
 }  // namespace RhythmOracle
 
-// ---- The hi-hat grid's what-if (--tatum-filter, --tatum-filter-dump; plan 4.16) ----
-// The filter reads the chip's own tau (RhythmSignals' Tatum at the snapshot's frame) and its own tests (Tatum::ok,
-// Tatum::inVoteFamily): one implementation (owner, 2026-12-09).
-static int g_tatumFilter = -1;                  // --tatum-filter=N (bit 1 H1, bit 2 H2); -1: no hook
-static const char* g_tatumFilterDump = nullptr; // --tatum-filter-dump=PATH
-static const char* g_tatumDump = nullptr;       // --tatum-dump=PATH
-static const char* g_tatumDecisions = nullptr;  // --tatum-decisions=PATH
-static const char* g_pumpDump = nullptr;        // --pumping-dump=PATH
 static const char* g_phaseTrace = nullptr;      // --phase-trace=PATH (plan 4.17, the phase filter's inputs)
-
-namespace TatumFilter {
-const AudioTracker* tracker = nullptr;
-FILE* dump = nullptr;
-void hook(void*, uint32_t sframe, const int* period, const int* mult, const bool* derived, int n, bool* keep) {
-    float tau = 0.0f;
-    const bool have = tracker->getRhythmSignals().tatumWindow().compute(tau);
-    const char* action = "absent";
-    if (g_tatumFilter == 0) {
-        action = "off";
-    } else if (have) {
-        int kept = 0;
-        for (int i = 0; i < n; i++) {
-            const float P = static_cast<float>(period[i]);
-            bool ok = true;
-            if (g_tatumFilter & 1) ok = ok && Tatum::ok(P, tau);
-            if (g_tatumFilter & 2) ok = ok && Tatum::inVoteFamily(P, tau);
-            keep[i] = ok;
-            kept += ok;
-        }
-        if (kept == 0) {
-            for (int i = 0; i < n; i++) keep[i] = true;
-            action = "abstain";
-        } else {
-            action = "filter";
-        }
-    }
-    if (dump)
-        for (int i = 0; i < n; i++)
-            std::fprintf(dump, "%u,%.9g,%d,%s,%d,%d,%d,%d,%d\n", sframe, have ? static_cast<double>(tau) : 0.0,
-                         g_tatumFilter, action, i, period[i], mult[i], derived[i] ? 1 : 0, keep[i] ? 1 : 0);
-}
-}  // namespace TatumFilter
-
-// H2's invariants and summary (--tatum-period; plan 5.3h): the tatum measured here at each snapshot (a candidate filter
-// hook that keeps every candidate), and each decision's action and choice against the rule recomputed in double.
-static int g_tatumPeriod = -1;                   // --tatum-period=NAME (TatumPeriod::Mode); -1: not given
-static const char* g_tatumPeriodDump = nullptr;  // --tatum-period-dump=PATH
-namespace TatumPeriodCheck {
-const AudioTracker* tracker = nullptr;
-FILE* dump = nullptr;
-unsigned violations = 0, ties = 0;
-long long decisions = 0, absent = 0, abstain = 0, kept = 0, moved = 0;
-bool haveSnap = false, snapHave = false;
-uint32_t snapFrame = 0;
-float snapTau = 0.0f;
-void fail(const char* what, uint32_t frame, double got, double want) {
-    if (violations++ < 10)
-        std::fprintf(stderr, "tatum-period invariant at frame %u: %s (%.9g, expected %.9g)\n", frame, what, got, want);
-}
-// keeps every candidate: records the tatum on the window at the snapshot
-void snapshot(void*, uint32_t sframe, const int*, const int*, const bool*, int, bool*) {
-    float tau = 0.0f;
-    snapHave = tracker->getRhythmSignals().tatumWindow().compute(tau);
-    snapTau = snapHave ? tau : 0.0f;
-    snapFrame = sframe;
-    haveSnap = true;
-}
-// x in y's x1/x2/x4 family after halving x into the beat range, the vote doubled to 20 (Tatum's rule, in double):
-// 1 in, 0 out, -1 within 1e-5 of a 4% edge (a tie the float test may decide either way)
-int inFamily(double x, double tau) {
-    while (x > 80.0) x /= 2.0;
-    double v = tau;
-    while (v < 20.0) v *= 2.0;
-    const double hi = std::max(x, v), lo = std::min(x, v);
-    int r = 0;
-    for (double k : {1.0, 2.0, 4.0}) {
-        const double d = std::fabs(hi - k * lo) - 0.04 * k * lo;
-        if (std::fabs(d) <= 1e-5 * k * lo) return -1;
-        if (d < 0.0) r = 1;
-    }
-    return r;
-}
-void hook(void*, const AudioTracker::TatumPeriodTrace& t) {
-    const TatumPeriod& tp = *t.tp;
-    const uint32_t f = t.snapSignalFrame;
-    const int mode = static_cast<int>(tp.currentMode());
-    decisions++;
-    if (mode != g_tatumPeriod) fail("the decision's mode isn't the switch's", f, mode, g_tatumPeriod);
-    const bool on = g_tatumPeriod != TatumPeriod::OFF;
-    if (on) {
-        // (the hook runs only when pass 1 listed a candidate: with none scored there may be no measurement)
-        if (!haveSnap) {
-            if (t.n > 0) fail("no tatum measured at this decision's snapshot", f, 0.0, f);
-        } else if (snapFrame != f) {
-            fail("the snapshot's tatum is another decision's", f, snapFrame, f);
-        } else if (tp.hasTau() != snapHave) fail("tau's presence isn't the snapshot window's", f, tp.hasTau(), snapHave);
-        else if (snapHave && tp.tau() != snapTau) fail("tau isn't the snapshot window's", f, tp.tau(), snapTau);
-    } else if (tp.hasTau()) {
-        fail("tau measured with the switch off", f, tp.tau(), 0.0);
-    }
-    haveSnap = false;
-    // the rule, from the scored candidates
-    int want = TatumPeriod::A_OFF;
-    double wantF = t.unfilteredF;
-    bool tie = false;
-    if (on && !tp.hasTau()) want = TatumPeriod::A_ABSENT;
-    if (on && tp.hasTau()) {
-        double bestS = -1.0;
-        for (int i = 0; i < t.n; i++) {
-            const double P = t.periodF[i];
-            int in = 0;
-            if (g_tatumPeriod == TatumPeriod::BEAT && t.longCycle[i]) {   // any multiplier with its beat in the beat range
-                for (double m : {2.0, 3.0, 4.0, 6.0, 8.0}) {
-                    if (P / m < 20.0 || P / m > 80.0) continue;
-                    const int k = inFamily(P / m, tp.tau());
-                    if (k && in != 1) in = k;
-                }
-            } else {
-                in = inFamily(g_tatumPeriod == TatumPeriod::BEAT ? P / t.multiplier[i] : P, tp.tau());
-            }
-            if (in < 0) tie = true;
-            if (in == 1 && t.score[i] > bestS) bestS = t.score[i], wantF = P;
-        }
-        want = bestS >= 0.0 ? TatumPeriod::A_KEPT : TatumPeriod::A_ABSTAIN;
-        if (want == TatumPeriod::A_ABSTAIN) wantF = t.unfilteredF;
-    }
-    if (tie) {
-        ties++;
-    } else {
-        if (tp.action() != want) fail("the action isn't the rule's", f, tp.action(), want);
-        if (t.inForceF != static_cast<float>(wantF)) fail("H2's decision isn't the rule's", f, t.inForceF, wantF);
-    }
-    absent += tp.action() == TatumPeriod::A_ABSENT;
-    abstain += tp.action() == TatumPeriod::A_ABSTAIN;
-    kept += tp.action() == TatumPeriod::A_KEPT;
-    moved += t.inForceF != t.unfilteredF;
-    if (dump)
-        std::fprintf(dump, "%u,%d,%.9g,%.9g,%.9g\n", f, static_cast<int>(tp.action()),
-                     tp.hasTau() ? static_cast<double>(tp.tau()) : 0.0, t.unfilteredF, t.inForceF);
-}
-void summary() {
-    static const char* const NAMES[3] = {"off", "beat", "period"};
-    std::fprintf(stderr, "[TATUM-PERIOD] mode=%s decisions=%lld absent=%lld abstain=%lld kept=%lld moved=%lld ties=%u\n",
-                 NAMES[g_tatumPeriod], decisions, absent, abstain, kept, moved, ties);
-}
-}  // namespace TatumPeriodCheck
 
 // The CSV's `onsets` cell: the update's onsets as age_ms:strength, joined by '|' ("-": none). The age is how long before
 // the row the onset was heard; readers place it there (tracker_metrics.h), as the box does with the TRANSIENT line.
@@ -920,10 +742,8 @@ static double g_noSnare = -1.0;               // --no-snare=1: the snare score o
 static const char* g_snareDump = nullptr;     // --snare-dump=PATH (stage D)
 static const char* g_snareFullDump = nullptr; // --snare-full-dump=PATH (stage D, the ESP32-S3's configuration)
 static const char* g_snareRestarts = nullptr; // --snare-restarts=PATH (the snare normaliser's new-track signals)
-static const char* g_s5Dump = nullptr;        // --s5-dump=PATH: S5 at each placed kick event (4.8)
 static const char* g_verifierDump = nullptr;  // --verifier-dump=PATH: each settled picked onset (the verifier)
 static FILE* g_verifierOut = nullptr;
-static unsigned g_s5Violations = 0;
 static const char* g_plDump = nullptr;        // --pl-dump=PATH: the pattern lock signal after each cycle call (4.27)
 static const char* g_nudgeOut = nullptr;      // --nudge-out=PATH: the hit nudge's own reports (ESP32-S3 builds)
 static const char* g_nudgeDump = nullptr;     // --nudge-dump=PATH: each cycle's estimate and trust signals (the hit nudge model)
@@ -974,27 +794,6 @@ bool recordOk(const PatternLockSignal& pl, uint32_t frame, PatternLockSignal::Re
     return ok;
 }
 FILE* voteOut = nullptr;   // --vote-dump
-FILE* s5Out = nullptr;     // --s5-dump
-FILE* tatumOut = nullptr;  // --tatum-dump
-FILE* tatumDecOut = nullptr;  // --tatum-decisions
-FILE* pumpOut = nullptr;      // --pumping-dump
-uint32_t pumpSeen = 0;        // decisions written (or checked) so far
-uint32_t pumpViolations = 0;  // two decided on one frame
-uint32_t s5Seen = 0;
-// After an onFrame call: S5's range, and its update when one came (plan 4.8).
-void s5Dump(const float* in, const RhythmSignals& r) {
-    if (r.hasSync() && !(r.sync() >= -1.0f && r.sync() <= Synchrony::CAP && r.syncPhaseMs() >= -Synchrony::CLAMP_MS &&
-                         r.syncPhaseMs() <= Synchrony::CLAMP_MS)) {
-        std::fprintf(stderr, "S5 invariant: frame %u sync %g dph %g\n", static_cast<unsigned>(in[0]), r.sync(),
-                     r.syncPhaseMs());
-        g_s5Violations++;
-    }
-    if (r.syncEvents() == s5Seen) return;
-    s5Seen = r.syncEvents();
-    if (s5Out)
-        std::fprintf(s5Out, "%u,%.9g,%.9g,%.9g\n", static_cast<unsigned>(in[0]), r.sync(), r.syncPhaseMs(),
-                     r.syncLastOffsetMs());
-}
 // After a cycle call: the pattern lock signal's cycle (plan 4.27), and its invariants.
 void plDump(const float* in, const RhythmSignals& r) {
     const PatternLockSignal& pl = r.patternLock();
@@ -1043,29 +842,6 @@ void hook(void*, char kind, const float* in, int n, const RhythmSignals& r) {
     if (s3Out && kind == 'C') s3Dump(in, r);
     if (kind == 'C') plDump(in, r);
     if (kind == 'C' && nudgeOut) nudgeDump(static_cast<uint32_t>(in[0]), r);
-    if (kind == 'F') s5Dump(in, r);
-    if (kind == 'F' && tatumOut) {   // the chip's tau on the window as it stands, every frame (plan 4.16)
-        float tau = 0.0f;
-        const bool have = r.tatumWindow().compute(tau);
-        std::fprintf(tatumOut, "%u,%.9g\n", static_cast<unsigned>(in[0]), have ? static_cast<double>(tau) : 0.0);
-    }
-    if (kind == 'F') {   // the pumping score: at most one event decided per frame (Pumping.h, PENDING)
-        const Pumping& pm = r.pumpingScore();
-        if (pm.decided() > pumpSeen + 1) pumpViolations++;
-        if (pm.decided() != pumpSeen && pumpOut)
-            std::fprintf(pumpOut, "%u,%u,%d,%.9g,%d,%d\n", static_cast<unsigned>(pm.lastFrame()),
-                         static_cast<unsigned>(in[0]), pm.lastScored() ? 1 : 0,
-                         pm.lastScored() ? static_cast<double>(pm.lastDuck()) : NAN, pm.lastRejected() ? 1 : 0,
-                         pm.lastInForce() ? 1 : 0);
-        pumpSeen = pm.decided();
-    }
-    if (kind == 'D' && tatumDecOut) {   // as onDecision left them
-        const auto v = [](bool have, float x) { return have ? static_cast<double>(x) : NAN; };
-        std::fprintf(tatumDecOut, "%u,%.9g,%.9g,%.0f,%.9g,%.9g\n", static_cast<unsigned>(in[0]),
-                     static_cast<double>(in[1]), v(r.hasTatum(), r.tatum()),
-                     v(r.hasTatumOk(), r.tatumOk() ? 1.0f : 0.0f), v(r.hasAgree(), r.agree()),
-                     v(r.hasAgreeT(), r.agreeT()));
-    }
     if (!out) return;
     std::fprintf(out, "%c", kind);
     for (int i = 0; i < n; i++) std::fprintf(out, ",%.9g", in[i]);
@@ -1099,9 +875,9 @@ static const char* g_onsetDetector = nullptr;  // --onset-detector=NAME
 
 // --rs-driver=DIR (alone): drive RhythmSignals directly from a call trace on stdin, one call per line in the
 // --signals-trace head format (plan 4.25, L3 on constructed inputs such as the kick gate's pending rule):
-// "F,frame,bassFlux,highFlux,candidate,b0..b10", "D,frame,g,lag0,lag1,lag2,str0,str1,str2", "C,frame,back,period".
-// Writes DIR/sig.csv (the trace with every call's outputs), DIR/s3.csv (S3's counts) and DIR/tatum.csv (the tatum after
-// each F call), as a harness run's --signals-trace, --s3-dump and --tatum-dump.
+// "F,frame,bassFlux,candidate,b0..b10", "D,frame,g,lag0,lag1,lag2,str0,str1,str2", "C,frame,back,period".
+// Writes DIR/sig.csv (the trace with every call's outputs) and DIR/s3.csv (S3's counts), as a harness run's
+// --signals-trace and --s3-dump.
 static int rsDriver() {
     static RhythmSignals rs;
     static HitHistory hits;   // none: the driver feeds no snare frames
@@ -1118,9 +894,9 @@ static int rsDriver() {
             p = end;
         }
         const uint32_t frame = static_cast<uint32_t>(v[0]);
-        if (kind == 'F' && n == 4 + KickEvidence::NB) {
+        if (kind == 'F' && n == 3 + KickEvidence::NB) {
             hits.onFrame(frame);
-            rs.onFrame(frame, v[1], v[2], v[3], v + 4);
+            rs.onFrame(frame, v[1], v[2], v + 3);
         } else if (kind == 'D' && n == 8) {
             const int lags[3] = {static_cast<int>(v[2]), static_cast<int>(v[3]), static_cast<int>(v[4])};
             rs.onDecision(frame, v[1], lags, v + 5);
@@ -1149,16 +925,13 @@ int main(int rawArgc, char** rawArgv) {
         const std::string dir = rawArgv[1] + 12;
         SignalsTrace::out = std::fopen((dir + "/sig.csv").c_str(), "w");
         SignalsTrace::s3Out = std::fopen((dir + "/s3.csv").c_str(), "w");
-        SignalsTrace::tatumOut = std::fopen((dir + "/tatum.csv").c_str(), "w");
-        if (!SignalsTrace::out || !SignalsTrace::s3Out || !SignalsTrace::tatumOut) {
+        if (!SignalsTrace::out || !SignalsTrace::s3Out) {
             std::fprintf(stderr, "rs-driver: can't write to %s\n", dir.c_str());
             return 2;
         }
-        std::fprintf(SignalsTrace::tatumOut, "sframe,tau\n");
         const int rc = rsDriver();
         std::fclose(SignalsTrace::out);
         std::fclose(SignalsTrace::s3Out);
-        std::fclose(SignalsTrace::tatumOut);
         return rc;
     }
     // Split --name=value options from the positional arguments.
@@ -1232,10 +1005,6 @@ int main(int rawArgc, char** rawArgv) {
                 g_verifierDump = eq + 1;
                 continue;
             }
-            if (std::strncmp(a, "--s5-dump=", 10) == 0) {
-                g_s5Dump = eq + 1;
-                continue;
-            }
             if (std::strncmp(a, "--pattern-dump=", 15) == 0) {
                 g_patternDump = eq + 1;
                 continue;
@@ -1256,32 +1025,6 @@ int main(int rawArgc, char** rawArgv) {
                 g_phaseTrace = eq + 1;
                 continue;
             }
-            if (std::strncmp(a, "--tatum-dump=", 13) == 0) {
-                g_tatumDump = eq + 1;
-                continue;
-            }
-            if (std::strncmp(a, "--tatum-decisions=", 18) == 0) {
-                g_tatumDecisions = eq + 1;
-                continue;
-            }
-            if (std::strncmp(a, "--pumping-dump=", 15) == 0) {
-                g_pumpDump = eq + 1;
-                continue;
-            }
-            if (std::strncmp(a, "--pump-band=", 12) == 0) {
-                if (std::strcmp(eq + 1, "low") == 0) Pumping::hostLo = 0, Pumping::hostHi = 2;
-                else if (std::strcmp(eq + 1, "pad") != 0) return usage();
-                continue;
-            }
-            if (std::strncmp(a, "--tatum-filter-dump=", 20) == 0) {
-                g_tatumFilterDump = eq + 1;
-                continue;
-            }
-            if (std::strncmp(a, "--tatum-filter=", 15) == 0) {
-                g_tatumFilter = std::atoi(eq + 1);
-                if (g_tatumFilter < 0 || g_tatumFilter > 3) return usage();
-                continue;
-            }
             if (std::strncmp(a, "--verifier-vote=", 16) == 0) {
                 const char* v = eq + 1;
                 g_verifierVote = std::strcmp(v, "off") == 0     ? VerifierVote::OFF
@@ -1299,19 +1042,6 @@ int main(int rawArgc, char** rawArgv) {
                                                                                                   : -1;
                 if (g_voteMemory < 0) return usage();
                 if (std::strcmp(v, "placebo") == 0) VoteMemory::barScale() = 0.382f;   // plan 5.3g's PLACEBO row
-                continue;
-            }
-            if (std::strncmp(a, "--tatum-period=", 15) == 0) {
-                const char* v = eq + 1;
-                g_tatumPeriod = std::strcmp(v, "off") == 0      ? TatumPeriod::OFF
-                                : std::strcmp(v, "beat") == 0   ? TatumPeriod::BEAT
-                                : std::strcmp(v, "period") == 0 ? TatumPeriod::PERIOD
-                                                                : -1;
-                if (g_tatumPeriod < 0) return usage();
-                continue;
-            }
-            if (std::strncmp(a, "--tatum-period-dump=", 20) == 0) {
-                g_tatumPeriodDump = eq + 1;
                 continue;
             }
             char* vEnd = nullptr;
@@ -1364,7 +1094,7 @@ int main(int rawArgc, char** rawArgv) {
                       "source,accent_phase,pattern_len,plp_phase,"
                       "lock_period,lock_support,agree,agree_lock,rep_pred,rep_n,"
                       "kick_conf_share,kick_p_db,snare_decided,snare_events,snare_p,"
-                      "pl_lock,pl_hits,pl_n,pl_next,pl_nmask,sync,sync_dph,ver_p,tatum,tatum_ok,agree_t,duck,pump,onsets\n");
+                      "pl_lock,pl_hits,pl_n,pl_next,pl_nmask,ver_p,onsets\n");
 
     HostTime time;
     HostPdm pdm;
@@ -1506,37 +1236,6 @@ int main(int rawArgc, char** rawArgv) {
                          static_cast<double>(p));
         VoteCheck::onVerify(f, st, p);
     };
-    if (g_tatumDump) {
-        SignalsTrace::tatumOut = std::fopen(g_tatumDump, "w");
-        if (!SignalsTrace::tatumOut) {
-            std::fprintf(stderr, "cannot open %s\n", g_tatumDump);
-            return 2;
-        }
-        std::fprintf(SignalsTrace::tatumOut, "sframe,tau\n");
-    }
-    if (g_pumpDump) {
-        SignalsTrace::pumpOut = std::fopen(g_pumpDump, "w");
-        if (!SignalsTrace::pumpOut) {
-            std::fprintf(stderr, "cannot open %s\n", g_pumpDump);
-            return 2;
-        }
-        std::fprintf(SignalsTrace::pumpOut, "frame,decided,scored,duck,rejected,in_force\n");
-    }
-    if (g_tatumDecisions) {
-        SignalsTrace::tatumDecOut = std::fopen(g_tatumDecisions, "w");
-        if (!SignalsTrace::tatumDecOut) {
-            std::fprintf(stderr, "cannot open %s\n", g_tatumDecisions);
-            return 2;
-        }
-        std::fprintf(SignalsTrace::tatumDecOut, "frame,g,tau,tatum_ok,agree,agree_t\n");
-    }
-    if (g_s5Dump) {
-        SignalsTrace::s5Out = std::fopen(g_s5Dump, "w");
-        if (!SignalsTrace::s5Out) {
-            std::fprintf(stderr, "cannot open %s\n", g_s5Dump);
-            return 2;
-        }
-    }
     // Always: the pattern lock signal's invariants are checked at every cycle call (plDump).
     tracker.setSignalsTraceHook(SignalsTrace::hook, nullptr);
     if (g_onsetMaxFrames >= 0) tracker.onsetMaxFrames = static_cast<uint8_t>(g_onsetMaxFrames);
@@ -1633,44 +1332,6 @@ int main(int rawArgc, char** rawArgv) {
         tracker.setRhythmOverrideHook(RhythmOracle::hook, nullptr);
     }
 
-    if (g_tatumFilterDump && g_tatumFilter < 0) {
-        std::fprintf(stderr, "--tatum-filter-dump needs --tatum-filter\n");
-        return 2;
-    }
-    if (g_tatumFilter >= 0) {
-        if (g_tatumFilterDump) {
-            TatumFilter::dump = std::fopen(g_tatumFilterDump, "w");
-            if (!TatumFilter::dump) {
-                std::fprintf(stderr, "cannot open %s\n", g_tatumFilterDump);
-                return 2;
-            }
-            std::fprintf(TatumFilter::dump, "sframe,tau,mode,action,i,period,mult,derived,keep\n");
-        }
-        TatumFilter::tracker = &tracker;
-        tracker.setCandidateFilterHook(TatumFilter::hook, nullptr);
-    }
-    if (g_tatumPeriodDump && g_tatumPeriod < 0) {
-        std::fprintf(stderr, "--tatum-period-dump needs --tatum-period\n");
-        return 2;
-    }
-    if (g_tatumPeriod >= 0) {
-        if (g_tatumFilter >= 0) {
-            std::fprintf(stderr, "--tatum-period is not with --tatum-filter: it drops candidates before pass 2 (plan 5.3h)\n");
-            return 2;
-        }
-        if (g_tatumPeriodDump) {
-            TatumPeriodCheck::dump = std::fopen(g_tatumPeriodDump, "w");
-            if (!TatumPeriodCheck::dump) {
-                std::fprintf(stderr, "cannot open %s\n", g_tatumPeriodDump);
-                return 2;
-            }
-            std::fprintf(TatumPeriodCheck::dump, "sframe,action,tau,unfiltered,in_force\n");
-        }
-        tracker.tatumPeriod = static_cast<uint8_t>(g_tatumPeriod);
-        TatumPeriodCheck::tracker = &tracker;
-        tracker.setCandidateFilterHook(TatumPeriodCheck::snapshot, nullptr);
-        tracker.setTatumPeriodHook(TatumPeriodCheck::hook, nullptr);
-    }
     FILE* patternOut = nullptr;
     if (g_patternDump) {
         patternOut = std::fopen(g_patternDump, "w");
@@ -1724,7 +1385,7 @@ int main(int rawArgc, char** rawArgv) {
         uint32_t frames = tracker.getSpectral().getFrameCount();
         std::fprintf(out, "%.3f,%.5f,%.4f,%.4f,%.4f,%u,%.2f,%.3f,%.4f,%u,%.4f,%.4f,%.4f,%.4f,%.4f,"
                           "%.4f,%.4f,%d,%.4f,%d,%.5f,%.3f,%.4f,%.4f,%.4f,%.4f,%.3f,"
-                          "%.4f,%.4f,%u,%u,%.4f,%d,%d,%d,%.3f,%d,%.5f,%.4f,%.5f,%.5f,%.0f,%.4f,%.4f,%.0f,%s\n",
+                          "%.4f,%.4f,%u,%u,%.4f,%d,%d,%d,%.3f,%d,%.5f,%s\n",
                      time.us / 1000.0, c.phase, c.plpPulse, c.pulse,
                      c.onset, tracker.getBeatCount(),  // delivered (gated) onset, as generators see it
                      tracker.getCurrentBpm(), tracker.getPlpPeriodF(), c.rhythmStrength,
@@ -1744,10 +1405,7 @@ int main(int rawArgc, char** rawArgv) {
                      rs.snare().decided(), rs.snare().events(), rsv(rs.snare().hasP(), rs.snare().p()),
                      pl.locked() ? 1 : 0, pl.hits(),
                      pl.historyLength(), rsv(haveNext, next), pl.predictedCount(),
-                     rsv(rs.hasSync(), rs.sync()), rsv(rs.hasSync(), rs.syncPhaseMs()),
-                     rsv(rs.hasVerify(), rs.verifyP()), rsv(rs.hasTatum(), rs.tatum()),
-                     rsv(rs.hasTatumOk(), rs.tatumOk() ? 1.0f : 0.0f), rsv(rs.hasAgreeT(), rs.agreeT()),
-                     rsv(rs.hasDuck(), rs.duck()), rsv(rs.hasPumping(), rs.pumping() ? 1.0f : 0.0f),
+                     rsv(rs.hasVerify(), rs.verifyP()),
                      onsetCell(tracker).c_str());
         // A phase wrap starts a cycle: dump the pattern the tracker will predict it with.
         if (patternOut && c.phase < prevPhase - 0.5f) {
@@ -1778,7 +1436,6 @@ int main(int rawArgc, char** rawArgv) {
     if (LevelDump::out) closeOut(LevelDump::out);
     if (AcfTraceDump::out) closeOut(AcfTraceDump::out);
     if (RhythmOracle::dump) closeOut(RhythmOracle::dump);
-    if (TatumFilter::dump) closeOut(TatumFilter::dump);
     if (costModel) {
         const double secs = time.us / 1e6;
         std::fprintf(stderr, "[COST] loops=%llu sim_s=%.1f fps=%.1f nn_per_s=%.1f nn_cpu=%.0f%%\n",
@@ -1812,7 +1469,6 @@ int main(int rawArgc, char** rawArgv) {
         std::fprintf(stderr, "[HARNESS] %u firmware assert(s) fired during the run (see [ASSERT] lines on stdout)\n", fired);
         return 3;
     }
-    if (SignalsTrace::s5Out) closeOut(SignalsTrace::s5Out);
     if (g_verifierOut) closeOut(g_verifierOut);
     {   // the verifier's invariants: every pick settled once or still waiting, and the ring never filled
         const RhythmSignals& vr = tracker.getRhythmSignals();
@@ -1824,26 +1480,6 @@ int main(int rawArgc, char** rawArgv) {
             return 1;
         }
     }
-    if (SignalsTrace::tatumOut) closeOut(SignalsTrace::tatumOut);
-    if (SignalsTrace::tatumDecOut) closeOut(SignalsTrace::tatumDecOut);
-    if (SignalsTrace::pumpOut) closeOut(SignalsTrace::pumpOut);
-    {
-        const Pumping& pm = tracker.getRhythmSignals().pumpingScore();
-        if (pm.dropped() || SignalsTrace::pumpViolations) {
-            std::fprintf(stderr, "[HARNESS] the pumping score lost %u event(s); %u frame(s) decided two\n",
-                         pm.dropped(), SignalsTrace::pumpViolations);
-            return 1;
-        }
-    }
-    if (tracker.getRhythmSignals().tatumRejected()) {
-        std::fprintf(stderr, "[HARNESS] the tatum refused %u high-flux sample(s) outside [0, 1]\n",
-                     tracker.getRhythmSignals().tatumRejected());
-        return 1;
-    }
-    if (g_s5Violations) {
-        std::fprintf(stderr, "[HARNESS] %u S5 invariant violation(s)\n", g_s5Violations);
-        return 1;
-    }
     if (g_plViolations) {
         std::fprintf(stderr, "[HARNESS] %u pattern lock signal invariant violation(s)\n", g_plViolations);
         return 1;
@@ -1852,12 +1488,6 @@ int main(int rawArgc, char** rawArgv) {
     if (g_verifierVote >= 0) VoteCheck::summary();
     if (VoteCheck::violations) {
         std::fprintf(stderr, "[HARNESS] %u verifier vote invariant violation(s)\n", VoteCheck::violations);
-        return 1;
-    }
-    if (TatumPeriodCheck::dump) closeOut(TatumPeriodCheck::dump);
-    if (g_tatumPeriod >= 0) TatumPeriodCheck::summary();
-    if (TatumPeriodCheck::violations) {
-        std::fprintf(stderr, "[HARNESS] %u tatum-period invariant violation(s)\n", TatumPeriodCheck::violations);
         return 1;
     }
     if (SignalsTrace::voteOut) closeOut(SignalsTrace::voteOut);

@@ -1,6 +1,5 @@
 #pragma once
-// The 11 bands of the event features: the kick evidence's levels (KickEvidence.h), the pumping score's pad band
-// (Pumping.h), the snare score (SnareScore.h) and its flux (SharedSpectralAnalysis::computeSnareBandFlux), and the host
+// The 11 bands of the event features: the kick evidence's levels (KickEvidence.h), the snare score (SnareScore.h) and its flux (SharedSpectralAnalysis::computeSnareBandFlux), and the host
 // harness's frame dump the snare score was fitted on. FFT bins of 62.5 Hz: band b is EDGES[b] .. EDGES[b + 1] - 1.
 // Namespace scope, not a class member: the nRF52840 core builds C++11, where a static constexpr member array read by
 // index needs an out-of-line definition.
