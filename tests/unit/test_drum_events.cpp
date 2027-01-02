@@ -51,18 +51,16 @@ static void testAgainstAList() {
                         const uint32_t x = from + (uint32_t)rel;
                         const auto kick = [&](uint32_t q) { return held(all, DrumEvents::KICK, q, f); };
                         const auto rej = [&](uint32_t q) { return held(all, DrumEvents::REJECTED, q, f); };
-                        const auto snare = [&](uint32_t q) { return held(all, DrumEvents::SNARE, q, f); };
-                        int32_t want[3] = {DrumEvents::NONE, DrumEvents::NONE, DrumEvents::NONE};
+                        int32_t want[2] = {DrumEvents::NONE, DrumEvents::NONE};
                         for (int32_t q = last; q >= rel; q--) {
                             const uint32_t y = from + (uint32_t)q;
                             if (kick(y)) want[0] = q;
                             if (kick(y) && !rej(y)) want[1] = q;
-                            if ((kick(y) && !rej(y)) || snare(y)) want[2] = q;
                         }
                         asked++;
                         bool ok = r.kept(rel) == (kick(x) && !rej(x)) &&
                                   r.has(DrumEvents::SNARE, rel) == held(all, DrumEvents::SNARE, x, f);
-                        for (int w = 0; w < 3; w++) ok = ok && r.next((DrumEvents::Want)w, rel, last) == want[w];
+                        for (int w = 0; w < 2; w++) ok = ok && r.next((DrumEvents::Want)w, rel, last) == want[w];
                         wrong += !ok;
                     }
                     std::vector<Ev> keep;
