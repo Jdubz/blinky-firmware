@@ -10008,7 +10008,10 @@ Part of `plcarry`'s gain is the record's readers seeing what `nextHit` already s
 | 5. Longest frame in the music | 19 ms | 22 ms | 20 ms | 22 ms |
 | | **fails: above 0 on neither** | | **passes** | |
 
-Top tracks left out: techno-minimal-01 (both chips) for `carry`; reggaeton-fuego-lento (ESP32-S3) and dubstep-edm-halftime (nRF52840) for `carryfill`. As in 5.3v, the captures don't hold the count of late frames or overruns, only the longest frame.
+Top tracks left out: techno-minimal-01 (both chips) for `carry`; reggaeton-fuego-lento (ESP32-S3) and dubstep-edm-halftime (nRF52840) for `carryfill`. The captures hold only the longest frame of the last 5 s, so condition 5 was read from the chips' own counters, afterwards (2027-01-02):
+
+- **Audio overruns:** 0 on both chips since the boot before the run.
+- **Late frames in the music: none seen.** Four more plays on the same build (job 2be03b927602: garage-uk-2step and trance-party, `today` and `carryfill`), the counter read every 7 s: it rises by 4 (nRF52840) and 2 (ESP32-S3) once a play, as the settings are written before the music, and then stays still to the end, in both configs. The long run's totals, 644 and 325 over 162 plays, are that same 4 and 2 a play (648 and 324) to within a play's worth; one on the ESP32-S3 is over and not placed.
 
 - **Both together against `today` (not a comparison the rule named):** PL_f +0.018 [+0.003, +0.034] on the ESP32-S3 and +0.016 [+0.008, +0.024] on the nRF52840; without techno-minimal-01, +0.014 [-0.000, +0.028] and +0.014 [+0.006, +0.021]. Drum F +0.004 and -0.002, kickR50 +0.001 on both, wrong and locked +0.002 and +0.001.
 - **The fill-ins' three tries:** PL_f +0.011, +0.013, +0.009 on the nRF52840 and +0.009, +0.011, +0.011 on the ESP32-S3 (the first two without the gap fix). The first failed on the nRF52840's drum F, the second on condition 2. The gain is the same size each time; what moved is which side of a line the margins fell.
@@ -10017,7 +10020,7 @@ Top tracks left out: techno-minimal-01 (both chips) for `carry`; reggaeton-fuego
 
 ### 5.3z What the hi-hat grid is for, and whether the signal is used as its source does (2027-01-01, the owner's question; exploratory, on job 09773c96f517's captures)
 
-**What it is for.** The hi-hats' even spacing (the tatum) says which beat periods are possible: a true beat is 2, 3, 4, ... tatums long. `tatumperiod` 1 removes the candidate periods that don't fit it.
+**What it is for.** The hi-hats' even spacing (the tatum) says which beat periods are possible. In the sources a true beat is 2, 3, 4, ... tatums long. Ours is narrower: `tatumperiod` 1 keeps only the candidates whose beat is in the tatum's x1/x2/x4 family (`Tatum::inVoteFamily`), so a beat of three tatums (triplet or swung hats) is refused.
 
 **Where it departs from its sources** (Seppanen, Eronen and Hiipakka, ISMIR 2006, read again; Klapuri et al. 2006 from the December notes, the paper couldn't be opened):
 
@@ -10067,7 +10070,7 @@ Nothing is deleted on this section's word. The owner decides from the full list.
 | S1 `lp`, `lsup` (choose the cycle) | Yes: where it and the tracker disagree (7% of the time) it is right 77% / 79%, the tracker 17% / 19% | +0.007, +0.006 (always the labelled family) | 3, none gains on both | removal candidate (ceiling) |
 | S2 `agr`, `agl` (the cycle is wrong) | Yes: AUROC 0.77, 0.80; `lsup` (0.93, 0.94) and `repPred` (0.87, 0.86) do it better | the same | 3, none gains | removal candidate (ceiling) |
 | S3 `repPred` (confidence) | Yes (5.3x) | 0: a perfect confidence changes no prediction; drum F -0.002, -0.003 | 2, none gains | removal candidate as a confidence |
-| S3's posteriors (where a kick repeats) | Yes: F above its turned pattern +0.21, +0.17 | +0.032, +0.035 (only its correct kicks added) | 1: it raises the lock's estimate, +0.005 [+0.002, +0.009], +0.003 [+0.001, +0.007] | earns a chip run, but see below |
+| S3's posteriors (where a kick repeats) | Yes: F above its turned pattern +0.21, +0.17 | +0.032, +0.035 (only its correct kicks added) | 1: it raises the lock's estimate, +0.005 [+0.002, +0.009], +0.003 [+0.001, +0.007]; drum F +0.000 [-0.001, +0.001] on both (3 other seeds) | earns a chip run, but see below |
 | S3's silence clock (live) | It fires where it should (36 of 36 joins) | - | Taken out: the next song's drum F is level or 0.006 better | open: no join changed the volume, the case it is for |
 | S5 `dph` (timing) | No as built; yes once repaired: r +0.22, +0.24 (host) | +0.010, +0.007 (captures) | 2, and once more repaired: +0.001, +0.000 | removal candidate (ceiling; the nRF52840's is at the line, +0.0098) |
 | S5 `sy` | Weakly (share of hits within 50 ms, r +0.17, +0.18) | +0.021, +0.020 (silence the cycles with no hit) | 1, loses at every threshold | open |
@@ -10079,8 +10082,27 @@ Nothing is deleted on this section's word. The owner decides from the full list.
 | Beat sharing (live) | - | not run | Taken out: PL_f -0.012, -0.013 | stays |
 | Pattern bias (live) | - | drum F +0.015, +0.016 | Taken out: drum F -0.008, -0.008 (across 0), `repS` -0.026, -0.018, kickR50 **+0.023, +0.020** | stays, as a trade |
 | The confidence E (live) | - | see `repPred` | Fixed at 1: kickR50 -0.004, -0.005 | stays, barely |
-| The snare score's events | Precision 0.56, recall 0.70, 0.72 (host) | - | Taken out: every lock record identical | **not live**: only S1, S2, S5 and the streamed counts read them (5.3w said otherwise) |
+| The snare score's events | Precision 0.56, recall 0.70, 0.72 (host) | - | Taken out: every lock record identical | **not live**: the lock's check does read them (`Reader::hit`), but only for the history counts it streams; the locked state, the evidence E, the predictions and the hits are the same without them. S1, S2 and S5 read them too (5.3w called them live) |
 
+- **The uses, one by one** (PL_f unless said; "held out": the constant fitted without the scored track):
+
+| Use | nRF52840 | ESP32-S3 |
+|---|---|---|
+| S1: only its family is offered (5.3c's 4c; no constant) | +0.002 [-0.005, +0.007] | -0.003 [-0.010, +0.004] |
+| S1: its family's score x1.25 to x3, held out | +0.002 [-0.003, +0.007] | -0.002 [-0.006, +0.002] |
+| S1: its family only while `lsup` is at least 0.5, 0.7 or 0.9, held out | +0.004 [-0.001, +0.009] | -0.001 [-0.005, +0.002] |
+| S2: the old family is held while `agr` is low, held out | +0.001 [-0.002, +0.004] | -0.000 [-0.003, +0.003] |
+| S2: candidates chosen by score x agreement, held out | -0.001 [-0.004, +0.001] | -0.002 [-0.004, +0.000] |
+| S2: no prediction while `agr` is under 0.2 (captures; the mildest of 4) | -0.023 [-0.050, -0.005] | -0.022 [-0.047, -0.004] |
+| S3: confidence fitted from E and `repPred`, held out (drum F; PL_f is 0) | -0.001 [-0.003, +0.001] | -0.002 [-0.004, +0.001] |
+| S3: cycles of low fitted confidence silenced, held out (captures) | -0.000 [-0.008, +0.005] | -0.000 [-0.009, +0.005] |
+| S3: its posteriors raise the lock's estimate (weight 0.5, held out; 0.75 loses 0.056 and 0.064) | +0.005 [+0.002, +0.009] | +0.003 [+0.001, +0.007] |
+| S5: predictions shifted by 0.25 x `dph`, held out (captures) | +0.001 [-0.000, +0.003] | +0.001 [-0.001, +0.003] |
+| S5: the same, times max(0, `sy`) | +0.002 [+0.000, +0.004] | +0.001 [-0.000, +0.002] |
+| S5: silent while `sy` is low (captures) | every threshold loses 0.011 or more | the same |
+| Pumping: a rejected kick that dipped is taken back; a kick that didn't dip is rejected; both scores fused, held out | 0.000 each; U 0.000, 0.000, -0.005 | 0.000 each; U 0.000, +0.002, -0.005 |
+
+  S5's second use meets the PL_f part of the rule by 0.0003 on the nRF52840, no better than a constant shift of 8-12 ms does (+0.004, +0.001), and its drum F can't be read from captures. Sources: S1 Davies and Plumbley 2007 (its exact switching rule not checked), S2 Zapata 2014 (agreement between whole trackers, where ours counts votes inside one), S3 IDyOM's weighting by certainty (from a secondary paper), S5 Large and Jones 1999 and B-Keeper's gate, pumping none published.
 - **A confidence has no outlet.** PL_f scores what the lock predicts, and no confidence changes that; through the bias and the vote a perfect one gains nothing. That bounds every signal whose only offer is "how well is it going".
 - **Why December saw pumping and the chips don't:** December's rows ran on clean files at -50 dB, and repeat there exactly (AUROC 0.74 on its 10 tracks). Through the mic path, and on the chips, the same 10 read 0.50-0.51. Room decay filling the dip is the likely cause, not shown.
 - **S5's fault:** an event far from every prediction counted as the full 100 ms; Large & Jones's coupling fades to zero there. With that and a reset at a new track, `dph` does predict the lock's next timing error. There is little to correct: 97.6% of the predictions with a label within 100 ms are within 50 ms of it.
