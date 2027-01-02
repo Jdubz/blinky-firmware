@@ -10059,3 +10059,33 @@ So the signal is right, and the idea is implemented more crudely than its source
 - A live signal is judged by taking it out. It stays unless removing it costs nothing.
 
 Nothing is deleted on this section's word. The owner decides from the full list.
+
+**The result (2027-01-02).** Own-job numbers are from the chips (job 09773c96f517's `today`) unless marked; ceilings and uses are host runs through both chips' measured mic paths, or those captures re-read. nRF52840 first, then ESP32-S3; 95% intervals. Nothing here is a chip test of a use.
+
+| Signal | Its own job | Ceiling, PL_f | Uses tried | By the rule |
+|---|---|---|---|---|
+| S1 `lp`, `lsup` (choose the cycle) | Yes: where it and the tracker disagree (7% of the time) it is right 77% / 79%, the tracker 17% / 19% | +0.007, +0.006 (always the labelled family) | 3, none gains on both | removal candidate (ceiling) |
+| S2 `agr`, `agl` (the cycle is wrong) | Yes: AUROC 0.77, 0.80; `lsup` (0.93, 0.94) and `repPred` (0.87, 0.86) do it better | the same | 3, none gains | removal candidate (ceiling) |
+| S3 `repPred` (confidence) | Yes (5.3x) | 0: a perfect confidence changes no prediction; drum F -0.002, -0.003 | 2, none gains | removal candidate as a confidence |
+| S3's posteriors (where a kick repeats) | Yes: F above its turned pattern +0.21, +0.17 | +0.032, +0.035 (only its correct kicks added) | 1: it raises the lock's estimate, +0.005 [+0.002, +0.009], +0.003 [+0.001, +0.007] | earns a chip run, but see below |
+| S3's silence clock (live) | It fires where it should (36 of 36 joins) | - | Taken out: the next song's drum F is level or 0.006 better | open: no join changed the volume, the case it is for |
+| S5 `dph` (timing) | No as built; yes once repaired: r +0.22, +0.24 (host) | +0.010, +0.007 (captures) | 2, and once more repaired: +0.001, +0.000 | removal candidate (ceiling; the nRF52840's is at the line, +0.0098) |
+| S5 `sy` | Weakly (share of hits within 50 ms, r +0.17, +0.18) | +0.021, +0.020 (silence the cycles with no hit) | 1, loses at every threshold | open |
+| Pumping `dk`, `pmp` | No: AUROC 0.458 [0.413, 0.506], 0.459 [0.412, 0.510] | the kick evidence's | 3, none gains | removal candidate (fails its job) |
+| Kick evidence (live) | Yes: AUROC 0.68, 0.69 | PL_f 0; +0.007, +0.013 if false hits are silenced too | Taken out: U -0.185, -0.176 | stays |
+| `pHit` in the fold (live) | AUROC 0.92, 0.91 (host) | +0.039, +0.050 | Taken out: PL_f -0.168, -0.165 | stays |
+| `pHit` in the vote (live) | the same | drum F +0.175, +0.172 | Taken out: drum F -0.107, -0.117 | stays |
+| Vote memory (live) | - | not run | Taken out: drum F -0.007, -0.010; `rep` -0.038, -0.033 | stays |
+| Beat sharing (live) | - | not run | Taken out: PL_f -0.012, -0.013 | stays |
+| Pattern bias (live) | - | drum F +0.015, +0.016 | Taken out: drum F -0.008, -0.008 (across 0), `repS` -0.026, -0.018, kickR50 **+0.023, +0.020** | stays, as a trade |
+| The confidence E (live) | - | see `repPred` | Fixed at 1: kickR50 -0.004, -0.005 | stays, barely |
+| The snare score's events | Precision 0.56, recall 0.70, 0.72 (host) | - | Taken out: every lock record identical | **not live**: only S1, S2, S5 and the streamed counts read them (5.3w said otherwise) |
+
+- **A confidence has no outlet.** PL_f scores what the lock predicts, and no confidence changes that; through the bias and the vote a perfect one gains nothing. That bounds every signal whose only offer is "how well is it going".
+- **Why December saw pumping and the chips don't:** December's rows ran on clean files at -50 dB, and repeat there exactly (AUROC 0.74 on its 10 tracks). Through the mic path, and on the chips, the same 10 read 0.50-0.51. Room decay filling the dip is the likely cause, not shown.
+- **S5's fault:** an event far from every prediction counted as the full 100 ms; Large & Jones's coupling fades to zero there. With that and a reset at a new track, `dph` does predict the lock's next timing error. There is little to correct: 97.6% of the predictions with a label within 100 ms are within 50 ms of it.
+- **S3's raise, the lower bar and the fill-ins find the same hits.** Without S3, a prediction bar of 0.45 in place of 0.5 gives +0.006 to +0.008 on both (6 of 6 runs above 0). On top of `plcarry` and `plfill` (3 new seeds): the raise +0.002 to +0.005 and +0.002; the bar +0.003 to +0.004 and +0.001 to +0.003, across 0; the two together nothing. `plcarry` and `plfill` against today: +0.016 to +0.019 and +0.015 to +0.017, as on the chips (5.3y). A chip run reads about +/-0.012, so it could not see the raise.
+- **The prediction bar is already relative:** each pattern is scaled to its own range, so a bar set against its highest bin changes nothing (checked, all zeros).
+- **Dubstep locks better with the hit score out of the fold** (0.35 to 0.51, 0.31 to 0.50). Not explained; one track.
+- **If S1 goes,** S3's memory must follow the tracker's period (it follows S1's lock), and the parked nudge model (#669) loses inputs it was trained on.
+- **Where the room is:** the hit score. Nothing else measured here has a ceiling near drum F +0.17.
