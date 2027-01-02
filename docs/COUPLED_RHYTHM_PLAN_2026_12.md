@@ -5059,6 +5059,19 @@ Looked at beside it, deciding nothing: December's nRF52840 drum F loss did not c
 - **Amended 2027-01-01, before any number of it:** the audit (5.3x) found the grid refusing true 8-beat cycles and taking a tau the beat isn't a multiple of. The run uses the repaired build, not 2f882a8d, in both configs. The five conditions stand. Its `today` rows also repeat 5.3w's measurement on the repaired signals, by 5.3w's rule.
 - **This run is the last.** If it passes, the grid is on for good and the switch goes. If it fails, `TatumPeriod.h`, `Tatum.h`, the setting, the stream's grid fields and their checks are deleted. December's result is not pooled with it: the tracker it measured is gone.
 
+**The chips (2027-01-01, job 09773c96f517, 83c7517a, 108 plays): failed, on conditions 1 and 2.** Every play is valid, none clipped.
+
+| Condition | ESP32-S3 | nRF52840 | |
+|---|---|---|---|
+| 1. PL_f (bar null), grid less today | +0.007 [-0.006, +0.018] | +0.002 [-0.010, +0.016] | **fails: above 0 on neither** |
+| 2. Without the track that gains most (trance-goa-mantra; reggaeton-fuego-lento) | +0.004 [-0.008, +0.014] | -0.002 [-0.013, +0.011] | **fails** |
+| 3. Drum F | +0.002 [-0.007, +0.009] | +0.002 [-0.004, +0.009] | holds |
+| 3. kickR50 | +0.004 [-0.001, +0.009] | -0.001 [-0.0096, +0.007] | holds |
+| 4. Wrong and locked | +0.007 | -0.002 | holds |
+| 5. Load, in the music | longest frame 20 ms | 22 ms | no sign of a late frame; the captures don't hold the count itself |
+
+Beside it, deciding nothing: U +0.004 and +0.018, both intervals across 0. On the ESP32-S3 the repeats got less even (`rep` -0.010 [-0.019, -0.002], `repS` -0.013 [-0.024, -0.003]). The single tracks move both ways and not the same way on the two chips (breakbeat-drive -0.070 and +0.040). The reading before the music shows frames of up to 104 ms, in both configs and as much in job 4aefba9100eb: it is the settings being written. By the rule the grid's code goes; the owner decides. Until then it stays off, also in 5.3y's run.
+
 ### 5.3w What the reported signals know that the lock doesn't (written 2027-01-01, the owner's request; before any number)
 
 S1 (`lp`, `lsup`), S2 (`agr`, `agl`), S3 (`rp`, `rn`), S5 (`sy`, `dph`) and the pumping score (`dk`, `pmp`) steer nothing today. Each was built to tell the system something. The lock now has its own confidence, its evidence E (`plpc`). The question is what each still adds to it, on the chips.
@@ -9934,6 +9947,23 @@ The high-band event picker went: only S2 read it.
 
 The chips decide, with the run of 5.3v as amended. Nothing is deleted before it.
 
+**The chips, the repaired signals (2027-01-01, job 09773c96f517's 54 `today` plays; 5,862 cycles on the ESP32-S3, 5,904 on the nRF52840), by 5.3w's rule:** S2 and S3's `repPred` pass; the rest don't.
+
+| At the cycle's start | Partial correlation given E, ESP32-S3 (99%) | nRF52840 (99%) | Passes | 5.3w, before the repairs |
+|---|---|---|---|---|
+| S3 `repPred` | +0.322 [+0.146, +0.469] | +0.314 [+0.084, +0.458] | yes | yes |
+| S2 `agr` | +0.257 [+0.063, +0.428] | +0.227 [+0.013, +0.421] | yes | no |
+| S2 `agl` | +0.257 [+0.070, +0.429] | +0.229 [+0.017, +0.423] | yes | no |
+| S3 `rn` | +0.162 [+0.022, +0.304] | +0.156 [-0.010, +0.285] | no | yes |
+| The cycle fits S1's lock | +0.147 [+0.020, +0.257] | +0.152 [-0.009, +0.300] | no | yes |
+| S5 `sy` | +0.222 [+0.036, +0.378] | +0.172 [-0.014, +0.380] | no | no |
+| S1 `lsup` | +0.012 [-0.095, +0.116] | +0.043 [-0.128, +0.205] | no | no |
+| S5 size of `dph` | -0.073 [-0.165, +0.031] | -0.089 [-0.219, +0.020] | no | no |
+| Pumping `dk` | -0.032 [-0.131, +0.066] | -0.025 [-0.121, +0.073] | no | no |
+| Pumping `pmp` | +0.001 [-0.183, +0.135] | +0.011 [-0.167, +0.125] | no | no |
+
+(E alone: +0.404 and +0.418.) Only `repPred` passed both times. `rn`, S1's fit and `sy` miss on the nRF52840 alone, by 0.009-0.014. Within a track, `repPred` (+0.138, +0.124), S1's fit (+0.124, +0.144) and `rn` (+0.066, +0.092) still add to E on both chips; S2 only on the ESP32-S3. Pumping, `dph` and `lsup` showed nothing in either run. The host's `lsup` gain (above) did not show on the chips. Nothing is deleted without the owner's answer.
+
 ### 5.3y The pattern goes on until the next cycle starts (2027-01-01, the owner: fix the gap, test again, then decide the fill-ins)
 
 **The fault.** A cycle's predictions end after one period, but the cycle lasts until the next one starts. When the tracker moves to a longer period, or steps its phase back, that is later: 5-6% of cycles run past 1.5 periods. For 5-6% of the time nothing was predicted, and 19% of the labelled kicks and snares the lock missed fall there (job 4aefba9100eb's `today`, both chips). Found while asking why the fill-ins reach so few of the repeated hits. `nextHit` already let the pattern go on; the lock's check, its record's readers and the fill-ins' gap rule did not, so there were two answers to one question.
@@ -9963,7 +9993,7 @@ Part of `plcarry`'s gain is the record's readers seeing what `nextHit` already s
 
 **The fill-ins, looked at more closely** (host): 65-73% of them are right against 25% by chance, and the lock itself predicts about 70% of the right ones within two bars. They reach 14% of the missed drums that repeated in both bars before: half score too low, a fifth weren't heard. Folding the idea into the predictor didn't beat them: a short memory blended in -0.020 / -0.025, no epoch left out for being the highest +0.003 / +0.002, a faster decay +0.001 / +0.001. A lower score cut (0.5) +0.013 / +0.010, both intervals reaching below 0.
 
-**The chips decide (written before any number of it).** One build, 18 reviews x 3 runs, both chips, no shadow stream: `today` {}, `carry` {plcarry 1}, `carryfill` {plcarry 1, plfill 1}. If the grid passed 5.3v, {tatumperiod 1} is on in all three.
+**The chips decide (written before any number of it).** One build, 18 reviews x 3 runs, both chips, no shadow stream: `today` {}, `carry` {plcarry 1}, `carryfill` {plcarry 1, plfill 1}. If the grid passed 5.3v, {tatumperiod 1} is on in all three. (It failed: off in all three.)
 
 - **The gap:** `carry` against `today` by 5.3m's five conditions (1: PL_f's 95% interval above 0 on one chip, its low end above -0.01 on the other; 2: the same without the track that gains most; 3: the low ends of drum F and kickR50 above -0.01 on both; 4: wrong and locked up by no more than 0.02 on either; 5: no late frame in the music, no audio overrun). It passes: the pattern always goes on and the switch is deleted. It fails: the code is deleted, `nextHit`'s part excepted.
 - **The fill-ins:** `carryfill` against `carry` by the same five. 5.3u said there would be no third run; the owner asked for this one, because the gap rule they depend on was broken. With three tries at one idea, a narrow pass is weak evidence, so the earlier two are reported beside it. Whether they stay is the owner's decision.
