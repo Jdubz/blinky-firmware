@@ -280,10 +280,6 @@ void SerialConsole::registerTrackerSettings() {
     // PLP pattern-learned pulse
     settings_.registerFloat("plpdecay", &audioCtrl_->plpDecayRate, "tracker",
         "Epoch-fold recency decay rate (0.3=1.2s half-life at 120bpm)", 0.05f, 1.0f, onParamChanged);
-    settings_.registerBool("plfill", &audioCtrl_->patternLockFill, "tracker",
-        "Pattern lock: fill its gaps from hits repeated a bar apart with a high score (plan 5.3m; runtime only, off by default)");
-    settings_.registerBool("plcarry", &audioCtrl_->patternLockCarry, "tracker",
-        "Pattern lock: a cycle's pattern goes on until the next cycle starts (plan 5.3y; runtime only, off by default)");
     settings_.registerUint8("tatumperiod", &audioCtrl_->tatumPeriod, "tracker",
         "H2, the hi-hat grid as period evidence (plan 5.3h; runtime only): 0 off, 1 the candidates' beat in the tatum's family, 2 the whole period",
         0, TatumPeriod::MODES - 1);
@@ -1401,8 +1397,6 @@ void SerialConsole::restoreDefaults() {
         audioCtrl_->audioAmp = 1.0f;
         audioCtrl_->nnProfile = false;
         audioCtrl_->plpDecayRate = 0.2f;
-        audioCtrl_->patternLockFill = false;                                   // plan 5.3m (runtime only)
-        audioCtrl_->patternLockCarry = false;                                  // plan 5.3y (runtime only)
         audioCtrl_->tatumPeriod = TatumPeriod::OFF;                            // plan 5.3h (runtime only)
         // Pulse detection
         audioCtrl_->pulseOnsetFloor = AudioTracker::PULSE_ONSET_FLOOR_DEFAULT;

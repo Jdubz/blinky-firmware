@@ -7,7 +7,7 @@ harness: the C++ is the one implementation, and this file only reads its outputs
        steady kick, a break and dropped kicks: tests/unit/test_pattern_lock_signal.cpp
   A9   room noise: never locks
   plr  the cycle record (--pl-record, the stream's "plr" text): the lock on A6 (at least 90% after 10 s) and
-       never on A9; every record carries the predictor's number (4)
+       never on A9; every record carries the predictor's number (5)
 
 Needs the host harness: TRACKER_HARNESS=build/tracker_harness.
 """
@@ -26,7 +26,7 @@ import synth as SY
 EXE = os.environ.get("TRACKER_HARNESS")
 pytestmark = pytest.mark.skipif(not EXE, reason="TRACKER_HARNESS not set")
 FPS = 62.5
-PREDICTOR = 4   # PatternLockSignal::PREDICTOR
+PREDICTOR = 5   # PatternLockSignal::PREDICTOR
 
 
 def run(tmp, name: str, *extra: str) -> dict:

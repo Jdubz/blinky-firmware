@@ -194,7 +194,7 @@ inline std::vector<blinky_scoring::Cycle> placeCycles(const std::vector<Record>&
     return out;
 }
 
-// The pattern goes on, period after period, until the next cycle starts (PatternLockSignal::setCarry, plan 5.3y): each
+// The pattern goes on, period after period, until the next cycle starts (PatternLockSignal::Train, plan 5.3y): each
 // cycle's times with its repeats before the next cycle's start. follows[i]: cycle i + 1 is the next one (no record lost
 // between them). The last cycle's end isn't known: one period.
 inline void carryOn(std::vector<blinky_scoring::Cycle>& cycles, const std::vector<bool>& follows) {

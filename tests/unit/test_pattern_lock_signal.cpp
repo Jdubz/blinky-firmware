@@ -315,7 +315,7 @@ static void testOutlierBar() {
     for (uint32_t f = 0; f <= 900; f++) {   // bars of 100 frames: 7 of them
         d.pl.onFrame(f);
         if (f % 100 == 22) d.pl.onCandidate(f - 2, 1.0f);
-        if (f % 100 == 62) d.pl.onCandidate(f - 2, f > 800 ? 1.0f : 0.48f);
+        if (f % 100 == 62) d.pl.onCandidate(f - 2, f > 600 && f < 700 ? 1.0f : 0.48f);   // not one of the last two bars: the fill-ins read those
     }
     d.cycle(900, 0.0f, 100.0f);
     CHECK(d.bins() == one(20) && d.pl.lastEpochs() == 7, "one loud bar: %s (%d bars)", str(d.bins()).c_str(), d.pl.lastEpochs());
@@ -461,11 +461,9 @@ static void testHitOffset() {
     PatternLockSignal two;
     PatternLockSignalTest::twoCycles(two, 32, 31, 1000 - 128, 128, 32);
     CHECK(two.hitOffset(997, off) && off == -34.0f, "before the cycle in force: offset %g, want -34", off);
-    // The last cycle lasted two of its periods and its pattern ended with the first: its hit at 960 is the nearest.
+    // The last cycle lasted two of its periods: its hit at 960 comes again at 992.
     PatternLockSignalTest::twoCycles(two, 64, 48, 1000 - 64, 32, 24);
-    CHECK(two.hitOffset(1000, off) && off == 40.0f, "a cycle that ended a period ago: offset %g, want 40", off);
-    two.setCarry(true);   // it went on: a hit at 992
-    CHECK(two.hitOffset(1000, off) && off == 8.0f, "the same, going on: offset %g, want 8", off);
+    CHECK(two.hitOffset(1000, off) && off == 8.0f, "a cycle that lasted two periods: offset %g, want 8", off);
     // A fractional cycle: 40.5 frames from 999.75 (reported at 1000, back 0.25), a hit on the frame nearest each half
     // cycle: 999.75 + 20.25 = 1020, to half a bin (the bins run from the seam, 1.0125 frames apart).
     Drive q;
@@ -552,7 +550,7 @@ static void testRecordText() {
     r.mask[1] = 0x08;
     char buf[PatternLockSignal::RECORD_CHARS];
     const int n = PatternLockSignal::formatRecord(r, buf);
-    const std::string want = "[7,4,1234,-5,2162688,1,12,\"1108\"]";
+    const std::string want = "[7,5,1234,-5,2162688,1,12,\"1108\"]";
     CHECK(buf == want && n == (int)want.size(), "text: %s (want %s)", buf, want.c_str());
     // the longest: every counter at its widest, the mask MAX_BINS long
     PatternLockSignal::Record w;
@@ -584,7 +582,7 @@ static PatternLockSignal::Record decode(const std::string& s) {
         }
     }
     f.push_back(cur);
-    CHECK(f.size() == 8 && f[1] == "4", "%zu fields, the predictor's number %s", f.size(), f.size() > 1 ? f[1].c_str() : "none");
+    CHECK(f.size() == 8 && f[1] == "5", "%zu fields, the predictor's number %s", f.size(), f.size() > 1 ? f[1].c_str() : "none");
     if (f.size() != 8) return r;
     r.cycle = (uint32_t)std::stoul(f[0]);
     r.frame = (uint32_t)std::stoul(f[2]);
@@ -960,14 +958,11 @@ static void testFill() {
         const std::vector<int> got = filledBins(bar, 400 + 25 * k, {}, -1, 25);
         CHECK(got == (k == 1 ? one(10) : none), "a bar of four cycles, cycle %u: %s", (unsigned)k, str(got).c_str());
     }
-    // the setting: a hit at 20 of every bar and one at 60 of the last two only, too few for the fold; filled when on
-    for (int on = 0; on < 2; on++) {
-        Drive d;
-        d.pl.setFill(on != 0);
-        d.run(900, [](uint32_t f) { return f % 100 == 20 || f == 760 || f == 860; });
-        d.cycle(900, 0.0f, 100.0f);
-        CHECK(d.bins() == (on ? std::vector<int>{20, 60} : one(20)), "fill %d: %s", on, str(d.bins()).c_str());
-    }
+    // at a cycle: a hit at 20 of every bar and one at 60 of the last two only, too few for the fold, is filled
+    Drive d;
+    d.run(900, [](uint32_t f) { return f % 100 == 20 || f == 760 || f == 860; });
+    d.cycle(900, 0.0f, 100.0f);
+    CHECK(d.bins() == (std::vector<int>{20, 60}), "a cycle: %s", str(d.bins()).c_str());
 }
 
 // --- 15 ---
@@ -1113,29 +1108,26 @@ static void testSeam(uint32_t in) {
 // 1076, reported at 1096, so the one from 992 lasts more than two and a half periods, and the kick at 1083 is the new cycle's.
 static void testCarry() {
     const Events kick = [](uint32_t f) { return f >= 32 && f % 32 == 27; };
-    for (int on = 0; on < 2; on++) {
-        Drive d;
-        d.pl.setCarry(on != 0);
-        for (uint32_t at = 480; at <= 992; at += 32) {
-            d.run(at, kick, kick);
-            d.cycle(at, 0.0f, 32.0f);
-        }
-        CHECK(d.pl.hits() == d.pl.historyLength() && d.bins() == one(27), "before it: %d of %d, %s", d.pl.hits(),
-              d.pl.historyLength(), str(d.bins()).c_str());
-        const float e = d.pl.lockEvidence();
-        float x = -1.0f, off = 99.0f;
-        d.run(1060, kick, kick);
-        CHECK(d.pl.nextHit(1052, x) && std::fabs(x - 31.0f) < 0.1f, "two periods in, the next hit in %g, want 31", x);
-        CHECK(d.pl.hitOffset(1052, off) && std::fabs(off - 1.0f) < 0.1f, "a kick a frame late two periods in: %g", off);
-        d.run(1096, kick, kick);
-        d.cycle(1096, 20.0f, 64.0f);
-        const int misses = d.pl.historyLength() - d.pl.hits();
-        // the kicks at 1051 (the third period) and 1083 (the new cycle's): each one prediction's, or 1051 nobody's
-        CHECK(misses == (on ? 0 : 1), "carry %d: %d misses in the history", on, misses);
-        CHECK(d.pl.lockEvidence() >= e, "carry %d: right predictions never cost evidence (%g to %g)", on, e, d.pl.lockEvidence());
-        // an event in the long cycle, heard after the next one began, is still placed on that cycle's hits
-        if (on) CHECK(d.pl.hitOffset(1053, off) && std::fabs(off - 2.0f) < 0.1f, "two frames late, heard later: %g", off);
+    Drive d;
+    for (uint32_t at = 480; at <= 992; at += 32) {
+        d.run(at, kick, kick);
+        d.cycle(at, 0.0f, 32.0f);
     }
+    CHECK(d.pl.hits() == d.pl.historyLength() && d.bins() == one(27), "before it: %d of %d, %s", d.pl.hits(),
+          d.pl.historyLength(), str(d.bins()).c_str());
+    const float e = d.pl.lockEvidence();
+    float x = -1.0f, off = 99.0f;
+    d.run(1060, kick, kick);
+    CHECK(d.pl.nextHit(1052, x) && std::fabs(x - 31.0f) < 0.1f, "two periods in, the next hit in %g, want 31", x);
+    CHECK(d.pl.hitOffset(1052, off) && std::fabs(off - 1.0f) < 0.1f, "a kick a frame late two periods in: %g", off);
+    d.run(1096, kick, kick);
+    d.cycle(1096, 20.0f, 64.0f);
+    const int misses = d.pl.historyLength() - d.pl.hits();
+    // the kicks at 1051 (the third period) and 1083 (the new cycle's): each one prediction's
+    CHECK(misses == 0, "%d misses in the history", misses);
+    CHECK(d.pl.lockEvidence() >= e, "right predictions never cost evidence (%g to %g)", e, d.pl.lockEvidence());
+    // an event in the long cycle, heard after the next one began, is still placed on that cycle's hits
+    CHECK(d.pl.hitOffset(1053, off) && std::fabs(off - 2.0f) < 0.1f, "two frames late, heard later: %g", off);
 }
 
 int main() {

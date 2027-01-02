@@ -1152,7 +1152,7 @@ static void testSynchronyKnownAnswers() {
 }
 // Through RhythmSignals: a kick every 30 frames (its bass flux and onset together), a cycle reported on each kick. The
 // pattern lock hears each kick as a candidate (hits) and predicts bin 0: every event from then on sits on a predicted hit, so
-// synchrony reaches the cap with no offset. With no scratch for its fold it predicts nothing and no event is placed.
+// synchrony reaches the cap with no offset. With no hit heard it predicts nothing and no event is placed.
 static void testSynchronyInRhythmSignals() {
     for (bool predicts : {true, false}) {
         RhythmSignals r;
@@ -1162,8 +1162,8 @@ static void testSynchronyInRhythmSignals() {
             const bool k = f % 30 == 0;
             r.onFrame(f, k ? 1.0f : 0.0f, 0.0f, k ? 20.0f : 0.0f);
             heard.onFrame(f);
-            if (k) heard.push(f, 1.0f);
-            if (k && f > 0) r.onCycle(heard, f, 0.0f, 30.0f, predicts ? a : nullptr, predicts ? b : nullptr);
+            if (k && predicts) heard.push(f, 1.0f);
+            if (k && f > 0) r.onCycle(heard, f, 0.0f, 30.0f, a, b);
         }
         if (predicts)
             CHECK(r.hasSync() && r.syncEvents() > 50 && r.sync() >= 0.9f && std::fabs(r.syncPhaseMs()) < 1.0f,
