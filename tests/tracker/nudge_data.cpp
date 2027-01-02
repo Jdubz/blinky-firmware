@@ -72,7 +72,7 @@ std::vector<nudge::Decided> readCandidates(const std::string& path) {
     return out;
 }
 
-// "frame,bar,evidence,hits,checked,switches,s1..s6|e0,e1,..." a cycle (tracker_harness.cpp, nudgeDump).
+// "frame,bar,evidence,hits,checked,s1..s6|e0,e1,..." a cycle (tracker_harness.cpp, nudgeDump).
 std::vector<nudge::Lock> readLocks(const std::string& path) {
     std::vector<nudge::Lock> out;
     size_t n = 0;
@@ -80,7 +80,7 @@ std::vector<nudge::Lock> readLocks(const std::string& path) {
         const std::string where = path + ":" + std::to_string(++n);
         const size_t bar = line.find('|');
         const std::vector<std::string> v = split(line.substr(0, bar));
-        if (bar == std::string::npos || v.size() != 6 + nudge::SIGNALS) throw std::runtime_error(where + ": not a cycle: " + line);
+        if (bar == std::string::npos || v.size() != 5 + nudge::SIGNALS) throw std::runtime_error(where + ": not a cycle: " + line);
         nudge::Lock l;
         l.frame = static_cast<long long>(number(v[0], where));
         l.bar = number(v[1], where);
@@ -88,7 +88,7 @@ std::vector<nudge::Lock> readLocks(const std::string& path) {
         l.hits = static_cast<int>(number(v[3], where));
         l.checked = static_cast<int>(number(v[4], where));
         for (size_t i = 0; i < nudge::SIGNALS; i++)
-            if (v[6 + i] != "nan" && v[6 + i] != "-nan") l.signals[i] = (number(v[6 + i], where), v[6 + i]);
+            if (v[5 + i] != "nan" && v[5 + i] != "-nan") l.signals[i] = (number(v[5 + i], where), v[5 + i]);
         if (bar + 1 < line.size())
             for (const std::string& e : split(line.substr(bar + 1))) l.estimate.push_back(static_cast<float>(number(e, where)));
         out.push_back(l);

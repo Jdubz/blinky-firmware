@@ -6,11 +6,10 @@
 //   onFrame     every spectral frame: un-biased kick (bass-flux) events, gated on the
 //               onset candidates ("music present", plan 4.4), and the kick evidence (4.25, KickEvidence.h: is each kick
 //               event a percussive column above the kick band or a bass note?)
-//   onDecision  every tempo decision: S1 period supervisor (plan 4.5), S2 agreement of the votes with the
-//               period in force and with the lock (4.6)
-//   onCycle     every phase wrap: S3 section memory over the previous cycle, following S1's lock (4.7). The
+//   onCycle     every phase wrap: S3 section memory over the previous cycle (4.7). The
 //               pattern-sequence table (4.18) and the cycle choice (4.24) that rode on S3's cycles were removed
-//               2026-12-08: neither beat the fold's own rule on the same kick input (plan section 9)
+//               2026-12-08: neither beat the fold's own rule on the same kick input (plan section 9); the period
+//               supervisor (S1, 4.5) and the votes' agreement (S2, 4.6) 2027-01-02 (plan 5.3aa)
 //   onSnareFrame every spectral frame: the snare score on the onset picker's candidates (SnareScore.h;
 //               SNARE_DETECTION_RESEARCH_2026_12.md section 9, stage D): the lock's check and the drum vote
 //   onPick      each picked onset, before that frame's onSnareFrame: the onset verifier gives it the hit score (pHit) of
@@ -35,10 +34,10 @@
 #endif
 
 // Must-fail mutants of the 2027-01-01 audit's fixes (tests/unit/test_rhythm_signals.cpp, built once per mutant by CI):
-// 1 the silence clock counts a cut cycle's whole period, 2 S3's cycle starts on the accent, 3 a pending switch
-// is never withdrawn, 4 the old lock's support kept after a switch, 5 rejected kicks reach the evidence gate, 6 the
-// event votes not doubled into the beat range, 7 an event vote is one whole frame, 8 events a frame apart counted as two,
-// 9 an 8-beat cycle's bins not a multiple of 8, 10 two cycles' windows not joined (each from its own bin width).
+// 1 the silence clock counts a cut cycle's whole period, 2 S3's cycle starts on the accent,
+// 9 an 8-beat cycle's bins not a multiple of 8, 10 two cycles' windows not joined (each from its own bin width), 11 a
+// new cycle that isn't a multiple of the last keeps the counts, 12 a silent cycle of another
+// tempo starts the memory over, 13 a kick on the next start is this cycle's too (3-8 went with S1 and S2).
 #ifndef RS_MUTANT
 #define RS_MUTANT 0
 #endif
@@ -54,7 +53,7 @@
 // AudioTracker after each call. Static (function-local, C++11-safe), so the state's size (rsBytes) is unchanged;
 // timing only, no output depends on it. now() is unset (nullptr) in the unit tests: nothing is timed there.
 struct RsProfile {
-    enum Stage : uint8_t { KICK_EVIDENCE = 0, VOTES, PATTERN_LOCK, COUNT };
+    enum Stage : uint8_t { KICK_EVIDENCE = 0, PATTERN_LOCK, COUNT };
     typedef uint32_t (*Now)();
     static Now& now() { static Now f = nullptr; return f; }
     static uint32_t* acc() { static uint32_t a[COUNT] = {0}; return a; }
@@ -80,30 +79,12 @@ public:
     static constexpr int MIN_GAP = 3;            // picker: frames between events (50 ms)
     static constexpr float KICK_DELTA = 0.02f;   // bass-flux picker delta (leave-one-track-out fit, phase 2)
     static constexpr uint32_t PRESENCE_FRAMES = 125;   // events count within 2 s after an onset candidate
-    static constexpr uint32_t EVIDENCE_FRAMES = 125;   // S1 and S2: a kept kick or a snare at most 2 s (125 frames) back
-    static constexpr int32_t IOI_WINDOW = 500;   // the votes' window: events less than 8 s (500 frames) old
-    // Intervals in [100 ms, 1.28 s): up to the longest beat lag the ACF votes search (80 frames), so a kick every two
-    // beats below 117 BPM still votes (until 2026-12-08 the range ended at 1.024 s, 64 frames, and those abstained).
-    static constexpr float IOI_MIN = 0.10f * FPS, IOI_MAX = 1.28f * FPS;
-    static constexpr int IOI_MIN_COUNT = 4;
     static constexpr float FAMILY_TOL = 0.04f;
     // A family's largest multiple: the longest cycle the tracker offers is 8 beats (the long-cycle candidates, plan 5.3n)
-    // and the shortest one beat. At x4, one beat and a two-bar cycle of the same music read as two tempos, and S1 switched
-    // between them (A11, 2026-12-30).
+    // and the shortest one beat.
     static constexpr int FAMILY_MAX = 8;
     static_assert(VerifierVote::ALPHA == SnareCfgTarget::ALPHA && VerifierVote::Q_STEP == SnareCfgTarget::Q_STEP,
                   "4e's quantile moves at the snare normaliser's rates");
-    static constexpr float T_SWITCH = 4.5f * FPS;      // S1 window (frames)
-    static constexpr float FULL_TOL = 0.15f * FPS;     // S1: the window is full once its run spans T_switch - 0.15 s
-    // S1 reads at most one decision per S1_MIN_GAP frames (96 ms), so the 48-entry window holds every decision of the
-    // last T_switch at any acfPeriodMs (50-500 ms; at 50 ms it reads every other decision). Plan 4.5.
-    static constexpr int S1_MIN_GAP = 6;
-    static constexpr int SUP_WIN = 48;                 // S1 window entries
-    static_assert((SUP_WIN - 1) * S1_MIN_GAP > T_SWITCH, "S1's window must hold every entry of the last T_switch");
-    // Shares as exact integer tests (plan 4.5): a family holds LOCK_SHARE (3/5) when 5 x count >= 3 x n, and the
-    // lock's family is below LOCK_LOSE (1/5) when 5 x count < n. (0.6f * n rounded above 3k for some n = 5k.)
-    static constexpr int SHARE_NUM = 3, LOSE_NUM = 1, SHARE_DEN = 5;
-    static constexpr float SUPPORT_TAU = 8.0f * FPS;   // lockSupport: exponential average, 8 s
     static constexpr float BIN_FRAMES = 2.0f;                 // S3: bin width (frames, 32 ms)
     // S3: the longest cycle offered (264 frames, plan 5.3n), and a beat or a bar of it remapped up to it (33 frames x8)
     static constexpr int MAX_BINS = 160;
@@ -119,15 +100,7 @@ public:
     static constexpr int NOVELTY_CYCLES = 2;
 
     // --- outputs (reported) ---
-    float lockPeriod() const { return L_; }
-    bool locked() const { return locked_; }
     // Each value is meaningful only while its has...() is true (no NaN: see the header).
-    float lockSupport() const { return support_; }
-    bool hasLockSupport() const { return haveSupport_; }
-    float agree() const { return agree_; }          // votes in the family of the period in force (today's decision)
-    bool hasAgree() const { return haveAgree_; }
-    float agreeLock() const { return agreeLock_; }  // ... in the lock's family
-    bool hasAgreeLock() const { return haveAgreeLock_; }
     float repPred() const { return repPred_; }      // the last cycle's predictability (has: that cycle was scored)
     bool hasRepPred() const { return haveRep_; }
     float repN() const { return repN_; }
@@ -147,9 +120,7 @@ public:
     // Host only (the harness's --verifier-dump, the unit tests): each settled pick, in pick order.
     static inline void (*verifyHook)(uint32_t pickFrame, VerifyStatus st, float pHit) = nullptr;
 #endif
-    uint16_t switches() const { return switches_; }
     uint32_t s3SkippedLong() const { return s3SkippedLong_; }   // cycles too long for S3's bins (stream "s3x")
-    uint32_t lastKickFrame() const { return haveKick_ ? lastKick_ : 0; }
     uint32_t kickEvents() const { return kickTotal_; }
     // Host and test reads (the harness's S3 dump): S3's state.
     bool s3Active() const { return s3Active_; }
@@ -158,7 +129,7 @@ public:
     float s3P(int i) const { return p(i); }
     uint16_t s3Alpha(int i) const { return alpha_[i]; }
     uint16_t s3Beta(int i) const { return beta_[i]; }
-    // The kick evidence (plan 4.25; the kicks it rejects are left out of the lock's check, S1, S2 and the kick gate): each kick event's percussiveness, decided K frames later.
+    // The kick evidence (plan 4.25; the kicks it rejects are left out of the lock's check and the kick gate): each kick event's percussiveness, decided K frames later.
     const KickEvidence& kickEvidence() const { return ke_; }
     // Off (L4): nothing is pushed or decided; nothing else changes.
     void setKickEvidence(bool on) { keOn_ = on; if (!on) ke_.reset(); }
@@ -181,11 +152,6 @@ public:
 
     // The pattern lock signal (plan 4.27): predicted hits, the lock and its history.
     const PatternLockSignal& patternLock() const { return pl_; }
-    // S2's kick+snare vote at a decision (plan 4.6; onDecision's fifth vote): the mode of the intervals between the drums the lock
-    // counts (kept kicks and snares), 0 when it abstains. hasEvidence: a kept kick or a snare at most 2 s back (S1's and S2's evidence gate).
-    // Host reads (the harness's --vote-dump, item 8's family series): the chip's own vote, no mirror.
-    float drumVote(uint32_t frame) const { return ioiPeriod(ev_, DrumEvents::DRUMS, frame); }
-    bool hasEvidence(uint32_t frame) const { return haveKick_ && frame - lastKick_ <= EVIDENCE_FRAMES; }
 #ifdef BLINKY_HOST_HARNESS
     // Host only (the harness's --snare-restarts): called at each new-track signal, inside onCycle (static: rsBytes is
     // the device's).
@@ -198,10 +164,7 @@ public:
         if (!snareOn_) return;
         const uint32_t events = snare_.events();
         snare_.step(frame, in);
-        if (snare_.events() != events) {
-            ev_.add(DrumEvents::SNARE, snare_.lastFrame());   // a decided snare event: the lock's check
-            drumHeard(snare_.lastFrame());
-        }
+        if (snare_.events() != events) ev_.add(DrumEvents::SNARE, snare_.lastFrame());   // a decided snare event: the lock's check
         if (pickFill_) settlePicks();
     }
 
@@ -231,96 +194,33 @@ public:
         ev_.onFrame(frame);
         if (kick) {
             ev_.add(DrumEvents::KICK, frame);
-            if (!(keOn_ && rawBands)) {   // no kick evidence to wait for
-                drumHeard(frame);
-            }
             kickTotal_++;
         }
         if (keOn_ && rawBands) {
             RsProfScope prof(RsProfile::KICK_EVIDENCE);
             // A decided event the kick evidence rejected is marked: the kick gate and the lock's check leave it out.
-            if (ke_.push(frame, rawBands, kick)) {
-                if (!ke_.lastKick()) ev_.add(DrumEvents::REJECTED, ke_.lastFrame());
-                if (ke_.lastKick() || RS_MUTANT == 5) drumHeard(ke_.lastFrame());
-            }
+            if (ke_.push(frame, rawBands, kick) && !ke_.lastKick()) ev_.add(DrumEvents::REJECTED, ke_.lastFrame());
         }
     }
 
-    // g: today's period (frames; <= 0 = no candidate). srcLag/srcStr: each ACF source's best beat lag, the lag in
-    // 20-80 frames (every one) where its normalized autocorrelation is largest, and that value (plan 4.6;
-    // AudioTracker::acfSnapshot).
-    void onDecision(uint32_t frame, float g, const int srcLag[3], const float srcStr[3]) {
-        // A kept kick or a snare at most 2 s back, inclusive (plan 4.5): age <= 125 frames.
-        const bool evidence = hasEvidence(frame);
-        float votes[5];   // the three sources and the two event votes
-        int nv = 0;
-        for (int s = 0; s < 3; s++) votes[nv++] = (srcStr[s] > 0.05f && srcLag[s] > 0) ? (float)srcLag[s] : 0.0f;
-        {
-            RsProfScope prof(RsProfile::VOTES);
-            // (doubled into the beat range: an 8th or a 16th is x16 or x32 of an 8-beat cycle, past a family's reach)
-            votes[nv++] = ioiPeriod(ev_, DrumEvents::KEPT_KICKS, frame);
-            votes[nv++] = drumVote(frame);
-        }
-        for (int i = 3; i < 5; i++)
-            while (votes[i] > 0.0f && votes[i] < 20.0f && RS_MUTANT != 6) votes[i] *= 2.0f;
-        const bool reopen = evidence && recentReps_ == NOVELTY_CYCLES && recentMax_ < 0.0f;
-        decide(frame, g, reopen, evidence);
-        // Like S1's decisions, agreement needs music: without kick events in the last 2 s it is undefined. On room
-        // noise the ACF still decides a period and its source votes clear the 0.05 floor (agree read about 0.3 on the
-        // synthetic A9 until 2026-12-04; plan 4.6 expects undefined).
-        haveAgree_ = evidence && agreement(g, votes, nv, agree_);
-        haveAgreeLock_ = evidence && agreement(L_, votes, nv, agreeLock_);
-    }
-
-    // A phase wrap began a cycle of `periodF` frames `back` frames before `frame` (back = phase x period): S1's
-    // pending switch applies, and the cycle that just ended is scored and learned by S3. scratchA, scratchB: two
+    // A phase wrap began a cycle of `periodF` frames `back` frames before `frame` (back = phase x period): the
+    // cycle that just ended is scored and learned by S3. scratchA, scratchB: two
     // arrays of PatternLockSignal::MAX_BINS floats the pattern lock's fold overwrites; without them
     // it predicts only the fill-ins. hits: the recent hits (HitHistory.h), which the pattern lock folds.
     void onCycle(const HitHistory& hits, uint32_t frame, float back, float periodF, float* scratchA = nullptr,
                  float* scratchB = nullptr) {
-        if (pending_ > 0.0f) {
-            L_ = pending_;
-            pending_ = 0.0f;
-            if (RS_MUTANT != 4) haveSupport_ = false;   // the old lock's
-            switches_++;
-        }
-        if (havePrev_) {
-            scoreCycle(prevFrame_, prevBack_, prevPeriod_, prevLock_, prevSw_, frame, back);
-            // S1's re-open reads the last two ENDED cycles, both scored (phase2_study.completed_reps): an unscored
-            // cycle (off the lock, frozen, too long) ends the run, so a collapse from before a breakdown can't
-            // re-open the lock after it.
-            if (!haveRep_) recentReps_ = 0;
-        }
+        if (havePrev_) scoreCycle(prevFrame_, prevBack_, prevPeriod_, frame, back);
         havePrev_ = true;
         prevFrame_ = frame;
         prevBack_ = back;
         prevPeriod_ = periodF;
-        // The lock S3 follows for this cycle (plan 4.5, 4.7; phase2_study.cycle_lock_of): S1's lock as of this report.
-        // A switch applied at this boundary (above) is in force for the cycle it starts. Before the first lock there is
-        // none (L follows g until then, which is not a lock), and a cycle that started before the decision S1 first
-        // locked at (a forward phase correction reports the cycle at a decision, `back` frames after its start) started
-        // without one. Until 2026-12-05 the chip took L after the call, locked or not.
-        prevLock_ = (locked_ && (float)(int32_t)(frame - lockFrame_) >= back) ? L_ : 0.0f;
-        prevSw_ = switches_;   // the lock's identity: S1's switches so far (S3's "same lock", s3Remap)
         patternLockCycle(hits, frame, back, periodF, scratchA, scratchB);
     }
 
-    // Families (R5, plan 4.5): x within FAMILY_TOL of m * y means |x - m y| <= FAMILY_TOL * m y, inclusive. In this
-    // cross-multiplied form an exact 4% (integer lags 26 and 25, 52 and 25) is exact in single and double precision
-    // alike, so the chip and the references put it on the same side (|r - 1| <= 0.04 didn't: 26/25 rounds below 1.04 in
-    // float and above it in double).
+    // x within FAMILY_TOL of y (R5, plan 4.5): |x - y| <= FAMILY_TOL * y, inclusive. In this cross-multiplied form an exact
+    // 4% (integer periods 26 and 25) is exact in single and double precision alike (|r - 1| <= 0.04 didn't: 26/25 rounds
+    // below 1.04 in float and above it in double).
     static bool within(float x, float y) { return fabsf(x - y) <= FAMILY_TOL * y; }
-    static bool sameFamily(float a, float b) {
-        if (!(a > 0.0f && b > 0.0f)) return false;
-        const float hi = a > b ? a : b, lo = a > b ? b : a;
-        for (int m = 1; m <= FAMILY_MAX; m *= 2)
-            if (within(hi, (float)m * lo)) return true;
-        return false;
-    }
-    static bool ratioOne(float a, float b) {
-        const float hi = a > b ? a : b, lo = a > b ? b : a;
-        return within(hi, lo);
-    }
 
 private:
     // The pattern lock's cycle report.
@@ -328,155 +228,6 @@ private:
                           float* scratchB) {
         RsProfScope prof(RsProfile::PATTERN_LOCK);
         pl_.onCycle(hits, ev_, frame, back, periodF, scratchA, scratchB);
-    }
-
-    // The interval between the events of `w` in the last IOI_WINDOW frames ((t - 8 s, t]: one exactly 500 frames old is
-    // out), its mode in whole frames within [IOI_MIN, IOI_MAX) (ties: the shortest); 0 without IOI_MIN_COUNT intervals.
-    // Each frame of it is 3-14% of a fast one, so the mode's mean takes its neighbours in too (a
-    // period between two frames alternates between them), and events closer than MIN_GAP are one hit (a kick and its
-    // snare a frame apart split every interval around them). 2027-01-01.
-    static float ioiPeriod(const DrumEvents& ev, DrumEvents::Want w, uint32_t now) {
-        static constexpr int LO = 6, HI = 80;   // [IOI_MIN, IOI_MAX) in whole frames: 7..79
-        uint8_t counts[HI + 1] = {0};
-        int nd = 0;
-        const DrumEvents::Reader rd(ev, now);
-        int32_t prev = DrumEvents::NONE;
-        for (int32_t r = rd.next(w, 1 - IOI_WINDOW, 0); r != DrumEvents::NONE; r = rd.next(w, r + 1, 0)) {
-            if (prev != DrumEvents::NONE) {
-                const int d = r - prev;
-                if (d < MIN_GAP && RS_MUTANT != 8) continue;
-                if (d > LO && d < HI) { counts[d]++; nd++; }
-            }
-            prev = r;
-        }
-        if (nd < IOI_MIN_COUNT) return 0.0f;
-        int top = LO + 1, best = 0;
-        for (int d = LO + 1; d < HI; d++) {
-            const int c = counts[d] * 2 + counts[d - 1] + counts[d + 1];   // the frame itself weighs double
-            if (c > best) best = c, top = d;
-        }
-        if (RS_MUTANT == 7) return static_cast<float>(top);
-        const int n = counts[top - 1] + counts[top] + counts[top + 1];
-        return static_cast<float>((top - 1) * counts[top - 1] + top * counts[top] + (top + 1) * counts[top + 1]) / n;
-    }
-
-    // Share of the votes with evidence in P's family into `out`; false (out untouched) with no P or no evidence.
-    static bool agreement(float P, const float* votes, int nv, float& out) {
-        if (!(P > 0.0f)) return false;
-        int n = 0, a = 0;
-        for (int i = 0; i < nv; i++) {
-            if (!(votes[i] > 0.0f)) continue;
-            n++;
-            if (sameFamily(votes[i], P)) a++;
-        }
-        if (!n) return false;
-        out = (float)a / n;
-        return true;
-    }
-
-    // --- S1 ---
-    // Plan 4.5. The window is the decisions S1 read in the last T_switch, kept whole; a re-open halves the span the
-    // shares are taken over, and the older entries count again once it ends (a view, not a deletion). It is full once
-    // the run of entries it holds has lasted span - 0.15 s; a run starts at an entry that finds no other in the span.
-    void decide(uint32_t frame, float g, bool reopen, bool evidence) {
-        const float span = reopen ? T_SWITCH / 2.0f : T_SWITCH;
-        if (!(g > 0.0f) || !evidence) return;
-        const int newest = (winHead_ + SUP_WIN - 1) % SUP_WIN;
-        if (winCount_ && frame - winFrame_[newest] < (uint32_t)S1_MIN_GAP) return;   // at most one per 96 ms
-        if (!winCount_ || !((float)(frame - winFrame_[newest]) <= span)) runStart_ = frame;
-        winFrame_[winHead_] = frame;
-        winG_[winHead_] = g;
-        winHead_ = (winHead_ + 1) % SUP_WIN;
-        if (winCount_ < SUP_WIN) winCount_++;
-        // the entries within the span, oldest first
-        float gs[SUP_WIN];
-        int n = 0;
-        for (int k = winCount_ - 1; k >= 0; k--) {
-            const int i = (winHead_ + SUP_WIN - 1 - k) % SUP_WIN;
-            if ((float)(frame - winFrame_[i]) <= span) gs[n++] = winG_[i];
-        }
-        const bool full = (float)(frame - runStart_) >= span - FULL_TOL;
-        if (!locked_) {
-            L_ = g;
-            float rep, cent;
-            int top = topFamily(gs, n, rep, cent);
-            if (full && top * SHARE_DEN >= SHARE_NUM * n) {
-                L_ = foldTo(g, cent) > 0.0f ? g : rep;
-                locked_ = true;
-                lockFrame_ = frame;
-                lastSupportFrame_ = frame;
-            }
-            return;
-        }
-        // lockSupport: exponential average (tau 8 s) of "this decision is in the lock's family"
-        const bool agreeL = sameFamily(g, L_);
-        const float dt = (float)(frame - lastSupportFrame_);
-        const float a = 1.0f - expf(-dt / SUPPORT_TAU);
-        support_ = haveSupport_ ? support_ + a * ((agreeL ? 1.0f : 0.0f) - support_) : (agreeL ? 1.0f : 0.0f);
-        haveSupport_ = true;
-        lastSupportFrame_ = frame;
-        // Within the family L tracks g's tempo at L's own level: g at ratio 1, g moved by x2 or x4 onto L at the other
-        // multiples, so the multiple holds and the tempo follows (plan 4.5; until 2026-12-08 L held its value at x2 and
-        // x4 and went stale as the tempo drifted there).
-        if (agreeL) {
-            const float v = foldTo(g, L_);
-            if (v > 0.0f) L_ = v;
-        }
-        if (RS_MUTANT != 3) pending_ = 0.0f;   // judged again at every decision until the cycle ends: it can be withdrawn
-        if (full && !(pending_ > 0.0f)) {
-            float rep, cent;
-            const int top = topFamily(gs, n, rep, cent);
-            int mine = 0;
-            for (int i = 0; i < n; i++) if (foldTo(gs[i], L_) > 0.0f) mine++;
-            if (!(foldTo(L_, cent) > 0.0f) && top * SHARE_DEN >= SHARE_NUM * n && mine * SHARE_DEN < LOSE_NUM * n)
-                pending_ = rep;
-        }
-    }
-
-    // g moved by x1, x2, x4 or x8 (either way) to the value nearest c, if within FAMILY_TOL of c (within(), inclusive);
-    // else 0.
-    static float foldTo(float g, float c) {
-        const float fs[7] = {1.0f, 2.0f, 0.5f, 4.0f, 0.25f, 8.0f, 0.125f};
-        float best = 0.0f, bestErr = 1e30f;
-        for (int i = 0; i < 7; i++) {
-            const float v = g * fs[i];
-            const float err = fabsf(v - c);
-            if (within(v, c) && err < bestErr) { best = v; bestErr = err; }
-        }
-        return best;
-    }
-
-    // The largest family among gs (first-seen order breaks ties): its size; rep = its latest member. Each family keeps
-    // a centroid; a value joins if, folded by x1 to x8, it is within FAMILY_TOL of it (rhythm_ref._families): jitter
-    // stays one family and x2 steps can't chain one past x8.
-    static int topFamily(const float* gs, int n, float& rep, float& centroid) {
-        float cent[SUP_WIN], reps[SUP_WIN];
-        uint8_t counts[SUP_WIN];
-        int nf = 0;
-        for (int i = 0; i < n; i++) {
-            int f = 0;
-            float v = 0.0f;
-            for (; f < nf; f++) {
-                v = foldTo(gs[i], cent[f]);
-                if (v > 0.0f) break;
-            }
-            if (f == nf) { cent[nf] = reps[nf] = gs[i]; counts[nf++] = 1; }
-            else {
-                cent[f] = (cent[f] * counts[f] + v) / (counts[f] + 1);
-                reps[f] = gs[i];
-                counts[f]++;
-            }
-        }
-        int best = 0;
-        for (int f = 1; f < nf; f++) if (counts[f] > counts[best]) best = f;
-        rep = nf ? reps[best] : 0.0f;
-        centroid = nf ? cent[best] : 0.0f;
-        return nf ? counts[best] : 0;
-    }
-
-    // S1's and S2's evidence: a drum the lock checks itself on (a kick the kick evidence kept, or a snare), once it is decided.
-    void drumHeard(uint32_t frame) {
-        if (!haveKick_ || (int32_t)(frame - lastKick_) > 0) lastKick_ = frame, haveKick_ = true;
     }
 
     // --- S3 ---
@@ -496,44 +247,15 @@ private:
         below_ = 0;
     }
 
-    // periodF's multiple of the lock (1/8 to 8, a power of two; sameFamily's test), 0 with no lock or off its family.
-    static float lockMultiple(float periodF, float lock) {
-        if (!(lock > 0.0f && periodF > 0.0f)) return 0.0f;
-        const float hi = periodF > lock ? periodF : lock, lo = periodF > lock ? lock : periodF;
-        for (float m = 1.0f; m <= (float)FAMILY_MAX; m *= 2.0f)
-            if (within(hi, m * lo)) return periodF >= lock ? m : 1.0f / m;
-        return 0.0f;
-    }
-
-    // The lock S3's cycle was set against (its identity: S1's switch count then) and the cycle's multiple of it (0: no
-    // lock), wherever cycle_ is set.
-    void followLock(float lockAtStart, uint16_t swAtStart) {
-        lockSw_ = swAtStart;
-        lockMult_ = lockMultiple(cycle_, lockAtStart > 0.0f ? lockAtStart : 0.0f);
-    }
-
-    // Exact remap within a period family (counts keep their evidence per second); false = reset needed. S3 follows
-    // S1's lock (plan 4.7: a lock change remaps within the family and resets across it): with the same lock as the one
-    // S3's cycle was set against (no S1 switch since: S1's lock follows its in-family decisions, so its value drifts
-    // with no lock change) the remap is the change of the cycle's multiple of the lock, so S3 resets only when the lock
-    // does. Without a lock (or after a lock change) the new cycle is compared with S3's own. Until 2026-12-07 it always
-    // was: in-family steps of up to 4% each chained past the tolerance while the lock stood still (A3: a held 60-frame
-    // cycle, 2.05 beats, then 28.6, 0.98 beats, reset S3 on a 29.3 lock). Until 2026-12-08 the same lock was a value
-    // within the tolerance of the one recorded, re-recorded at every remap, so S1's drift chained past it instead
-    // (reggaeton-fuego-lento's breakdown: 19.58 recorded, then 20.38 with no switch, 4.1% off: a reset).
-    bool s3Remap(float periodF, float lockAtStart, uint16_t swAtStart) {
+    // Exact remap onto a cycle that is a multiple of the last one (x1/8 to x8, within FAMILY_TOL: counts keep their
+    // evidence per second); false: another tempo. The cycle compared with is S3's own last one. Until 2027-01-02
+    // it was a multiple of S1's lock, and cycles off that lock were left out: a second opinion on the period beside the
+    // tracker's (plan 5.3aa).
+    bool s3Remap(float periodF) {
         const float ks[7] = {1.0f, 2.0f, 4.0f, 8.0f, 0.5f, 0.25f, 0.125f};
-        float m = 0.0f;
-        const float kNew = lockMultiple(periodF, lockAtStart);
-        if (kNew > 0.0f && lockMult_ > 0.0f && swAtStart == lockSw_) {
-            const float r = kNew / lockMult_;   // a power of two, exact
-            for (int ki = 0; ki < 7; ki++)
-                if (r == ks[ki]) m = r;
-        } else {
-            int ki = 0;
-            while (ki < 7 && !within(periodF, ks[ki] * cycle_)) ki++;
-            if (ki < 7) m = ks[ki];
-        }
+        int ki = 0;
+        while (ki < 7 && !within(periodF, ks[ki] * cycle_)) ki++;
+        const float m = ki < 7 ? ks[ki] : RS_MUTANT == 11 ? 1.0f : 0.0f;
         if (m == 1.0f) { cycle_ = periodF; return true; }   // a new bin width; the pointers keep their carry
         if (m == 0.0f) return false;
         if (m > 1.0f) {
@@ -634,15 +356,18 @@ private:
         for (int i = 0; i < nb_; i++) keepHit[i] = hits[i] && keepBin[(i + nb_ + moved[i]) % nb_];
     }
 
-    // Any kick in a cycle of nb bins: from half a bin before its start to half a bin before its end.
-    bool anyKick(uint32_t startFrame, float back, float periodF, int nb) const {
-        // Frames whose place in the cycle, frame + back, is in [-half, periodF - half).
+    // Any kick in a cycle that lasted `span`: from half a bin before its start to half a bin before its end, the next start
+    // or its period, whichever is first (a kick on the next start is the next cycle's).
+    bool anyKick(uint32_t startFrame, float back, float periodF, float span) const {
+        const int nb = nBins(periodF);
+        const float end = span < periodF && RS_MUTANT != 13 ? span : periodF;
+        // Frames whose place in the cycle, frame + back, is in [-half, end - half).
         const float half = periodF / nb * 0.5f;
         const DrumEvents::Reader rd(ev_, startFrame);
         for (int32_t r = rd.next(DrumEvents::KICKS, (int32_t)floorf(-half - back), rd.maxRel); r != DrumEvents::NONE;
              r = rd.next(DrumEvents::KICKS, r + 1, rd.maxRel)) {
             const float rel = (float)r + back;
-            if (rel >= periodF - half) break;
+            if (rel >= end - half) break;
             if (!(rel < -half)) return true;
         }
         return false;
@@ -657,7 +382,7 @@ private:
     }
 
     // S3's silence clock (plan 4.7): no kick for FREEZE (2 s) freezes the counts, FREEZE_MAX (30 s) more resets them.
-    // Every cycle that ends advances it: scored, off the lock or too long for S3. Returns true while frozen.
+    // Every cycle that ends advances it: scored or too long for S3. Returns true while frozen.
     // The reset is S3's "new track" (repetition.py: IDyOM empties its short-term model per piece): the snare score's
     // track-relative normaliser restarts with it (SnareScore::newTrack; the weights were fitted fresh per track), once
     // per silence: S3 resets again on every cycle until a kick returns.
@@ -677,11 +402,11 @@ private:
     }
 
     // A cycle too long for S3's bins: S3 stops until a shorter one, the silence clock runs on (until 2026-12-26 it
-    // stopped too: four times a 50-frame lock through a silence, and the snare score never restarted for the next track).
-    void skipLong(uint32_t startFrame, float back, float periodF, float span) {
+    // stopped too: 400-frame cycles through a silence, and the snare score never restarted for the next track).
+    void skipLong(bool any, float span) {
         s3Active_ = false;
         s3SkippedLong_++;
-        silenceStep(anyKick(startFrame, back, periodF, nBins(periodF)), span);
+        silenceStep(any, span);
     }
 
     // The bins of this cycle heard before the next one began (plan 4.7, 2026-12-08, a code review): a forward phase
@@ -698,37 +423,30 @@ private:
         return h < nb ? (int)h : nb;
     }
 
-    void scoreCycle(uint32_t startFrame, float back, float periodF, float lockAtStart, uint16_t swAtStart, uint32_t now,
-                    float nextBack) {
-        // Until this cycle is scored: a skipped cycle (off the lock, too long) reports no value, not the last one; repN
+    void scoreCycle(uint32_t startFrame, float back, float periodF, uint32_t now, float nextBack) {
+        // Until this cycle is scored: a skipped cycle (silent on another tempo, too long) reports no value, not the last one; repN
         // too (until 2026-12-08 it kept streaming the last measured value through skipped cycles).
         haveRep_ = false;
         haveRepN_ = false;
         const float span = (float)(int32_t)(now - startFrame) + (back - nextBack);   // start to next start
         const float quiet = RS_MUTANT == 1 ? periodF : span;
-        if (lockAtStart > 0.0f && !sameFamily(periodF, lockAtStart)) {
-            // Off the lock: nothing scored, learned, remapped or reset by the period; but the silence clock runs, over
-            // the cycle's own bins, so a new track arriving after 30 s of silence resets S3 even while the tracker's
-            // cycles wander off the lock (they do in silence, where the ACF decides x2 and x3 periods). Plan 4.7. While
-            // S3 is inactive too (a cycle too long for it): the snare score's new-track restart rides on this clock.
-            silenceStep(anyKick(startFrame, back, periodF, nBins(periodF)), quiet);
-            return;
-        }
         if (!s3Active_) {
             nb_ = nBins(periodF);
-            if (nb_ > MAX_BINS) { skipLong(startFrame, back, periodF, quiet); return; }
+            if (nb_ > MAX_BINS) { skipLong(anyKick(startFrame, back, periodF, span), quiet); return; }
             cycle_ = periodF;
             s3Reset();
             s3Active_ = true;
-            followLock(lockAtStart, swAtStart);
-        } else if (fabsf(periodF / cycle_ - 1.0f) > 1e-3f) {
-            if (!s3Remap(periodF, lockAtStart, swAtStart)) {
-                nb_ = nBins(periodF);
-                if (nb_ > MAX_BINS) { skipLong(startFrame, back, periodF, quiet); return; }
-                cycle_ = periodF;
-                s3Reset();
+        } else if (fabsf(periodF / cycle_ - 1.0f) > 1e-3f && !s3Remap(periodF)) {
+            // Another tempo: the memory starts over on it, once a cycle of it holds a kick. In silence the ACF decides x2
+            // and x3 periods, and the counts last through a breakdown.
+            if (!anyKick(startFrame, back, periodF, span) && RS_MUTANT != 12) {
+                silenceStep(false, quiet);
+                return;
             }
-            followLock(lockAtStart, swAtStart);
+            nb_ = nBins(periodF);
+            if (nb_ > MAX_BINS) { skipLong(anyKick(startFrame, back, periodF, span), quiet); return; }
+            cycle_ = periodF;
+            s3Reset();
         }
         const float seam = SEAM_BINS * periodF / nb_;
         back += seam;
@@ -776,7 +494,7 @@ private:
         // The snap and the kick gate's verdicts on the counts before this cycle (S3's counts as they are now): the
         // cycle is scored on its kept hits, the events the memory learns as hits (fixed 2026-12-08: scoring every event
         // charged each gated one about 8.6 bits against the miss the memory had learned for it, so the kick gate drove
-        // repPred below 0 on steady tracks, holding S1's re-open).
+        // repPred below 0 on steady tracks).
         // On a novelty cycle the verdicts are read again below, on the quartered counts the cycle is learned into.
         bool learn[MAX_BINS];
         bool confL[MAX_BINS];   // the learned bin's event confirmed
@@ -815,10 +533,6 @@ private:
                     below_ = 0;
                     novel = true;
                 }
-                if (recentReps_ < NOVELTY_CYCLES) recentReps_++;
-                recent_[1] = recent_[0];
-                recent_[0] = repPred_;
-                recentMax_ = recentReps_ >= 2 ? fmaxf(recent_[0], recent_[1]) : recent_[0];
             }
         }
         // Learned on S3's counts as they will be after this cycle's novelty quarter (below).
@@ -853,32 +567,16 @@ private:
     PeakPicker<PRE_AVG> kickPick_;
     uint32_t lastPresence_ = 0;
     DrumEvents ev_;                   // the kick and snare events
-    uint32_t lastKick_ = 0;           // S1's evidence
     uint32_t kickTotal_ = 0;
-    // S1
-    uint32_t winFrame_[SUP_WIN] = {0};   // full frames: a long quiet gap can't alias old entries into the span
-    float winG_[SUP_WIN] = {0};
-    int winHead_ = 0, winCount_ = 0;
-    uint32_t runStart_ = 0;              // the first entry of the window's current run
-    float L_ = 0.0f, pending_ = 0.0f;
-    uint32_t lockFrame_ = 0;   // the decision S1 first locked at (prevLock_)
-    float support_ = 0.0f;
-    uint32_t lastSupportFrame_ = 0;
-    // S2
-    float agree_ = 0.0f, agreeLock_ = 0.0f;
     // S3
     uint16_t alpha_[MAX_BINS] = {0}, beta_[MAX_BINS] = {0};
     int nb_ = 0;
     float cycle_ = 0.0f;
-    float lockMult_ = 0.0f;   // followLock (lockSw_ with the small members)
     float quiet_ = 0.0f, frozen_ = 0.0f, ema_ = 0.0f;
     int below_ = 0;
     float repPred_ = 0.0f, repN_ = 0.0f;
-    float recent_[2] = {0.0f, 0.0f};
-    float recentMax_ = 0.0f;
-    int recentReps_ = 0;
     uint32_t prevFrame_ = 0;
-    float prevBack_ = 0.0f, prevPeriod_ = 0.0f, prevLock_ = 0.0f;
+    float prevBack_ = 0.0f, prevPeriod_ = 0.0f;
     uint32_t s3SkippedLong_ = 0;
     // the kick gate (plan 4.25): per S3 bin, the events learned there (n) and the confirmed ones (c), whole counts under
     // S3's section rules (n <= alpha + beta <= 201 events: uint8)
@@ -929,12 +627,8 @@ private:
     uint32_t verN_[3] = {0, 0, 0};      // by VerifyStatus
 
     // Small members last, together (R6, 2026-12-07: each lone bool between 4-byte members padded 3 bytes)
-    uint16_t switches_ = 0;
-    uint16_t lockSw_ = 0, prevSw_ = 0;   // followLock's lock identity (S1's switches then); the reported cycle's
-    bool havePresence_ = false, haveKick_ = false, locked_ = false, haveSupport_ = false;
-    bool haveAgree_ = false, haveAgreeLock_ = false, s3Active_ = false, haveEma_ = false, haveRep_ = false;
-    bool haveRepN_ = false, havePrev_ = false, gateOn_ = true, keOn_ = true, snareOn_ = true;
-    bool haveCollected_ = false;
+    bool havePresence_ = false, s3Active_ = false, haveEma_ = false, haveRep_ = false, haveRepN_ = false;
+    bool havePrev_ = false, gateOn_ = true, keOn_ = true, snareOn_ = true, haveCollected_ = false;
 };
 
 // R6 (plan 8; the owner's hard cap, 2026-12-07): all of RhythmSignals' state within 4 KB on the nRF52840, raised to

@@ -617,33 +617,6 @@ void AudioTracker::runAcfJob(bool finishAll) {
 // patterns over single-beat periods. The ACF values come from the exact
 // incremental tables (SlidingAcf.h) instead of per-decision loops.
 
-// S2's per-source vote (docs/COUPLED_RHYTHM_PLAN_2026_12.md 4.6): each ACF source's best beat lag is the lag in
-// ACF_MIN_LAG..ACF_MAX_LAG (every lag, below count) where its mean-subtracted autocorrelation over its zero-lag value
-// is largest, the definition phase 2 measured S2 with (the harness's --acf-trace src*_lag). Until 2026-12-04 the vote
-// was pass 1's strongest local maximum on its 2-lag grid, parabolically refined, which is not that lag (on
-// techno-minimal-01 source 0 voted outside the study's family on every decision; plan 4.6). The largest value wins;
-// equal values go to the shorter lag, whatever order the lags are read in. srcBestStr_ stays 0 (no vote) when no lag
-// is above 0, or the source is silent or constant (zero-lag energy below 1e-10, as pass 1).
-void AudioTracker::sourceVoteAt(int src, int lag, float r) {
-    if (r > srcBestStr_[src] || (r == srcBestStr_[src] && r > 0.0f && lag < srcBestLag_[src])) {
-        srcBestStr_[src] = r;
-        srcBestLag_[src] = lag;
-    }
-}
-
-// step 1: reads every lag (pass 1 skipped the source; zeroLag is read here). step 2: the lags pass 1 doesn't read,
-// the odd ones and ACF_MAX_LAG (pass 1 stops at count / 2 - 1, below 80 for a count of 160 or 161; reading a lag
-// twice gives the same value, so it changes nothing).
-void AudioTracker::sourceVote(int src, int count, int step, float zeroLag) {
-    if (count <= ACF_MIN_LAG) return;
-    if (step == 1) zeroLag = acfCentered(src, 0);
-    if (zeroLag < 1e-10f) return;
-    const int first = step == 1 ? ACF_MIN_LAG : ACF_MIN_LAG + 1;
-    for (int lag = first; lag <= ACF_MAX_LAG && lag < count; lag += step)
-        sourceVoteAt(src, lag, acfCentered(src, lag) / zeroLag);
-    if (step == 2 && ACF_MAX_LAG < count) sourceVoteAt(src, ACF_MAX_LAG, acfCentered(src, ACF_MAX_LAG) / zeroLag);
-}
-
 void AudioTracker::acfSnapshot(int periodFrames) {
     const uint32_t tLin = costNow();
     acfSnapFrame_ = frameClock_;
@@ -691,22 +664,14 @@ void AudioTracker::acfSnapshot(int periodFrames) {
     AcfPeak beatPeaks[ACF_TOP_N] = {};
     float zeroLags[3] = {0.0f, 0.0f, 0.0f};  // zero-lag energy, once per source (pass 1 and syncopation)
 
-    for (int src = 0; src < 3; src++) { srcBestLag_[src] = 0; srcBestStr_[src] = 0.0f; }
     for (int src = 0; src < 3; src++) {
         int count = sourceCounts[src];
-        if (count < ACF_MAX_LAG * 2) {
-            if (rhythmSignalsEnabled) sourceVote(src, count, 1, 0.0f);   // pass 1 skips it: every lag here
-            continue;
-        }
+        if (count < ACF_MAX_LAG * 2) continue;
 
         // Zero-lag energy for normalization (unbiased ACF)
         float zeroLag = acfCentered(src, 0);
         zeroLags[src] = zeroLag;
         if (zeroLag < 1e-10f) continue;
-        // S2's vote from this source (plan 4.6): pass 1 reads the even lags below; the odd ones are read here. Same
-        // source and lag tier as pass 1, so its cached head/tail sums (and so its values) are unchanged.
-        if (rhythmSignalsEnabled) sourceVote(src, count, 2, zeroLag);
-
         // Scan ACF with local-maximum peak detection.
         // Extend one step past ACF_MAX_LAG so a peak AT the boundary is detected
         // (the 3-point detector looks one step back).
@@ -715,12 +680,11 @@ void AudioTracker::acfSnapshot(int periodFrames) {
         // passed the "rose from the lag before" test whatever r(18) was, so the falling flank of a peak below 20
         // (a fast hat or 16th pulse) entered the top 5 as a beat peak at 20 (2026-12-21: about 3,000 such flank
         // peaks on techno-machine-drum's decisions, 834 on afrobeat, 1,119 on amapiano). Lags 16 and 18 can't be
-        // peaks themselves (the range check below), and S2's vote doesn't read them.
+        // peaks themselves (the range check below).
         float prevPrevAcf = acfCentered(src, ACF_MIN_LAG - 2 * ACF_STEP) / zeroLag;
         float prevAcf = acfCentered(src, ACF_MIN_LAG - ACF_STEP) / zeroLag;
         for (int lag = ACF_MIN_LAG; lag <= scanEnd; lag += ACF_STEP) {
             float acfVal = acfCentered(src, lag) / zeroLag;
-            if (rhythmSignalsEnabled && lag <= ACF_MAX_LAG) sourceVoteAt(src, lag, acfVal);
 
             // Peak: previous sample was a local maximum above threshold
             // Only record if the peak lag is within the valid scan range
@@ -1253,7 +1217,6 @@ void AudioTracker::acfDecide() {
             acfTraceHook_(acfTraceCtx_, tr);
         }
 #endif
-        signalsDecision(0.0f);
         const uint32_t t = costNow() - tRefine;
         acfStageCost_[ACF_STAGE_REFINE].add(costUs(t), time_.millis());
         acfJobTicks_ += t;
@@ -1345,7 +1308,6 @@ void AudioTracker::acfDecide() {
 
     plpBestPeriod_ = bestPeriod;
     plpPeriodF_ = periodF;
-    signalsDecision(periodF);
     plpBestSource_ = static_cast<uint8_t>(bestSource);
     plpAccentPhase_ = bestAccentBin / static_cast<float>(bestPeriod);  // diagnostic
 
@@ -1453,9 +1415,9 @@ void AudioTracker::signalsCycle(float period, uint32_t laterAccents) {
     rsFrameUs_ += dCy;
     // cppcheck-suppress knownConditionTrueFalse ; a hardware counter: it moves when an interrupt lands
     const bool cleanC = time_.costExceptions() == xRs;
-    rsSpan(RS_STAGE_S3, dCy - pl, cleanC);   // S3, S1's switch: the whole cycle less the pattern lock
+    rsSpan(RS_STAGE_S3, dCy - pl, cleanC);   // S3: the whole cycle less the pattern lock
     rsSpan(RS_STAGE_PATTERN_LOCK, pl, cleanC);
-    // A cycle longer than S3's 88 bins (2.8 s) isn't measured: by design (slow bar-length locks, and the periods the
+    // A cycle longer than S3's bins isn't measured: by design (slow bar-length locks, and the periods the
     // ACF decides in silence), not a fault, so not a [FALLBACK] (the hardware test fails on those). It is visible:
     // rp is null for it and the stream's "s3x" counts them.
 #ifdef BLINKY_HOST_HARNESS
@@ -1485,8 +1447,8 @@ void AudioTracker::nudgeCycle() {
     c.evidence = pl.lockEvidence();
     c.hits = pl.hits();
     c.checked = pl.historyLength();
-    const bool haveS[hitnudge::SIGNALS] = {r.hasLockSupport(), r.hasAgree(), r.hasAgreeLock(), r.hasRepPred(), false, false};   // the last two signals went (plan 5.3t): not measured
-    const float s[hitnudge::SIGNALS] = {r.lockSupport(), r.agree(), r.agreeLock(), r.repPred(), 0.0f, 0.0f};
+    const bool haveS[hitnudge::SIGNALS] = {false, false, false, r.hasRepPred(), false, false};   // the others went (plan 5.3t, 5.3aa): not measured
+    const float s[hitnudge::SIGNALS] = {0.0f, 0.0f, 0.0f, r.repPred(), 0.0f, 0.0f};
     for (int i = 0; i < hitnudge::SIGNALS; i++) c.have[i] = haveS[i], c.signal[i] = s[i];
     // The lock's estimate stays in the scratch its fold used until the next analysis; this is the same call.
     const float bar = PatternLockSignal::barF(pl.cyclePeriod());
@@ -1496,29 +1458,6 @@ void AudioTracker::nudgeCycle() {
     hitNudge_.begin(c, hits_, rec.len, [&rec](int b) { return (rec.mask[b / 8] >> (b % 8)) & 1; });
 }
 #endif
-
-void AudioTracker::signalsDecision(float periodF) {
-    if (!rhythmSignalsEnabled) return;
-    const uint32_t xRs = time_.costExceptions();
-    const uint32_t vo0 = RsProfile::acc()[RsProfile::VOTES];
-    const uint32_t tRs = time_.costTicks();
-    rhythmSignals_.onDecision(signalFrame_, periodF, srcBestLag_, srcBestStr_);
-    const uint32_t dDe = time_.costTicks() - tRs;
-    const uint32_t vo = RsProfile::acc()[RsProfile::VOTES] - vo0;
-    // cppcheck-suppress knownConditionTrueFalse ; a hardware counter: it moves when an interrupt lands
-    const bool cleanD = time_.costExceptions() == xRs;
-    rsFrameUs_ += dDe;
-    rsSpan(RS_STAGE_DECISION, dDe - vo, cleanD);   // S1 and S2's agreement
-    if (vo) rsSpan(RS_STAGE_VOTES, vo, cleanD);         // S2's event votes (the inter-event-interval modes)
-#ifdef BLINKY_HOST_HARNESS
-    if (signalsTraceHook_) {
-        const float in[8] = {static_cast<float>(signalFrame_), periodF,
-                             static_cast<float>(srcBestLag_[0]), static_cast<float>(srcBestLag_[1]),
-                             static_cast<float>(srcBestLag_[2]), srcBestStr_[0], srcBestStr_[1], srcBestStr_[2]};
-        signalsTraceHook_(signalsTraceCtx_, 'D', in, 8, rhythmSignals_);
-    }
-#endif
-}
 
 void AudioTracker::rsSpan(int stage, uint32_t ticks, bool clean) {
     rsStageTicks_[stage] += ticks;

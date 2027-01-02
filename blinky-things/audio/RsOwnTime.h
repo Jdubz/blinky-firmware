@@ -10,7 +10,7 @@
  * the SoftDevice): other code's time. The chip says which spans one landed in
  * (ISystemTime::costExceptions). #320 took the code's own time as the mean of the frames none
  * landed in. That is biased low: a long span is preempted more often, so the frames that carry
- * the heavy stages (a decision's S1/S2, a cycle's S3) were dropped more, and the clean frames were
+ * the heavy stages (a decision's votes, a cycle's S3) were dropped more, and the clean frames were
  * mostly the light ones. On the box the decision stage's own time came out at 33 % of its wall
  * time against 41-51 % for the others.
  *
