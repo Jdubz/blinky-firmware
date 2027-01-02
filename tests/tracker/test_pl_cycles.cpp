@@ -130,6 +130,46 @@ static void testPlacement() {
     CHECK(all.size() == 2 && near(all[1].start, 15.8183), "one cycle per record");
 }
 
+// A pattern goes on until the next cycle starts: 0.5 s periods with hits at 0.1 and 0.3, the next cycle 1.25 s on.
+static void testCarryOn() {
+    const std::vector<blinky_scoring::Cycle> c = {{10.0, 0.5, {10.1, 10.3}, 32}, {11.25, 0.5, {11.3}, 32}, {11.75, 0.5, {}, 32}, {13.0, 0.5, {13.2}, 32}};
+    auto x = c;
+    plc::carryOn(x, {true, true, true});
+    const std::vector<double> want = {10.1, 10.3, 10.6, 10.8, 11.1};
+    bool ok = x[0].times.size() == want.size();
+    for (size_t i = 0; ok && i < want.size(); i++) ok = near(x[0].times[i], want[i]);
+    CHECK(ok, "the repeats before 11.25: %zu times, want 5", x[0].times.size());
+    CHECK(x[1].times.size() == 1 && x[2].times.empty() && x[3].times.size() == 1, "a cycle of one period, one without hits, the last");
+    auto lost = c;
+    plc::carryOn(lost, {false, true, true});
+    CHECK(lost[0].times == c[0].times, "a record lost after it: one period");
+    CHECK(throws([&] { auto y = c; plc::carryOn(y, {true}); }), "too few flags");
+}
+
+// A pattern that goes on for four periods scores as the same pattern reported anew each period, its chance level too.
+static void testByPeriod() {
+    std::vector<blinky_scoring::Cycle> each, held;
+    for (int i = 0; i < 60; i++) {
+        const double s = 10.0 + 0.5 * i;
+        each.push_back({s, 0.5, {s + 0.125, s + 0.25}, 32});
+        if (i % 4 == 0 || i == 59) held.push_back(each.back());
+    }
+    plc::carryOn(held, std::vector<bool>(held.size() - 1, true));
+    std::vector<double> anchors, starts;
+    for (int i = 0; i < 60; i++) anchors.push_back(10.125 + 0.5 * i);
+    for (double w = 10.0; w + 4.0 <= 40.0; w += 1.0) starts.push_back(w);
+    const auto pl = [&](const std::vector<blinky_scoring::Cycle>& c) {
+        return blinky_scoring::pattern_lock(c, anchors, {}, starts, 40.0, 1, {}, nullptr, std::nullopt, blinky_scoring::TAU_CAP_S,
+                                            nullptr, nullptr, 0.125).micro[0];
+    };
+    const auto a = pl(each), b = pl(plc::byPeriod(held));
+    CHECK(near(a.PL, b.PL) && near(a.F0, b.F0) && a.F0 > 0.1, "PL %.9g and chance %.9g, want %.9g and %.9g", b.PL, b.F0, a.PL, a.F0);
+    const auto same = plc::byPeriod(each);
+    bool ok = same.size() == each.size();
+    for (size_t i = 0; ok && i < each.size(); i++) ok = same[i].start == each[i].start && same[i].times == each[i].times;
+    CHECK(ok, "cycles of one period are left alone");
+}
+
 static void testRunSeconds() {
     CHECK(near(plc::runSeconds(3457358), 108.032), "6752 whole frames of 256 samples: 108.032 s, not %.9g",
           plc::runSeconds(3457358));
@@ -206,6 +246,8 @@ int main() {
     testRecord();
     testSequence();
     testPlacement();
+    testCarryOn();
+    testByPeriod();
     testRunSeconds();
     testStats();
     if (failures) {

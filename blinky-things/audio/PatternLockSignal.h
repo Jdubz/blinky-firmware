@@ -105,13 +105,18 @@ public:
     static constexpr int P_UNIT = 255;
     static constexpr float BAR_MIN_F = 93.75f;    // the bar's shortest: 1.5 s at 62.5 frames a second
     PatternLockSignal()
-        : haveCur_(false), havePrev_(false), haveWait_(false), fill_(false) {}
+        : haveCur_(false), havePrev_(false), haveWait_(false), fill_(false), carry_(false) {}
     void reset() { *this = PatternLockSignal(); }
     float lockEvidence() const { return (float)evidence_ / EV_UNIT; }
 
     // Fill the prediction's gaps from repeated confident hits (plan 5.3m; the runtime setting plfill): fillGaps.
     void setFill(bool on) { fill_ = on; }
     bool fill() const { return fill_; }
+    // A cycle's pattern goes on, period after period, until the next cycle starts (plan 5.3y; the runtime setting plcarry).
+    // Off: its predictions end after one period, though a cycle lasts longer when the tracker moves to a longer period
+    // or steps its phase back.
+    void setCarry(bool on) { carry_ = on; }
+    bool carry() const { return carry_; }
     // The bar the predictor folds on for a tracker cycle of periodF frames.
     static float barF(float periodF) { return periodF * (float)barMultiple(periodF); }
 #ifdef BLINKY_HOST_HARNESS
@@ -196,20 +201,23 @@ public:
             const int64_t ad = d < 0 ? -d : d, ab = best < 0 ? -best : best;
             if (!found || ad < ab || (ad == ab && d > best)) best = d, found = true;
         };
-        for (int j = 0; j < curLen_; j++) {
-            if (!bitAt(mask_, (uint32_t)j)) continue;
-            const int64_t at = offsetQ(j, curPQ_, curLen_);
-            near(at);
-            if (PL_MUTANT == 32) continue;   // mutant 32: this cycle only
-            near(at + curPQ_);
-            if (!havePrev_) near(at - curPQ_);
+        // The predictions a period either side of the event hold the nearest (mutant 32: this cycle only). The cycle in force
+        // begins at 0, so for an event before it that is its first period (mutant 92: short of it).
+        const int64_t last = (e > 0 || PL_MUTANT == 92 ? e : 0) + curPQ_;
+        int64_t at = 0;
+        if (current) {
+            Train t(mask_, curLen_, havePrev_ || PL_MUTANT == 32 ? 0 : -(int64_t)curPQ_, curPQ_, e - curPQ_, PL_MUTANT != 32);
+            while (t.next(at) && at <= last) near(at);
         }
-        const int64_t before = previousStart() + curBackQ_;   // from this cycle's start
-        for (int j = 0; havePrev_ && j < check_.prevLen && PL_MUTANT != 32; j++) {
-            const int64_t at = before + offsetQ(j, prevPQ_, check_.prevLen);
-            if (!bitAt(check_.prevMask, (uint32_t)j)) continue;
-            if (at < 0) near(at);
-            if (!current) near(at + prevPQ_);   // nothing in the cycle in force: the last one's hits a period on
+        if (havePrev_ && PL_MUTANT != 32 && prevPQ_ > 0) {
+            // those before this cycle's start; with nothing in the cycle in force, the last one's hits go on
+            const int64_t x = current && e > 0 ? 0 : e;
+            // a pattern that doesn't go on can have ended more than a period ago: read whole (mutant 93: a period back)
+            const bool on = carry_ || !current;
+            const int64_t start = previousStart() + curBackQ_;
+            Train t(check_.prevMask, check_.prevLen, start, prevPQ_, on || PL_MUTANT == 93 ? x - prevPQ_ : start, on);
+            while (t.next(at) && at <= x + prevPQ_)
+                if (at < 0 || !current) near(at);
         }
         if (found) offsetFrames = (float)best / (float)Q;
         return found;
@@ -318,35 +326,55 @@ public:
     // The last fold's epochs taken; 0 when it had none.
     int lastEpochs() const { return lastEpochs_; }
     // Frames from the end of `frame` to the next predicted hit at or after it: the cycle before's until this one's
-    // start (SEAM frames after the accent, so still ahead at the report), the cycle in force's bins, then the
-    // same pattern a period later (plan 6's h = 2 rule). False when nothing is predicted.
+    // start (SEAM frames after the accent, so still ahead at the report), then the cycle in force's, period after period
+    // (plan 6's h = 2 rule). False when nothing is predicted.
     bool nextHit(uint32_t frame, float& frames) const {
         if (!haveCur_) return false;
         const int64_t now = (int64_t)(int32_t)(frame - curFrame_) * Q;
-        for (int j = 0; havePrev_ && j < check_.prevLen && PL_MUTANT != 87; j++) {   // mutant 87: not the cycle before's
-            const int64_t t = previousStart() + offsetQ(j, prevPQ_, check_.prevLen);
-            if (t >= -(int64_t)curBackQ_) break;
-            if (t < now || !bitAt(check_.prevMask, (uint32_t)j)) continue;
-            frames = (float)(t - now) / (float)Q;
-            return true;
+        int64_t t = 0;
+        bool found = false;
+        if (havePrev_ && PL_MUTANT != 87) {   // mutant 87: not the cycle before's
+            Train before(check_.prevMask, check_.prevLen, previousStart(), prevPQ_, now, carry_);
+            found = before.next(t) && t < -(int64_t)curBackQ_;
         }
-        for (int rep = 0; rep < 3; rep++) {
-            for (int j = 0; j < curLen_; j++) {
-                if (!bitAt(mask_, (uint32_t)j)) continue;
-                const int64_t t = (int64_t)(-curBackQ_) + (int64_t)rep * curPQ_ + offsetQ(j, curPQ_, curLen_);
-                if (t >= now) {
-                    frames = (float)(t - now) / (float)Q;
-                    return true;
-                }
-            }
-        }
-        return false;
+        if (!found) found = Train(mask_, curLen_, -(int64_t)curBackQ_, curPQ_, now, true).next(t);
+        if (found) frames = (float)(t - now) / (float)Q;
+        return found;
     }
 
     // The bin's offset from the cycle start (Q16): j P / nb, truncated.
     static int64_t offsetQ(int j, int32_t pQ, int nb) { return (int64_t)j * pQ / nb; }
 
 private:
+    // A cycle's predictions as times, ascending, from `from` on: its bins over the period that begins at `start`, and with
+    // `on` the same again every period after (then next() is false only when no bin is set: the caller stops at the next
+    // cycle's start). The one place that says when a cycle's predictions are.
+    struct Train {
+        const uint8_t* m;
+        int64_t at, from;   // the period being read
+        int32_t p;
+        int len, j = 0;
+        bool on = false;
+        Train(const uint8_t* mask, int n, int64_t start, int32_t pQ, int64_t from_, bool goesOn)
+            : m(mask), at(start), from(from_), p(pQ), len(n) {
+            for (int i = 0; goesOn && pQ > 0 && i < (n + 7) / 8; i++) on = on || m[i];
+            if (PL_MUTANT == 90) on = false;   // mutant 90: one period only
+            if (on && from > at) at += (from - at) / p * p;   // the periods wholly before it
+        }
+        bool next(int64_t& t) {
+            for (;;) {
+                while (j < len) {
+                    const int k = j++;
+                    if (!bitAt(m, (uint32_t)k)) continue;
+                    t = at + offsetQ(k, p, len);
+                    if (t >= from) return true;
+                }
+                if (!on) return false;
+                at += p;
+                j = 0;
+            }
+        }
+    };
     // The previous cycle's start (Q16, relative to the report frame).
     bool predictedBefore() const {
         for (int j = 0; j < check_.prevLen; j++)
@@ -598,12 +626,9 @@ private:
         }
         if (!havePrev_ || check_.prevLen <= 0 || off > gap) return false;
         const int64_t p0 = (int64_t)(int32_t)(prevFrame_ - at) * Q - prevBackQ_ - s;   // its start, from this one's
-        for (int j = 0; j < check_.prevLen; j++) {
-            if (!bitAt(check_.prevMask, (uint32_t)j)) continue;
-            const int64_t t = p0 + offsetQ(j, prevPQ_, check_.prevLen);
-            if (t < 0 && off - t <= gap && PL_MUTANT != 80) return true;   // mutant 80: the previous cycle's ignored
-        }
-        return false;
+        int64_t t = 0;
+        return Train(check_.prevMask, check_.prevLen, p0, prevPQ_, off - gap, carry_).next(t) && t < 0 &&
+               PL_MUTANT != 80;   // mutant 80: the previous cycle's ignored
     }
 
     // The epochs the fold reads for a cycle starting at s (Q16, relative to `at`) with period pQ: up to EPOCHS starts,
@@ -985,8 +1010,13 @@ private:
         const int64_t sCur = -(int64_t)curBackQ_;
         // the lower bound (exclusive): the last report's frame; a new stream starts at this cycle's start less TOL
         const int64_t low = cont ? -(int64_t)gap * Q : sCur - TOL_Q - 1;
-        // the previous cycle's bins, then this one's, as one ascending sequence of (cycle, bin)
-        int stage = havePrev_ ? 0 : 1, j = 0;
+        // the previous cycle's predictions, then this one's, as one ascending sequence
+        int stage = havePrev_ ? 0 : 1;
+        Train train = havePrev_ ? Train(check_.prevMask, check_.prevLen,
+                                        (int64_t)(int32_t)(prevFrame_ - at) * Q - prevBackQ_, prevPQ_, low + 1, carry_)
+                                : Train(mask_, curLen_, sCur, curPQ_, low + 1, carry_);
+        int64_t tNext = 0;        // the train's next prediction, once read
+        bool haveNext = false;
         int32_t r = -floorQ(-low);                // the first event frame: > low
         if ((int64_t)r * Q <= low) r++;
         for (;;) {
@@ -994,26 +1024,21 @@ private:
             bool haveP = iCarried < nCarried;
             if (haveP) tp = carried[iCarried];
             while (stage < 2 && !haveP) {
-                const uint8_t* mk = stage == 0 ? check_.prevMask : mask_;
-                const int mlen = stage == 0 ? check_.prevLen : curLen_;
-                const int32_t pq = stage == 0 ? prevPQ_ : curPQ_;
-                const int64_t s0 = stage == 0 ? (int64_t)(int32_t)(prevFrame_ - at) * Q - prevBackQ_ : sCur;
-                while (j < mlen) {
-                    if (bitAt(mk, (uint32_t)j)) {
-                        const int64_t t = s0 + offsetQ(j, pq, mlen);
-                        if (stage == 0 && t >= sCur) { j = mlen; break; }   // past its cycle
-                        if (t > endQ) {   // not yet: this cycle's bins are read again at the next report, the last's aren't
-                            // mutant 22: forgotten; 88: those after the report
-                            if (stage == 0 && check_.lateN < LATE_MAX && PL_MUTANT != 22 && (PL_MUTANT != 88 || t <= 0))
-                                check_.lateT[check_.lateN++] = (int32_t)(t - endQ);
-                            j++;
-                            continue;
-                        }
-                        if (t > low && (stage == 1 || t < sCur)) { tp = t; haveP = true; break; }
-                    }
-                    j++;
+                if (!haveNext) haveNext = train.next(tNext);
+                // the last cycle's end where this one starts (mutant 91: after it); this cycle's are read again at the next
+                // report from the check's end on
+                if (!haveNext || (stage == 0 ? tNext >= sCur + (PL_MUTANT == 91 ? curPQ_ : 0) : tNext > endQ)) {
+                    if (stage++ == 0) train = Train(mask_, curLen_, sCur, curPQ_, low + 1, carry_);
+                    haveNext = false;
+                } else if (tNext > endQ) {   // not yet, and the last cycle's aren't read again
+                    // mutant 22: forgotten; 88: those after the report
+                    if (check_.lateN < LATE_MAX && PL_MUTANT != 22 && (PL_MUTANT != 88 || tNext <= 0))
+                        check_.lateT[check_.lateN++] = (int32_t)(tNext - endQ);
+                    haveNext = false;
+                } else {
+                    tp = tNext;
+                    haveP = true;
                 }
-                if (!haveP) { stage++; j = 0; }
             }
             while (r <= -late && !rd.hit(r)) r++;
             const bool haveE = r <= -late;
@@ -1040,7 +1065,7 @@ private:
                 }
                 pr[np++].t = (int32_t)t;
                 if (iCarried < nCarried) iCarried++;
-                else j++;
+                else haveNext = false;
             }
             lastT = t;
             any = true;
@@ -1063,7 +1088,7 @@ private:
     }
 
     // the cycle in force: its predicted bins, where it started and its period;
-    // the previous cycle's start and period (its bins before this one's start are checked at this cycle's report)
+    // the previous cycle's start and period (its predictions before this one's start are checked at this cycle's report)
     uint8_t mask_[MASK_BYTES] = {0};
     Check check_;
     uint32_t curFrame_ = 0, prevFrame_ = 0, cycles_ = 0;
@@ -1080,4 +1105,5 @@ private:
     bool haveCur_ : 1, havePrev_ : 1;
     bool haveWait_ : 1;
     bool fill_ : 1;                   // fillGaps (the setting plfill)
+    bool carry_ : 1;                  // the pattern goes on until the next cycle (the setting plcarry)
 };

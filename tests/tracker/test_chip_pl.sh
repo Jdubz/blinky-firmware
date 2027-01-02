@@ -23,7 +23,7 @@ mkdir -p "$OUT"
 FLAGS=(-std=c++17 -Wall -Wextra -Werror -Wno-psabi -DARDUINO_ARCH_NRF52 -I"$INC" -I"$ROOT/blinky-things" -I"$ROOT/tests/tracker")
 survived=0
 # test file, its mutant macro, its mutants
-for suite in "test_chip_pl CPL_MUTANT 1 2 3 4 5 6 8 9 10 11 13 14" "test_chip_verifier CPV_MUTANT $(seq -s ' ' 1 16)"; do
+for suite in "test_chip_pl CPL_MUTANT 1 2 3 4 5 6 8 9 10 11 13 14 15" "test_chip_verifier CPV_MUTANT $(seq -s ' ' 1 16)"; do
     read -r name macro mutants <<< "$suite"
     SRC="$ROOT/tests/tracker/$name.cpp"
     # -no-pie on the ASan build: GCC <14's ASan heap sits where a PIE lands ~1 run in 4 at vm.mmap_rnd_bits=32

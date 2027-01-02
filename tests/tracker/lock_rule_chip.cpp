@@ -94,7 +94,7 @@ int main(int argc, char** a) {
             // the predictions on the labels' clock: each cycle's cut at the next one's start; the kick events' known lag off
             std::vector<double> pred, at;
             std::vector<char> on;
-            const auto cyc = cpl::recordCycles(recs, checked.clock);
+            const auto cyc = cpl::unitCycles(u, recs, checked.clock);
             for (size_t k = 0; k < cyc.size(); k++) {
                 while (!pred.empty() && pred.back() >= cyc[k].start - plc::KICK_EVENT_S) pred.pop_back();
                 for (double x : cyc[k].times) pred.push_back(x - plc::KICK_EVENT_S);

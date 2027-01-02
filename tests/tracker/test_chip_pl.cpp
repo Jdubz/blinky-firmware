@@ -394,6 +394,21 @@ static void testRecords() {
             ok = std::fabs(g.times[j] - g.start - static_cast<double>(cyc[k].bins[j]) / 64.0 * g.period) < 1e-9;
     }
     CHECK(ok, "the cycles as the host places them (first start %.4f against %.4f)", out[0].start, cyc[0].hs);
+
+    // cycles that last two of their periods: read twice over only in a unit that ran with plcarry
+    std::vector<CycleSpec> slow = steady(12);
+    for (size_t k = 0; k < slow.size(); k++) slow[k].hs = 2.0 + 1.0 * static_cast<double>(k);
+    const Stream ss = recStream(chip, slow, 20.0);
+    const auto sr = cpl::records(&ss.plr, "x");
+    std::vector<Value> f2;
+    for (long long f : ss.sf) f2.push_back(Value::integer(f));
+    const auto c2 = cpl::frameClock(ss.t, &f2, "x");
+    cpl::Unit u;
+    for (const auto& [settings, want] : std::vector<std::pair<std::string, size_t>>{{"{}", 3}, {"{\"plcarry\": false}", 3}, {"{\"plcarry\": true}", 6}, {"{\"plcarry\": 1}", 6}}) {
+        u.settings = settings;
+        const auto got = cpl::unitCycles(u, sr, c2);
+        CHECK(got.size() == 12 && got[3].times.size() == want && got.back().times.size() == 3, "%s: %zu predictions, want %zu", settings.c_str(), got[3].times.size(), want);
+    }
 }
 
 // ---- 5: a run on the synthetic review ----

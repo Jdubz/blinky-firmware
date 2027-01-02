@@ -515,6 +515,22 @@ inline std::vector<bs::Cycle> recordCycles(const std::vector<ChipRecord>& recs, 
     return out;
 }
 
+// The unit ran with the lock's pattern going on until the next cycle (the setting plcarry, plan 5.3y): its predictions are
+// then read the same way.
+inline bool carries(const Unit& u) {
+    const Value s = bs::json::parse(u.settings);
+    const Value* v = s.find("plcarry");
+    return v && v->truthy() && CPL_MUTANT != 15;   // mutant 15: one period whatever the setting
+}
+inline std::vector<bs::Cycle> unitCycles(const Unit& u, const std::vector<ChipRecord>& recs, const FrameClock& c) {
+    std::vector<bs::Cycle> out = recordCycles(recs, c);
+    if (!carries(u)) return out;
+    std::vector<bool> follows;
+    for (size_t i = 0; i + 1 < recs.size(); i++) follows.push_back(recs[i + 1].r.cycle == recs[i].r.cycle + 1);
+    plc::carryOn(out, follows);
+    return out;
+}
+
 // chip_pattern_lock.lost_spans: where cycle records were lost, on the track clock, from the end of the cycle before
 // each gap in the cycle numbers to the start of the cycle after it.
 inline std::vector<std::pair<double, double>> lostSpans(const std::vector<ChipRecord>& recs, const FrameClock& c) {
@@ -639,11 +655,11 @@ inline ChipScore scoreChip(const Unit& u, const std::string& chip, const Value& 
     } catch (const std::runtime_error& e) {
         return fail(e.what());
     }
-    const std::vector<bs::Cycle> cyc = recordCycles(recs, out.clock);
+    const std::vector<bs::Cycle> cyc = unitCycles(u, recs, out.clock);
     const auto gaps = lostSpans(recs, out.clock);
     for (const auto& [lo, hi] : gaps) out.lostS += hi - lo;
     const bs::Truth t = withoutSpans(truth, gaps, out.anchorsSkipped);
-    out.sig = bs::score_cycles(cyc, t, out.tFrom, out.end);
+    out.sig = bs::score_cycles(plc::byPeriod(cyc), t, out.tFrom, out.end);
     if (out.sig.error) {
         out.error = *out.sig.error;
         return out;
