@@ -1,5 +1,7 @@
 # A small model that nudges the pattern lock's predictions (ESP32-S3): the design (2026-12-29)
 
+**The retraining is designed in `HIT_NUDGE_RETRAIN_DESIGN_2027_01.md` (2027-01-02).** The model below is out of date: most of its trust signals were removed from the firmware since, and the lock it corrects has changed.
+
 **Status: approved by the owner, 2026-12-29. On the ESP32-S3 since 2026-12-30, reported only. Its chip test passed only just, and repeated with the box playing mono it failed one of the four rules by 0.003. With repeating hi-hats no longer counted against it (owner, 2026-12-31) that run passes. It stays reported only until the owner decides (below).** The results in order:
 
 **First training run, 2026-12-30: NO-GO, by 0.002.** The run only answers section 6 step 0: can a model predict well enough on songs it has not seen?
