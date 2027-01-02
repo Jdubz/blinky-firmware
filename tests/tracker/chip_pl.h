@@ -518,9 +518,9 @@ inline std::vector<bs::Cycle> recordCycles(const std::vector<ChipRecord>& recs, 
 // The cycles with their patterns going on until the next one starts, as the lock predicts (plan 5.3y).
 inline void carryOn(std::vector<bs::Cycle>& out, const std::vector<ChipRecord>& recs) {
     if (CPL_MUTANT == 15) return;   // mutant 15: one period
-    std::vector<bool> follows;
-    for (size_t i = 0; i + 1 < recs.size(); i++) follows.push_back(recs[i + 1].r.cycle == recs[i].r.cycle + 1);
-    plc::carryOn(out, follows);
+    std::vector<plc::Record> own;
+    for (const auto& x : recs) own.push_back(x.r);
+    plc::carryOn(out, own);
 }
 
 // chip_pattern_lock.lost_spans: where cycle records were lost, on the track clock, from the end of the cycle before

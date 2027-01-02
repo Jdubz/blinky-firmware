@@ -234,7 +234,8 @@ static Value runRecord(int run, int drop = 0, int dropAt = 10, int odd = -1, int
                 sb.push_back((std::llround((x - ts) / BAR * nb) + late) % nb);
             }
         std::sort(sb.begin(), sb.end());
-        // the period a tenth of a millisecond over the spacing: rounding never leaves room for a repeat before the next one
+        // recStream rounds a start and a period to Q16 apart, so a period can end a unit before the next start and repeat its
+        // first hit: a tenth of a millisecond more leaves no gap (equal periods: testRecords)
         cyc.push_back({hs, BAR + 1e-4, sb, nb, 1, k == odd ? 4 : P});
     }
     Stream s = recStream(Chip(), cyc, DUR, static_cast<std::uint64_t>(run));
@@ -407,6 +408,20 @@ static void testRecords() {
     auto got = cpl::recordCycles(sr, c2);
     cpl::carryOn(got, sr);
     CHECK(got.size() == 12 && got[3].times.size() == 6 && got.back().times.size() == 3, "%zu predictions, want 6", got[3].times.size());
+
+    // cycles that last exactly their period on the chip's clock, a hit on each start: in seconds (the clock off and
+    // drifting) some of the repeats round to just before the next start, and none is a prediction
+    std::vector<cpl::ChipRecord> exact;
+    for (long long k = 0; k < 400; k++)
+        exact.push_back({plc::parseRecord("[" + std::to_string(k + 1) + "," + std::to_string(P) + "," + std::to_string(160 + 32 * k) + ",0,2097152,1,32,\"01000000\"]", "x"), static_cast<size_t>(k)});
+    cpl::FrameClock drift;
+    drift.c0 = 0.137, drift.c1 = 40e-6;
+    auto even = cpl::recordCycles(exact, drift);
+    int early = 0, extra = 0;
+    for (size_t k = 0; k + 1 < even.size(); k++) early += even[k].times[0] + even[k].period < even[k + 1].start;
+    cpl::carryOn(even, exact);
+    for (const auto& c : even) extra += static_cast<int>(c.times.size()) - 1;
+    CHECK(early > 0 && extra == 0, "equal periods: %d repeats round early, %d counted", early, extra);
 }
 
 // ---- 5: a run on the synthetic review ----

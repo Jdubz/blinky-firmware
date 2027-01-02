@@ -205,7 +205,7 @@ Track readTrack(const std::string& base, const std::string& corpus, const std::s
 
 // The nudge simulation's scoring (section 2): pattern lock with the bar null, and what the predictions are worth.
 Cell scoreCycles(const Track& t, std::vector<bs::Cycle> cyc) {
-    plc::carryOn(cyc, std::vector<bool>(cyc.size() - 1, true));   // readRecords refuses a lost record
+    plc::carryOn(cyc, t.recs);
     std::vector<double> A = t.truth.anchors.t, M = t.truth.minor, starts, bounds;
     std::sort(A.begin(), A.end()), std::sort(M.begin(), M.end());
     const double from = t.shift + bs::PL_WARMUP_S, end = std::min(cyc.back().start, t.trackS);
