@@ -191,7 +191,7 @@ public:
             }
             out.print(']');
             // Coupled-rhythm signals (RhythmSignals, reported only; plan L6): their time per spectral frame, mean /
-            // max us over the same window (a frame with a decision or a cycle start carries S1/S2 or S3), and their
+            // max us over the same window (a frame with a cycle start carries S3 and the pattern lock), and their
             // state's size in bytes (static, part of AudioTracker: the heap figures don't include it).
             out.print(F(",\"rsUs\":"));
             out.print(a.getRhythmSignalsUs());
@@ -204,8 +204,7 @@ public:
             out.print(F(",\"rsProfBytes\":"));
             out.print(AudioTracker::rsProfileBytes());
             // Where RhythmSignals' time goes (mean / max us per frame; AudioTracker::RsStage order): the kick evidence's
-            // bands, pickers, kick evidence, decision (S1/S2's agreement), S3, snare score, S2's
-            // event votes, the pattern lock signal (plan 4.27: its cycle check and fold).
+            // bands, pickers, kick evidence, S3, snare score, the pattern lock signal (plan 4.27: its cycle check and fold).
             out.print(F(",\"rsStageUs\":["));
             for (int k = 0; k < AudioTracker::RS_STAGES; k++) {
                 if (k) out.print(',');

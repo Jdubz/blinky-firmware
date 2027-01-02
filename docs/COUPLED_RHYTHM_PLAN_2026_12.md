@@ -10117,3 +10117,34 @@ Nothing is deleted on this section's word. The owner decides from the full list.
 
 1. **The grid (with H2 and `tatumperiod`), pumping and S5 are deleted.** Nothing live read them. Gone: `Tatum.h`, `TatumPeriod.h`, `Pumping.h`, `Synchrony.h`, `PatternLockSignal::hitOffset`, the stream's `tt`, `tok`, `agt`, `dk`, `pmp`, `sy`, `dph`, `json info`'s `tatumPeriod`, the ninth entry of its `rsStage*` arrays (the grid's time), and their tests and harness options. On the 18 reviews (clean audio, both chips' host builds) the hits, the cycle records and every remaining signal are the same, byte for byte. `rsBytes` falls from 4152 to 2944.
 2. **S1 and S2 go next, on their own:** S3's memory has to move from S1's lock to the tracker's own period first, and the nudge model loses three of its inputs.
+
+### 5.3bb S1 and S2 go; S3 follows the tracker's own cycle (the rule written 2027-01-02, before any number)
+
+S3 compared each cycle with a multiple of S1's lock and left out the cycles off it. Now it compares a cycle with its own last one: a multiple (x1/8 to x8, within 4%) keeps the counts, anything else resets them, and every cycle is scored.
+
+**The rule.** Both chips' builds on the 18 reviews through the chips' measured mic paths, 3 noise seeds, before against after:
+1. Nothing live moves: the harness rows outside S3's and the removed columns, and the cycle records, are byte-identical. Only the snare score's new-track restart reads S3; a run where it moves is listed and explained.
+2. `repPred` still does its one job (5.3aa), a low value on a cycle in the wrong family: AUROC pooled and within a track, each no more than 0.02 lower on either chip.
+3. The share of the time it is scored is no more than 0.02 lower.
+4. S3's design tests (4.7: steady music, dropped kicks, a breakdown, a section change, fills) pass unchanged.
+
+**The result (2027-01-02): the simple version is adopted. It misses two parts of the rule, and both misses are kept here.** Noise seeds 1-3 showed the misses; the table is fresh seeds 4-7 (72 runs a chip). "Wrong" is a cycle that isn't a power of two of the labelled beat or of three of them.
+
+| | nRF52840 before | after | ESP32-S3 before | after |
+|---|---|---|---|---|
+| Runs identical outside S3 (1) | | 72 of 72 | | 72 of 72 |
+| AUROC, pooled (2) | 0.830 | 0.804 | 0.780 | 0.823 |
+| AUROC, within a track (2) | 0.698 | 0.747 | 0.710 | 0.765 |
+| Share of the time scored (3) | 0.890 | 0.892 | 0.889 | 0.891 |
+| Wrong cycles it scores | 27% | 58% | 39% | 59% |
+| Wrong cycles scored under 0.3 | 16% | 33% | 20% | 39% |
+| Right cycles scored under 0.3 | 16% | 20% | 16% | 20% |
+
+- **Part 2 misses by 0.006 on the nRF52840's pooled AUROC** (-0.026 against a limit of -0.020). The AUROC counts only the cycles a version scores, and the old one skipped most of the wrong ones. On the cycles both score the difference is -0.020 [-0.045, +0.084] there and +0.041 [-0.029, +0.102] on the ESP32-S3, so neither is shown better at ranking; the new one speaks on twice as many of the cycles it exists to flag.
+- **Part 4 misses on two synthetic scenarios.** A3: the counts survive the breakdown (62 of them), but the first two cycles after it, off the accent, are now scored and read as surprises. The old lock left them out: at 28.1 frames they sat 4.1% from it, just past the 4% limit. A5: the cycle visits 1.5 beats with drums playing, and the memory starts over. Both checks now say so: the last two cycles in A3's two bars, and A5's fills at an unchanged tempo.
+- **Waiting 4.5 s before starting over was tried and lost:** same-cycle AUROC -0.094 and -0.055 ([-0.087, -0.008] on the ESP32-S3). After the wait the memory learns the wrong tempo and calls it regular.
+- **A silent cycle of another tempo changes nothing.** In a breakdown the tracker's period wanders; without this the memory was lost there.
+- **Fixed on the way:** a kick exactly on the next cycle's start counted for the cycle that had ended when it was cut short, in the check for silence.
+- The memory starts over more often, 2.4 times a run against 0.5, most on amapiano (20, from 6 or 7) and dnb-energetic (5 to 7), where the tracker's cycle itself moves between tempos.
+
+**What went:** S1, S2, the votes (each source's best lag, the event intervals), the stream's `lp`, `lsup`, `agr`, `agl`, two of `json info`'s `rsStage*` entries (the pattern lock's stays last), the harness's decision lines and `--vote-dump`. RhythmSignals 2944 -> 2480 bytes. **The nudge model stays** (the owner, 2027-01-02) and reads the three signals as not measured, as it already did for two others, so its report means nothing until it is retrained.

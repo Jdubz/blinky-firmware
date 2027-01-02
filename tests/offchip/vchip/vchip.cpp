@@ -494,12 +494,10 @@ int main(int argc, char** argv) {
             jsonNum(stream, "plpc", tracker.getPlpConfidence(), 3);
             jsonNum(stream, "aph", tracker.getPlpAccentPhase(), 3);
             std::fprintf(stream, ",\"src\":%d", tracker.getPlpBestSource());
-            const float vals[6] = {rs.lockPeriod(), rs.lockSupport(), rs.agree(), rs.agreeLock(),
-                                   rs.repPred(), rs.repN()};
-            const bool have[6] = {rs.lockPeriod() > 0.0f, rs.hasLockSupport(), rs.hasAgree(), rs.hasAgreeLock(),
-                                  rs.hasRepPred(), rs.hasRepN()};
-            static const char* const keys[6] = {"lp", "lsup", "agr", "agl", "rp", "rn"};
-            for (int k = 0; k < 6; k++) {
+            const float vals[2] = {rs.repPred(), rs.repN()};
+            const bool have[2] = {rs.hasRepPred(), rs.hasRepN()};
+            static const char* const keys[2] = {"rp", "rn"};
+            for (int k = 0; k < 2; k++) {
                 if (have[k] && !finite(vals[k]))
                     g_fail.fail("stream_nonfinite", g_tMs, "%s = %g while measured", keys[k], static_cast<double>(vals[k]));
                 if (have[k]) jsonNum(stream, keys[k], vals[k], 3);

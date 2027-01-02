@@ -303,20 +303,16 @@ public:
     uint32_t getFrameMaxUs() const { return frameCost_.maxClosed; }
     uint32_t getUpdateUs() const { return updateCost_.mean; }
     uint32_t getUpdateMaxUs() const { return updateCost_.maxClosed; }
-    // RhythmSignals (coupled-rhythm plan, L6): every call in a spectral frame (its picks, a decision's S1/S2, a
-    // cycle's S3 and peakiness), summed per frame; mean / max us over the last closed window, like the costs above.
+    // RhythmSignals (coupled-rhythm plan, L6): every call in a spectral frame (its picks, a cycle's S3 and
+    // pattern lock), summed per frame; mean / max us over the last closed window, like the costs above.
     uint32_t getRhythmSignalsUs() const { return rsCost_.mean; }
     uint32_t getRhythmSignalsMaxUs() const { return rsCost_.maxClosed; }
     // Where that time goes, per spectral frame (mean / max us over the same window), on the fine cost clock
     // (ISystemTime::costTicks): the kick evidence's band means (in the tracker), the per-frame pickers and events, the
-    // kick evidence (plan 4.25), a tempo decision's S1/S2, a cycle's S3 with peakiness and trust, the snare score
-    // (stage D), S2's event votes. json info rsStageUs.
-    // RS_STAGE_DECISION is S1 and S2's agreement; S2's event votes are RS_STAGE_VOTES. The pattern-sequence table's and
-    // the cycle choice's stages (after S3) went with them on 2026-12-08: the snare and the votes moved up two. The
-    // pattern lock signal's cycle work (plan 4.27: the check and the fold) is RS_STAGE_PATTERN_LOCK, appended
-    // 2026-12-10 (RS_STAGE_S3 no longer includes it).
-    enum RsStage { RS_STAGE_KE_BANDS = 0, RS_STAGE_PICKERS, RS_STAGE_KICK_EVIDENCE, RS_STAGE_DECISION, RS_STAGE_S3,
-                   RS_STAGE_SNARE, RS_STAGE_VOTES, RS_STAGE_PATTERN_LOCK, RS_STAGES };
+    // kick evidence (plan 4.25), a cycle's S3, the snare score (stage D) and the pattern lock's cycle work (plan
+    // 4.27: the check and the fold), which stays last: blinky-server reads it there. json info rsStageUs.
+    enum RsStage { RS_STAGE_KE_BANDS = 0, RS_STAGE_PICKERS, RS_STAGE_KICK_EVIDENCE, RS_STAGE_S3,
+                   RS_STAGE_SNARE, RS_STAGE_PATTERN_LOCK, RS_STAGES };
     uint32_t getRsStageUs(int k) const { return (k >= 0 && k < RS_STAGES) ? rsStageCost_[k].mean : 0; }
     uint32_t getRsStageMaxUs(int k) const { return (k >= 0 && k < RS_STAGES) ? rsStageCost_[k].maxClosed : 0; }
     // The code's own time (audio/RsOwnTime.h): per stage, its mean per call over the spans no interrupt landed in
@@ -720,8 +716,6 @@ private:
     void nudgeCycle();
 #endif
     uint32_t signalFrame_ = 0;        // their clock: frames of audio (processed + lost to overruns), as the phase
-    int srcBestLag_[3] = {0, 0, 0};   // each rhythm source's best beat lag at the last snapshot (S2's votes, plan 4.6)
-    float srcBestStr_[3] = {0.0f, 0.0f, 0.0f};
     int framesThisUpdate_ = 0;        // Frames processed by the last update() (0 = no new audio)
     int framesSinceAcf_ = 0;          // ACF analysis cadence is counted in frames
 
@@ -787,14 +781,11 @@ private:
     float acfEpochWeight(int k);                 // epoch k's recency weight in this decision's folds
     void emitOnset(float pulse, uint32_t us, uint32_t frame);     // one frame's onset into the outputs (after 4e's vote, if on)
     void voteFrame();                             // 4e: the vote's step (VerifierVote.h)
-    void signalsDecision(float periodF);          // feed a tempo decision to rhythmSignals_ (0 = no candidate)
     // a counted accent starts a cycle for rhythmSignals_; laterAccents: accents crossed after it in this frame
     void signalsCycle(float period, uint32_t laterAccents = 0);
     void rsSpan(int stage, uint32_t ticks, bool clean);  // one timed span's share of a stage (rsStageTicks_, rsOwn_)
     const float* acfSource(int src) const;       // linearized, mean-subtracted snapshot of a source
     void acfSnapshot(int periodFrames);          // frame 0: linearize, pass 1, candidates
-    void sourceVote(int src, int count, int step, float zeroLag);   // S2's per-source vote (srcBestLag_)
-    void sourceVoteAt(int src, int lag, float r);
     int acfLongCandidates(int n, const float* zeroLags);   // each source's strongest repeat; the new count
     void acfScoreCandidates(int upTo);           // pass 2 for candidates [acfNextCand_, upTo)
     float acfRefinePeriod(int src, int period);  // a candidate's fractional period

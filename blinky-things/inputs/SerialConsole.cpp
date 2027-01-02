@@ -2002,21 +2002,17 @@ void SerialConsole::streamTick() {
                 line.printFloat(audioCtrl_->getPlpAccentPhase(), 3);
                 line.print(F(",\"src\":"));
                 line.print(audioCtrl_->getPlpBestSource());
-                // Coupled-rhythm signals, reported only (docs/COUPLED_RHYTHM_PLAN_2026_12.md phase 3): S1's lock
-                // period and support, S2's agreement (period in force / lock), S3's predictability and evidence.
-                // null until measured.
+                // Coupled-rhythm signals, reported only (docs/COUPLED_RHYTHM_PLAN_2026_12.md phase 3): S3's
+                // predictability and evidence, null until measured.
                 {
                     // null while not measured: the has...() flags, never a NaN test (the firmware builds -Ofast).
                     const RhythmSignals& rs = audioCtrl_->getRhythmSignals();
                     // The onset verifier ("vp"): the last scored picked onset's hit score (SnareScore::pHit), null until one
                     // was scored.
-                    const float vals[7] = {rs.lockPeriod(), rs.lockSupport(), rs.agree(), rs.agreeLock(),
-                                           rs.repPred(), rs.repN(), rs.verifyP()};
-                    const bool have[7] = {rs.lockPeriod() > 0.0f, rs.hasLockSupport(), rs.hasAgree(), rs.hasAgreeLock(),
-                                          rs.hasRepPred(), rs.hasRepN(), rs.hasVerify()};
-                    static const char* const keys[7] = {",\"lp\":", ",\"lsup\":", ",\"agr\":", ",\"agl\":",
-                                                        ",\"rp\":", ",\"rn\":", ",\"vp\":"};
-                    for (int vi = 0; vi < 7; vi++) {
+                    const float vals[3] = {rs.repPred(), rs.repN(), rs.verifyP()};
+                    const bool have[3] = {rs.hasRepPred(), rs.hasRepN(), rs.hasVerify()};
+                    static const char* const keys[3] = {",\"rp\":", ",\"rn\":", ",\"vp\":"};
+                    for (int vi = 0; vi < 3; vi++) {
                         line.print(keys[vi]);
                         if (!have[vi]) line.print(F("null"));
                         else line.printFloat(vals[vi], 3);

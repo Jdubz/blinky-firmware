@@ -139,7 +139,7 @@ ROW_SIGNALS = ["plp_conf", "rhythm", "periodicity", "acf_peak"]  # beatStability
 
 
 # The firmware's coupled-rhythm signals (plan phase 3), when the harness writes them.
-FW_SIGNALS = ["lock_support", "agree", "agree_lock", "rep_pred", "rep_n"]
+FW_SIGNALS = ["rep_pred", "rep_n"]
 
 
 def read_patterns(path: Path) -> list[tuple[float, float, np.ndarray]]:
@@ -163,13 +163,12 @@ class TrackerCycle(NamedTuple):
     --signals-trace): a C call (frame, back = phase x period at the report, period frames) and the P call just before
     it, the pattern the coming cycle is predicted with. The tracker reports a cycle at each accent its beat counter
     counts: a phase advance across 0 (not the re-crossing after a backward correction, which it skips) and a forward
-    correction across 0. `decisions`: the tempo decisions (D calls) before the report."""
+    correction across 0."""
 
     frame: int
     back: float
     period_f: float
     pattern: np.ndarray
-    decisions: int = 0
     bins: np.ndarray | None = None   # the lock's predictions, shares of the cycle from its start (--pl-dump); None: not read
 
     @property
@@ -199,16 +198,14 @@ def tracker_cycles(sig_path: Path, pl_path: Path | None = None) -> list[TrackerC
     it (the pattern bias reads it from that frame on until the next analysis, and the chip's fold peakiness is taken
     from it), and it uses nothing after the start. A later pattern would score a prediction made with hindsight.
     pl_path: the same run's --pl-dump, for the bins the lock predicts (T3 needs them)."""
-    out, nd, pat = [], 0, None
+    out, pat = [], None
     with open(sig_path) as fh:
         for line in fh:
             kind = line[:2]
             if kind == "C,":
                 v = line.split("|", 1)[0].split(",")
                 out.append(TrackerCycle(int(float(v[1])), float(v[2]), float(v[3]),
-                                        pat if pat is not None else np.zeros(0), nd))
-            elif kind == "D,":
-                nd += 1
+                                        pat if pat is not None else np.zeros(0)))
             pat = (np.array([float(x) for x in line.split("|", 1)[0].split(",")[1:]]) if kind == "P," else None)
     if pl_path is None:
         return out
@@ -481,15 +478,6 @@ def score_windows(rows: np.ndarray, cycles: list[TrackerCycle], kicks: np.ndarra
     for s_ in FW_SIGNALS:
         if s_ in names:
             sig_rows[s_] = rows[s_]
-    lock_ok = None
-    if "lock_period" in names:
-        # nan before the firmware's first lock (lock_period 0): no lock yet is not a wrong lock
-        lp = np.where(rows["lock_period"] > 0, rows["lock_period"], np.nan)
-        lock_ok = np.full(len(rows), np.nan)
-        hit = np.zeros(len(rows), bool)
-        for m in (0.5, 1.0, 2.0, 4.0):
-            hit |= np.abs(lp / (beat_frames * m) - 1.0) <= TOL
-        lock_ok[np.isfinite(lp)] = hit[np.isfinite(lp)]
     per = rows["periodicity"]
     sig_rows["presence"] = np.where(per > 1e-6, rows["rhythm"] / np.maximum(per, 1e-6), np.nan)
     pat_t = np.array([c[0] - lag for c in placed]) if placed else np.zeros(0)
@@ -518,9 +506,6 @@ def score_windows(rows: np.ndarray, cycles: list[TrackerCycle], kicks: np.ndarra
         rm = (tl >= w0) & (tl < w1)
         rec = {"t0": round(w0, 2)}
         rec["T1"] = float(ok_row[rm].mean())
-        if lock_ok is not None:
-            v = lock_ok[rm]
-            rec["T1_lock"] = float(np.nanmean(v)) if np.isfinite(v).any() else float("nan")
         kw = kicks[(kicks >= w0) & (kicks < w1)]
         if len(kw) >= 4:
             idx = np.clip(np.searchsorted(tl, kw), 0, len(tl) - 1)
@@ -559,8 +544,7 @@ def parse_trace(path):
         parts = head.split(",")
         kind, ins = parts[0], [float(x) for x in parts[1:]]
         o = tail.split(",")
-        outs = (float(o[0]), int(o[1]), float(o[2]), float(o[3]), float(o[4]), float(o[5]), float(o[6]),
-                int(o[7]), int(o[8]))
+        outs = (float(o[0]), float(o[1]), int(o[2]))
         out.append((kind, ins, outs))
     return out
 
@@ -569,7 +553,7 @@ def parse_trace(path):
 
 
 # trace output columns (parse_trace)
-O_L, O_LOCKED, O_SUP, O_AGREE, O_AGREE_L, O_REP, O_REPN, O_SW, O_KICKS = range(9)
+O_REP, O_REPN, O_KICKS = range(3)
 
 
 @dataclass
@@ -615,7 +599,7 @@ def load(files: dict[str, Path]) -> Run:
                cycles=tracker_cycles(files["sig"], files["pl"]), decisions=kick_decisions(files["sig"]))
 
 
-KE_AT = 9   # the kick evidence's 8 trace fields follow the 9 outputs: decided total, ..., event frame, P, n, kick
+KE_AT = 3   # the kick evidence's 8 trace fields follow the 3 outputs: decided total, ..., event frame, P, n, kick
 
 
 def kick_decisions(sig: Path) -> list[tuple[int, int, bool]]:
@@ -668,7 +652,7 @@ def _f_lines(path: Path) -> list[str]:
 PATTERN_COLUMNS = ("plp_pulse", "plp_value", "plp_conf", "pattern_len", "sync", "sync_dph",
                    "pl_lock", "pl_hits", "pl_n", "pl_next", "pl_nmask")
 L4_BIAS = "--onset-pattern-bias=0"
-SIGNAL_COLUMNS_FROM = "lock_period"   # the first of RhythmSignals' own columns
+SIGNAL_COLUMNS_FROM = "rep_pred"   # the first of RhythmSignals' own columns
 
 
 def l4_check(on: dict[str, Path], off: dict[str, Path]) -> dict:
@@ -686,22 +670,16 @@ def l4_check(on: dict[str, Path], off: dict[str, Path]) -> dict:
 
 
 # The kick gate's L4 (plan 4.25, owner 2026-12-06): what it may change, and nothing else: S3's outputs (repPred, repN).
-# The trace's first fields are (L, locked, support, agree, agree_lock, rep_pred, rep_n, switches, kick_total, high_total).
+# The trace's first fields are (rep_pred, rep_n, kick_total).
 # The pattern lock signal's columns (plan 4.27, reported only): it folds and checks the gated kick events, so the
 # gate and the kick evidence that feeds it change them by design. Nothing reads them.
 PL_COLUMNS = ("pl_lock", "pl_hits", "pl_n", "pl_next", "pl_nmask")
 
 
-# S1 and S2 read the kept kicks and the snares (2027-01-01), and S1's re-open reads S3: with the kick evidence, the kick
-# gate or the snare score off these follow. Rows, then the trace's fields.
-S12_COLUMNS = ("lock_period", "lock_support", "agree", "agree_lock", "agree_t")
-S12_TRACE = frozenset({O_L, O_LOCKED, O_SUP, O_AGREE, O_AGREE_L, O_SW})
+GATE_COLUMNS = ("rep_pred", "rep_n", *PL_COLUMNS)
 
 
-GATE_COLUMNS = ("rep_pred", "rep_n", *S12_COLUMNS, *PL_COLUMNS)
-
-
-GATE_TRACE = frozenset({O_REP, O_REPN}) | S12_TRACE
+GATE_TRACE = frozenset({O_REP, O_REPN})
 
 
 def gate_l4_check(on: dict[str, Path], off: dict[str, Path]) -> dict:
@@ -782,7 +760,7 @@ def ke_fields(sig: Path) -> list[tuple]:
 
 def ke_l4_check(on: dict[str, Path], off: dict[str, Path], dumps: tuple | None = None) -> dict:
     """With the kick evidence off (--no-kick-evidence=1) every other output is byte-identical: the harness rows
-    without its 2 columns, the pattern's (the lock reads the gated kick events) and S1's to S3's, the trace without its 8
+    without its 2 columns, the pattern's (the lock reads the gated kick events) and S3's, the trace without its 8
     fields and those (inputs included), the pattern, frame and acf dumps, and any (on, off) dump pairs given. Runs at
     L4_BIAS: the bias reads the lock."""
     def rows(path):  # noqa: E306
@@ -876,22 +854,15 @@ def rows_without(path: Path, drop=SNARE_COLUMNS) -> list[str]:
 
 
 def trace_without_pattern(path: Path) -> list[str]:
-    """The signals trace without what shows the pattern, its P lines (a cycle with a pattern), and without S1's and S2's
-    fields (they read the snares)."""
-    out = []
-    for ln in Path(path).read_text().splitlines():
-        if ln.startswith("P"):
-            continue
-        head, tail = ln.split("|")
-        out.append(head + "|" + ",".join(x for i, x in enumerate(tail.split(",")) if i not in S12_TRACE))
-    return out
+    """The signals trace without what shows the pattern: its P lines (a cycle with a pattern)."""
+    return [ln for ln in Path(path).read_text().splitlines() if not ln.startswith("P")]
 
 
 def snare_l4_check(on: dict[str, Path], off: dict[str, Path], also=()) -> dict:
     """L4: with the snare score off (--no-snare=1; no scored candidate, so no pattern) and the bias at 0 (L4_BIAS) the
     harness rows without the snare columns and the pattern's, the signals trace without the pattern's, and every other
     file both runs wrote (pairs in `also`), are byte-identical; the score ran in one run and not in the other."""
-    drop = (*SNARE_COLUMNS, *PATTERN_COLUMNS, *S12_COLUMNS)
+    drop = (*SNARE_COLUMNS, *PATTERN_COLUMNS)
     out = {"rows_identical": rows_without(on["rows"], drop) == rows_without(off["rows"], drop),
            "trace_identical": trace_without_pattern(on["sig"]) == trace_without_pattern(off["sig"])}
     for k, (a, b) in enumerate(also):
@@ -1054,22 +1025,19 @@ FRAME_S = 1.0 / FPS
 @dataclass
 class Series:
     kicks: np.ndarray            # kick-event times (s)
-    dec: list                    # per decision: (t, g, L, locked, agree, agree_lock, switches)
-    cyc: list                    # per cycle scored: (cycle start t, repPred or nan, repN or nan, switches, period)
+    cyc: list                    # per cycle scored: (cycle start t, repPred or nan, repN or nan, period)
 
 
 def series(run: Run) -> Series:
     t = run.frames["t"].astype(float)
-    dec, cyc = [], []
+    cyc = []
     prev_c = None
     for kind, ins, o in run.trace:
-        if kind == "D":
-            dec.append((ins[0] / FPS, ins[1], o[O_L], bool(o[O_LOCKED]), o[O_AGREE], o[O_AGREE_L], o[O_SW]))
-        elif kind == "C":
+        if kind == "C":
             if prev_c is not None:
-                cyc.append(((prev_c[0] - prev_c[1]) / FPS, o[O_REP], o[O_REPN], o[O_SW], prev_c[2]))
+                cyc.append(((prev_c[0] - prev_c[1]) / FPS, o[O_REP], o[O_REPN], prev_c[2]))
             prev_c = (ins[0], ins[1], ins[2])
-    return Series(kicks=t[fw_event_rows(run, O_KICKS)], dec=dec, cyc=cyc)
+    return Series(kicks=t[fw_event_rows(run, O_KICKS)], cyc=cyc)
 
 
 class Fail(AssertionError):
@@ -1131,22 +1099,14 @@ def check_bass_leak(events: np.ndarray, kicks: np.ndarray, bass: list[float]) ->
     return out
 
 
-def check_sparse_kicks_hold_the_family(dec: list, beat_s: float, after_s: float = 15.0) -> dict:
-    """A13 (sparse breakbeat kicks): after 15 s the decision is in the beat's family at least 90% of the time and S1
-    locks that family and holds it (at most one switch). Until 2026-12-07 this checked the opposite, the stably wrong
-    case (decision and lock off the family): the kick train's ACF peaks at 1.5 beats, and with the rounded parabola
-    vertex that peak's lag came out at 32 frames (true 32.7), so the syncopation-derived bar (#166: b = 2L/3, 4b)
-    landed at 84 against the true 87.2 and folded poorly. With the exact peak lag (33) the derived bar is 88: ACF 0.88,
-    and it wins (score 0.09 against the 1.5-beat 0.05; plan 11)."""
-    beat_f = beat_s * FPS
-    late = [d for d in dec if d[0] > after_s]
-    g_ok = [same_family(d[1], beat_f) for d in late if d[1] > 0]
-    L_ok = [same_family(d[2], beat_f) for d in late if d[2] > 0 and d[3]]
-    out = {"g_in_family": round(float(np.mean(g_ok)), 3) if g_ok else None,
-           "lock_in_family": round(float(np.mean(L_ok)), 3) if L_ok else None, "switches": dec[-1][6]}
-    _need(g_ok and np.mean(g_ok) >= 0.9, f"the decision is off the beat's family: {out}")
-    _need(L_ok and np.mean(L_ok) >= 0.9, f"the lock is off the beat's family: {out}")
-    _need(dec[-1][6] <= 1, f"the lock didn't hold: {out}")
+def check_cycles_hold_the_family(cyc: list, beat_s: float, after_s: float = 15.0) -> dict:
+    """The tracker's cycles are in the beat's family at least 90% of the time after `after_s`. A13 (sparse breakbeat
+    kicks): until 2026-12-07 the kick train's ACF peak at 1.5 beats won, the syncopation-derived bar landing at 84 frames
+    against the true 87.2 (plan 11). A6: a half-time feel."""
+    late = [(c[3], same_family(c[3], beat_s * FPS)) for c in cyc if c[0] > after_s]
+    ok = sum(p for p, hit in late if hit) / sum(p for p, _ in late) if late else 0.0
+    out = {"cycles": len(late), "share_in_family": round(ok, 3)}
+    _need(ok >= 0.9, f"the cycles are off the beat's family: {out}")
     return out
 
 
@@ -1158,81 +1118,18 @@ def check_few_events(events: np.ndarray, duration_s: float, per_10s: float) -> d
     return {"events": n}
 
 
-def _locked(dec, after_s=0.0):
-    return [d for d in dec if d[3] and d[0] >= after_s]
-
-
-def check_holds(dec: list, beat_s: float | None = None) -> dict:
-    """A1, A3, A4, A6, A11: once locked, zero switches and the lock never leaves the ratio-1 neighbourhood of its first
-    value (the held multiple doesn't flip: L moves only by tracking g at ratio 1); with beat_s, the lock is in the beat's
-    family (A6: a half-time feel whose held multiple is a beat multiple)."""
-    lk = _locked(dec)
-    _need(bool(lk), "never locked")
-    L0 = lk[0][2]
-    sw = dec[-1][6]
-    far = [(round(d[0], 2), round(d[2], 3)) for d in lk if not family_ratio(d[2], L0) == 1.0]
-    out = {"lock_at_s": round(lk[0][0], 2), "first_lock": round(L0, 3), "switches": sw, "left_ratio_1": far[:5]}
-    _need(sw == 0, f"{sw} switch(es) after the lock: {out}")
-    _need(not far, f"the lock left its multiple: {out}")
-    if beat_s:
-        _need(same_family(L0, beat_s * FPS), f"lock {L0:.2f} not in the beat's family ({beat_s * FPS:.2f}): {out}")
-    return out
-
-
-def check_holds_switches(dec: list) -> dict:
-    """A3: zero switches once locked (through the breakdown)."""
-    lk = _locked(dec)
-    _need(bool(lk), "never locked")
-    out = {"lock_at_s": round(lk[0][0], 2), "switches": dec[-1][6]}
-    _need(dec[-1][6] == 0, f"switched: {out}")
-    return out
-
-
-def check_tracks_step(dec: list, step_s: float, bpm_before: float, bpm_after: float) -> dict:
-    """A2: L follows 128 -> 132 BPM at ratio 1, with zero switches. 132/128 is 3.1%, inside the family's 4%, so
-    same_family can't tell the two apart (the phase 2 test couldn't fail): each lock value must be within 1% of the
-    tempo in force and more than 2% from the other tempo's, both at the one family multiple the first lock holds (a
-    x2 or x4 jump with no switch would be a multiple per decision, not ratio 1)."""
-    lk = _locked(dec)
-    _need(bool(lk), "never locked")
-    mults = (0.5, 1.0, 2.0, 4.0)
-    beat = lambda bpm: 60.0 / bpm * FPS  # noqa: E731
-    first_bpm = bpm_before if lk[0][0] < step_s else bpm_after
-    m = min(mults, key=lambda k: abs(lk[0][2] / (beat(first_bpm) * k) - 1.0))
-
-    def near(L, bpm, tol):  # noqa: E306
-        return abs(L / (beat(bpm) * m) - 1.0) <= tol
-    before = [d for d in lk if d[0] < step_s]
-    after = [d for d in _locked(dec, step_s + 15.0)]   # T_switch-free: tracking needs the 4.5 s window plus slack
-    sw = dec[-1][6]
-    bad_b = [(round(d[0], 1), round(d[2], 3)) for d in before if not (near(d[2], bpm_before, 0.01) and not near(d[2], bpm_after, 0.02))]
-    bad_a = [(round(d[0], 1), round(d[2], 3)) for d in after if not (near(d[2], bpm_after, 0.01) and not near(d[2], bpm_before, 0.02))]
-    out = {"switches": sw, "multiple": m, "before": len(before), "after": len(after), "off_before": bad_b[:5],
-           "off_after": bad_a[:5]}
-    _need(sw == 0, f"switched: {out}")
-    _need(before and after, f"no locked decisions on one side of the step: {out}")
-    _need(not bad_b and not bad_a, f"the lock didn't follow the tempo at ratio 1: {out}")
-    return out
-
-
-def check_agree_one(dec: list, settle_s: float = 8.0) -> dict:
-    """A1: agree = 1 after the lock (every vote in the family of the period in force), once the 8 s inter-event
-    window has filled after it."""
-    lk = _locked(dec)
-    _need(bool(lk), "never locked")
-    t0 = max(lk[0][0], 0.0) + settle_s
-    vals = [d[4] for d in dec if d[0] >= t0]
-    bad = [(round(d[0], 2), d[4]) for d in dec if d[0] >= t0 and not d[4] == 1.0]
-    out = {"from_s": round(t0, 2), "decisions": len(vals), "not_one": bad[:5], "n_not_one": len(bad)}
-    _need(vals and not bad, f"agree != 1 after the lock: {out}")
-    return out
-
-
-def check_agree_undefined(dec: list, after_s: float = 5.0) -> dict:
-    """A9 (noise): no votes with evidence, so agree is undefined (nan: hasAgree false), not 0 and not 1."""
-    defined = [(round(d[0], 2), round(d[4], 3)) for d in dec if d[0] >= after_s and not math.isnan(d[4])]
-    out = {"defined": len(defined), "first": defined[:5]}
-    _need(not defined, f"agree defined on noise: {out}")
+def check_cycles_track_step(cyc: list, step_s: float, bpm_before: float, bpm_after: float) -> dict:
+    """A2: the tracker's cycles follow 128 -> 132 BPM. 3.1% apart is inside the family's 4%, so same_family can't tell the
+    two: each cycle, from 10 s on and from 15 s after the step, is within 1% of a family multiple of the tempo in force and
+    more than 2% from every one of the other's."""
+    def near(p, bpm, tol):  # noqa: E306
+        return any(abs(p / (60.0 / bpm * FPS * m) - 1.0) <= tol for m in FAMILY)
+    sides = ([c for c in cyc if 10.0 <= c[0] < step_s - c[3] / FPS], [c for c in cyc if c[0] >= step_s + 15.0])
+    bad = [[(round(c[0], 1), round(c[3], 3)) for c in side if not (near(c[3], bpm, 0.01) and not near(c[3], other, 0.02))]
+           for side, bpm, other in zip(sides, (bpm_before, bpm_after), (bpm_after, bpm_before))]
+    out = {"before": len(sides[0]), "after": len(sides[1]), "off_before": bad[0][:5], "off_after": bad[1][:5]}
+    _need(all(sides), f"no cycles on one side of the step: {out}")
+    _need(not bad[0] and not bad[1], f"the cycles didn't follow the tempo: {out}")
     return out
 
 
@@ -1253,13 +1150,14 @@ def check_rep_at_least(cyc: list, after_s: float, thr: float, end_s: float = 1e9
 
 def check_rep_back_after_breakdown(cyc: list, stop_s: float, back_s: float, bar_s: float, thr: float = 0.8) -> dict:
     """A3: the memory is kept through the 15 s breakdown and repPred is back above 0.8 within 2 bars of the drums
-    returning: every cycle scored in those 2 bars is above thr (there is at least one), and the first count after the
-    return (repN) is at least half the last one before the breakdown (the counts themselves survived)."""
+    returning: the last two cycles scored in those 2 bars are above thr (the first ones can be off the accent until the
+    tracker finds it again), and the first count after the return (repN) is at least half the last one before the
+    breakdown (the counts themselves survived)."""
     sc = _scored(cyc, back_s, back_s + 2 * bar_s)
     before = [c[2] for c in cyc if c[0] < stop_s and not math.isnan(c[2])]
     after = [c[2] for c in cyc if back_s <= c[0] and not math.isnan(c[1])]
     out = {"scored": sc[:6], "repN_before": before[-1] if before else None, "repN_after": after[0] if after else None}
-    _need(sc and all(v > thr for _, v in sc), f"repPred within 2 bars of the return: {out}")
+    _need(len(sc) >= 2 and all(v > thr for _, v in sc[-2:]), f"repPred within 2 bars of the return: {out}")
     _need(before and after and after[0] >= 0.5 * before[-1], f"the counts didn't survive the breakdown: {out}")
     return out
 
@@ -1269,8 +1167,8 @@ RECOVERY_MEAN = 0.15   # A4: the last 10 s's mean repPred (S3 on A4: 0.23; witho
 
 def check_rep_drop_and_recovery(cyc: list, change_s: float, bar_s: float, end_s: float) -> dict:
     """A4: repPred drops below 0 within 2 bars of the section change, then recovers: over the last 10 s its mean is at
-    least RECOVERY_MEAN (the new section predicted better than its overall hit rate) and 0.5 above the drop. S3
-    follows S1's lock, a beat here, and the breakbeat repeats per bar, so beat-cycle bins can't reach A1's level: the
+    least RECOVERY_MEAN (the new section predicted better than its overall hit rate) and 0.5 above the drop. The
+    cycle is a beat here, and the breakbeat repeats per bar, so beat-cycle bins can't reach A1's level: the
     bar is recovery, not the old level. The variant that keeps the old section's counts (no novelty partial reset)
     stays at 0.01."""
     drop = _scored(cyc, change_s, change_s + 2 * bar_s)
@@ -1283,25 +1181,21 @@ def check_rep_drop_and_recovery(cyc: list, change_s: float, bar_s: float, end_s:
     return out
 
 
-def check_no_reset_at_fills(cyc: list, fills_s: list[float], bar_s: float, excuse_lock_change: bool) -> dict:
+def check_no_reset_at_fills(cyc: list, fills_s: list[float], bar_s: float) -> dict:
     """A5: a fill bar (one different bar in 8) doesn't reset S3's counts or fire its novelty partial reset: repN (the
     mean count per bin) doesn't fall by more than a third across a fill (from a bar before it to two after). Where the
-    cycle changed length within the family (x2 or x4 either way, within the 4% family tolerance) the exact remap
-    rescales repN per bin by the inverse of that factor, so the drop is judged against the rescaled count; a change
-    across families is a reset, never excused by the length change alone. With excuse_lock_change, a drop within two
-    cycles after S1's lock changed is allowed too (the reset across families that a switch does by design, plan 4.7):
-    that is the novelty-only form."""
+    cycle changed length within the family (x2 to x8 either way, within the 4% family tolerance) the exact remap
+    rescales repN per bin by the inverse of that factor, so the drop is judged against the rescaled count. A cycle of
+    another tempo starts the memory over by design (plan 5.3bb), so those steps aren't judged."""
     bad = []
     for f in fills_s:
         idx = [i for i, c in enumerate(cyc) if f - bar_s <= c[0] < f + 2 * bar_s and not math.isnan(c[2])]
         for i, j in zip(idx, idx[1:]):
             a, b = cyc[i], cyc[j]
-            r = b[4] / a[4]
-            k = next((k for k in (1.0, 2.0, 4.0, 0.5, 0.25) if abs(r / k - 1.0) <= 0.04), None)
-            switched = any(cyc[k_][3] != cyc[max(0, k_ - 1)][3] for k_ in range(max(0, i - 1), j + 1))
-            expected = a[2] / k if k else a[2]   # across families nothing excuses the drop but a switch
-            if b[2] < expected * (2.0 / 3.0) and not (excuse_lock_change and switched):
-                bad.append((round(f, 2), round(a[0], 2), round(a[2], 2), round(b[2], 2), int(b[3])))
-    out = {"fills": len(fills_s), "drops (fill, cycle, repN, next repN, switches)": bad[:5]}
+            r = b[3] / a[3]
+            k = next((k for k in (1.0, 2.0, 4.0, 8.0, 0.5, 0.25, 0.125) if abs(r / k - 1.0) <= 0.04), None)
+            if k and b[2] < a[2] / k * (2.0 / 3.0):
+                bad.append((round(f, 2), round(a[0], 2), round(a[2], 2), round(b[2], 2)))
+    out = {"fills": len(fills_s), "drops (fill, cycle, repN, next repN)": bad[:5]}
     _need(not bad, f"S3 counts fell at a fill: {out}")
     return out

@@ -13,7 +13,6 @@ The entries below describe e2d9528. What has changed since:
 | **Plan 4g** (#225): the accent fold (B8), the PLP pattern fold and its mic-level fold (B9) step back by the **fractional** period `plpPeriodF_`, reading between samples (`FoldLinear::sample`) | B8, B9 | The integer step shifted the accent by up to ~26 ms, depending on the tempo. Now constant at 6–8 ms. On the reviews T3 0.42 → 0.46, T2 0.198 → 0.220, median accent residual 19 → 8 ms. The tempo candidate scoring fold (B7) still steps by the integer period. |
 | **Plan phase 3** (#226): new **B17 RhythmSignals**, reported only | new | See B17 below. |
 | **`beatStability_` retired** | B10 | It carried no information about correctness (phase 1: T1 AUROC 0.46, T3 0.42). Its stream key `bs`, its serial line and its harness column are gone. |
-| **Pass 1 records each source's best lag** (`srcBestLag_`, `srcBestStr_`) | B6 | S2's per-source votes. Nothing else reads them. |
 | **`SharedSpectralAnalysis::getHighFlux()`** | B2 | The 2–8 kHz half-wave flux per bin, already computed for the weighted flux. Now stored for B17's high-band events. |
 | **Snare score, stage D** (`audio/SnareScore.h`, `SnareWeights.h`; #309, #312, #315), reported only | B17 | A logistic timbre score on each un-biased onset candidate, track-relative; cut-off 0.05 fitted on the chips' own mics (#499). Its events are the pattern lock signal's snare evidence. |
 | **Kick evidence and the kick gate** (`audio/KickEvidence.h`; #311–#316, #338), reported only | B17 | A percussive confirmation of each kick event; S3's memory counts a kick only when its slot confirms it (the gate, on both chips). |
@@ -30,16 +29,14 @@ Still as described: the period decision is applied blindly (G1), `plpConfidence_
 
 1. **Computes**, on its own audio clock `signalFrame_` (frames processed plus frames lost to overruns, as the phase advances):
    - **Events:** un-biased kick events (Böck picker on the bass flux, δ 0.02) and high-band events (the same picker on `getHighFlux`, δ 0.002745, fitted against the human snares; 0.02 until 2026-12-03, when it never fired), counted only within 2 s of an un-biased SuperFlux onset ("music present").
-   - **S1:** a reported lock that switches when another period family holds 60% of a 4.5 s window of decisions with evidence and the lock's family is below 20%, at a cycle boundary. Families keep a centroid and fold by ×2 and ×4. Also `lockSupport`, an 8 s exponential average.
-   - **S2:** `agree`, the votes (each source's best lag, the kick-event and kick + high-band event periods) in the family of the period in force; and `agreeLock`, the same against the lock.
-   - **S3:** section memory over each cycle (cycles start at counted accents, `signalsCycle`). Q8 hit/miss counts per bin of about 32 ms, at most 88 bins, no forgetting, a count ceiling, an exact remap within a family, a reset across families or after 30 s of silence, a partial reset on novelty, and one-bin jitter snapped. Outputs `repPred` and `repN`.
+   - **S3:** section memory over each cycle (cycles start at counted accents, `signalsCycle`). Q8 hit/miss counts per bin of about 32 ms, at most 160 bins, no forgetting, a count ceiling, an exact remap where a cycle is a multiple of the last one, a fresh start on another tempo once a cycle of it holds a kick, a reset after 30 s of silence, a partial reset on novelty, and one-bin jitter snapped. Outputs `repPred` and `repN`.
    - **Fold peakiness:** `(max − mean)/max` of the PLP pattern.
-2. **Inputs:** bass flux, high-band flux, SuperFlux (B1, B2); each decision's period and per-source lags (B6–B8); the phase wrap (B10); the PLP pattern (B9). Never picked onsets (plan R3).
-3. **Outputs:** debug stream `lp`, `lsup`, `agr`, `agl`, `rp`, `rn`, `fpk`, the onset verifier's `vp` (2026-12-24) (null until measured, from explicit flags: no NaN, since the core builds with -Ofast) and `s3x`, and harness columns `lock_period` … `peakiness`. **No consumer in the firmware.**
-4. **Confidence:** these *are* confidences. Measured on the reviews (plan §9): fold peakiness earns a T3 vote; firmware `repPred` is at the bar (T3 AUROC 0.86, 7/1, 2.14). The S1 lock raises T1 on 8 tracks and lowers it on dubstep and dnb-energetic.
-5. **Feedback:** none into the tracker. Internally, S1 re-opens when S3's `repPred` collapses with kick events present, and S3 follows S1's lock.
-6. **Memory:** about 1.4 KB. Kick ring 32, merged ring 48, supervisor window 48 decisions, S3 88 bins × 2 × uint16.
-7. **Tests:** off vs on leaves every pre-existing output byte-identical (L4); `tests/unit/test_rhythm_signals.cpp` covers uptime, counter wrap, aliasing, the remap ceiling, off-lock cycles and too-long cycles. A cycle too long for 88 bins isn't measured, by design: `rp` is null for it, and the stream's `s3x` counts them. It is not a `[FALLBACK]`, because the hardware test fails on those.
+2. **Inputs:** bass flux, SuperFlux (B1, B2); the phase wrap and its period (B10); the PLP pattern (B9). Never picked onsets (plan R3).
+3. **Outputs:** debug stream `rp`, `rn`, the onset verifier's `vp` (2026-12-24) (null until measured, from explicit flags: no NaN, since the core builds with -Ofast) and `s3x`, and harness columns `rep_pred`, `rep_n`. **No consumer in the firmware.**
+4. **Confidence:** these *are* confidences. Measured on the reviews (plan §9): fold peakiness earns a T3 vote; firmware `repPred` is at the bar (T3 AUROC 0.86, 7/1, 2.14). The period supervisor (S1) and the votes' agreement (S2) were removed 2027-01-02 (plan 5.3aa, 5.3bb).
+5. **Feedback:** none into the tracker.
+6. **Memory:** 2.4 KB (`json info`'s `rsBytes`).
+7. **Tests:** off vs on leaves every pre-existing output byte-identical (L4); `tests/unit/test_rhythm_signals.cpp` covers uptime, counter wrap, aliasing, the remap ceiling, another tempo and too-long cycles. A cycle too long for 160 bins isn't measured, by design: `rp` is null for it, and the stream's `s3x` counts them. It is not a `[FALLBACK]`, because the hardware test fails on those.
 
 **Headline (e2d9528):** tempo, phase and pattern are open-loop. Picked onsets never reach the tempo, phase or pattern estimators. Nothing measures whether any confidence predicts correctness. The confidence the LEDs see (`rhythmStrength`) is not the one the onset bias uses (`plpConfidence_`).
 

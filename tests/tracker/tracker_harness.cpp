@@ -26,9 +26,6 @@
 //   --snare-restarts=PATH: the frame of each new-track signal (S3's 30 s silence reset); both instances restart their
 //   normaliser at the first candidate after it.
 // --no-snare=1: the snare score off (L4: everything else byte-identical).
-// --vote-dump=PATH (with --signals-trace): after each tempo decision, frame,evidence,vote: S2's kick+snare vote as
-//   RhythmSignals computes it (drumVote: the mode of the kept kicks' and snares' intervals, 0 when it
-//   abstains) and its evidence gate (a kick event at most 2 s back). Item 8's vote series (period_whatif) reads it.
 // The pattern lock signal (plan 4.27, RhythmSignals' PatternLockSignal; reported only): the rows end with
 //   pl_lock,pl_hits,pl_n,pl_next,pl_nmask (the lock, the hits among its last n <= 16 outcomes, the frames to the next
 //   predicted hit, nan when none, and the predicted bins of the cycle in force).
@@ -160,7 +157,6 @@ int usage() {
         "  --snare-dump=PATH --snare-full-dump=PATH  each snare-score decision (target / full config; stage D)\n"
         "  --snare-restarts=PATH  the frame of each new-track signal (the snare normaliser restarts after it)\n"
         "  --no-snare=1  the snare score off (stage D, L4)\n"
-        "  --vote-dump=PATH  S2's kick+snare vote at each decision (item 8's vote series; needs --signals-trace)\n"
         "  --pl-dump=PATH\n"
         "  --pl-record=PATH  the pattern lock signal (plan 4.27)\n"
         "  --level-dump=PATH  each frame's rhythm source 2 (its level) beside the mic's (plan 11)\n"
@@ -393,77 +389,6 @@ void hook(void*, const AudioTracker::AcfTrace& t) {
                  t.valid ? t.accentBin : 0.0f, r.valid ? r.accentBin : 0.0f,
                  t.valid ? t.snapTargetPhase : 0.0f, r.valid ? r.targetPhase : 0.0f,
                  t.strength, r.strength);
-    // Each source's own best beat lag (plan 4.6): the lag in 20-80 frames (every lag, below n) where its
-    // mean-subtracted autocorrelation over its zero-lag value is largest (the first on equal values), and that value;
-    // no lag (0) for a silent or constant source (zero-lag energy below 1e-10). The per-source votes of the
-    // coupled-rhythm plan's agreement signal (S2), computed here in double from the snapshot; the firmware computes the
-    // same from its integer ACF tables (AudioTracker::sourceVote). The value is printed in full: phase 2 reads
-    // "r > 0.05" from it. The runner-up (the largest value at any other lag, the
-    // src*_lag2 / src*_r2 columns) lets the comparison tell a precision tie (two lags equal within float precision)
-    // from a wrong lag.
-    // src*_lag_grid: the pre-2026-12-04 chip's vote, for the record (rhythm_xref reports how often it left the
-    // definition's family): pass 1's strongest local maximum on its 2-lag grid (lags 20..min(82, n/2 - 1), counts of
-    // at least 160, a peak above 0.05), parabolically refined.
-    // src*_rtol: how far the firmware's value may sit from this one. The firmware's ACF tables hold the samples in
-    // 16 bits (SlidingAcf.h: |error| <= 2^-17 each), so its C[l] is within 2^-17 (sum|x_i| + sum|x_i+l|) <= 2^-16 sum|x| of
-    // the exact one, and r = C[l] / C[0] within 2^-16 (1 + |r|) sum|x| / C[0], plus float rounding (1e-6). On a quiet
-    // source (synthetic A8's hats at the device level) that is 1e-2 and more.
-    int lag2[3] = {0, 0, 0}, lagGrid[3] = {0, 0, 0};
-    double r2[3] = {0.0, 0.0, 0.0}, rtol[3] = {0.0, 0.0, 0.0};
-    for (int src = 0; src < 3; src++) {
-        const float* x = t.sources[src];
-        const int n = t.counts[src];
-        double e0 = 0.0, sabs = 0.0;
-        for (int i = 0; i < n; i++) {
-            e0 += static_cast<double>(x[i]) * x[i];
-            sabs += std::fabs(static_cast<double>(x[i]));
-        }
-        int bestLag = 0;
-        double best = 0.0;
-        double acf[83] = {0.0};
-        for (int lag = 20; lag <= 82 && lag < n && e0 >= 1e-10; lag++) {
-            double r = 0.0;
-            for (int i = 0; i + lag < n; i++) r += static_cast<double>(x[i]) * x[i + lag];
-            r /= e0;
-            acf[lag] = r;
-            if (lag > 80) continue;
-            if (r > best) {
-                lag2[src] = bestLag;
-                r2[src] = best;
-                best = r;
-                bestLag = lag;
-            } else if (r > r2[src]) {
-                lag2[src] = lag;
-                r2[src] = r;
-            }
-        }
-        std::fprintf(out, ",%d,%.9g", bestLag, best);
-        rtol[src] = e0 >= 1e-10 ? std::ldexp(1.0, -16) * (1.0 + std::fabs(best)) * sabs / e0 + 1e-6 : 0.0;
-        const int scanEnd = n / 2 - 1 < 82 ? n / 2 - 1 : 82;
-        double gridBest = 0.0, prev = 0.0, prevPrev = 0.0;
-        for (int lag = 20; n >= 160 && e0 >= 1e-10 && lag <= scanEnd; lag += 2) {
-            const double v = acf[lag];
-            if (prev > prevPrev && prev > v && prev > 0.05 && lag - 2 >= 20 && lag - 2 <= 80) {
-                int pk = lag - 2;
-                double st = prev;
-                const double den = prevPrev - 2.0 * prev + v;
-                if (std::fabs(den) > 1e-10) {
-                    const double d = 0.5 * (prevPrev - v) / den;
-                    if (d > -1.0 && d < 1.0) {
-                        const int refined = pk + static_cast<int>(std::round(d * 2.0));
-                        if (refined >= 20 && refined <= 80) pk = refined;
-                        st = prev - 0.25 * (prevPrev - v) * d;
-                    }
-                }
-                if (st > gridBest) { gridBest = st; lagGrid[src] = pk; }
-            }
-            prevPrev = prev;
-            prev = v;
-        }
-    }
-    for (int src = 0; src < 3; src++) std::fprintf(out, ",%d,%.9g", lag2[src], r2[src]);
-    for (int src = 0; src < 3; src++) std::fprintf(out, ",%d", lagGrid[src]);
-    for (int src = 0; src < 3; src++) std::fprintf(out, ",%.3g", rtol[src]);
     for (int src = 0; src < 3; src++) std::fprintf(out, ",%d,%d", t.longLag[src], r.longLag[src]);
     std::fputc('\n', out);
 }
@@ -749,7 +674,6 @@ static const char* g_nudgeOut = nullptr;      // --nudge-out=PATH: the hit nudge
 static const char* g_nudgeDump = nullptr;     // --nudge-dump=PATH: each cycle's estimate and trust signals (the hit nudge model)
 static const char* g_plRecord = nullptr;      // --pl-record=PATH: its cycle record after each cycle call (the stream's)
 static unsigned g_plViolations = 0;           // the pattern lock signal's invariants, checked as the harness runs
-static const char* g_voteDump = nullptr;      // --vote-dump=PATH: S2's kick+snare vote at each decision (item 8)
 
 namespace SignalsTrace {
 FILE* out = nullptr;
@@ -763,11 +687,10 @@ void keepEstimate(const float* a, int nb) { estimate.assign(a, a + nb); }
 void nudgeDump(uint32_t frame, const RhythmSignals& r) {
     const PatternLockSignal& pl = r.patternLock();
     const auto v = [](bool have, float x) { return have ? static_cast<double>(x) : NAN; };
-    std::fprintf(nudgeOut, "%u,%.17g,%.6g,%d,%d,%u,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g|", static_cast<unsigned>(frame),
+    std::fprintf(nudgeOut, "%u,%.17g,%.6g,%d,%d,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g|", static_cast<unsigned>(frame),
                  static_cast<double>(PatternLockSignal::barF(pl.cyclePeriod())), static_cast<double>(pl.lockEvidence()),
-                 pl.hits(), pl.historyLength(), static_cast<unsigned>(r.switches()), v(r.hasLockSupport(), r.lockSupport()),
-                 v(r.hasAgree(), r.agree()), v(r.hasAgreeLock(), r.agreeLock()), v(r.hasRepPred(), r.repPred()),
-                 static_cast<double>(NAN), static_cast<double>(NAN));   // two signals no longer measured (plan 5.3t)
+                 pl.hits(), pl.historyLength(), static_cast<double>(NAN), static_cast<double>(NAN), static_cast<double>(NAN),
+                 v(r.hasRepPred(), r.repPred()), static_cast<double>(NAN), static_cast<double>(NAN));   // the five no longer measured (plan 5.3t, 5.3aa)
     for (size_t j = 0; j < estimate.size(); j++) std::fprintf(nudgeOut, j ? ",%.5g" : "%.5g", static_cast<double>(estimate[j]));
     std::fputc('\n', nudgeOut);
     estimate.clear();
@@ -793,7 +716,6 @@ bool recordOk(const PatternLockSignal& pl, uint32_t frame, PatternLockSignal::Re
     }
     return ok;
 }
-FILE* voteOut = nullptr;   // --vote-dump
 // After a cycle call: the pattern lock signal's cycle (plan 4.27), and its invariants.
 void plDump(const float* in, const RhythmSignals& r) {
     const PatternLockSignal& pl = r.patternLock();
@@ -847,23 +769,15 @@ void hook(void*, char kind, const float* in, int n, const RhythmSignals& r) {
     for (int i = 0; i < n; i++) std::fprintf(out, ",%.9g", in[i]);
     // "not measured" prints nan (the harness isn't built with fast-math; the firmware uses the has...() flags)
     const auto v = [](bool have, float x) { return have ? static_cast<double>(x) : NAN; };
-    std::fprintf(out, "|%.9g,%d,%.9g,%.9g,%.9g,%.9g,%.9g,%u,%u", r.lockPeriod(), r.locked() ? 1 : 0,
-                 v(r.hasLockSupport(), r.lockSupport()), v(r.hasAgree(), r.agree()), v(r.hasAgreeLock(), r.agreeLock()),
-                 v(r.hasRepPred(), r.repPred()), v(r.hasRepN(), r.repN()),
-                 static_cast<unsigned>(r.switches()), static_cast<unsigned>(r.kickEvents()));
-    // The kick evidence (plan 4.25), after the 9 fields above ( the pattern-sequence table's
-    // 4 and the cycle choice's 3 sat between until 2026-12-08): decided, confirmed and abstained totals, the last decided
+    std::fprintf(out, "|%.9g,%.9g,%u", v(r.hasRepPred(), r.repPred()), v(r.hasRepN(), r.repN()),
+                 static_cast<unsigned>(r.kickEvents()));
+    // The kick evidence (plan 4.25), after the 3 fields above: decided, confirmed and abstained totals, the last decided
     // event's frame (-1: none yet), P (Q8 dB), n and flag, and kcf.
     const KickEvidence& ke = r.kickEvidence();
     std::fprintf(out, ",%u,%u,%u,%lld,%d,%u,%d,%.9g\n", static_cast<unsigned>(ke.decided()),
                  static_cast<unsigned>(ke.confirmed()), static_cast<unsigned>(ke.abstained()),
                  ke.hasLast() ? static_cast<long long>(ke.lastFrame()) : -1LL, static_cast<int>(ke.lastP()),
                  static_cast<unsigned>(ke.lastN()), ke.lastKick() ? 1 : 0, v(ke.hasConf(), ke.conf()));
-    if (voteOut && kind == 'D') {   // after the decision: the rings and the last kick are as onDecision read them
-        const uint32_t f = static_cast<uint32_t>(in[0]);
-        std::fprintf(voteOut, "%u,%d,%.9g\n", static_cast<unsigned>(f), r.hasEvidence(f) ? 1 : 0,
-                     static_cast<double>(r.drumVote(f)));
-    }
 }
 }  // namespace SignalsTrace
 static double g_onsetMaxFrames = -1.0;
@@ -875,7 +789,7 @@ static const char* g_onsetDetector = nullptr;  // --onset-detector=NAME
 
 // --rs-driver=DIR (alone): drive RhythmSignals directly from a call trace on stdin, one call per line in the
 // --signals-trace head format (plan 4.25, L3 on constructed inputs such as the kick gate's pending rule):
-// "F,frame,bassFlux,candidate,b0..b10", "D,frame,g,lag0,lag1,lag2,str0,str1,str2", "C,frame,back,period".
+// "F,frame,bassFlux,candidate,b0..b10", "C,frame,back,period".
 // Writes DIR/sig.csv (the trace with every call's outputs) and DIR/s3.csv (S3's counts), as a harness run's
 // --signals-trace and --s3-dump.
 static int rsDriver() {
@@ -897,9 +811,6 @@ static int rsDriver() {
         if (kind == 'F' && n == 3 + KickEvidence::NB) {
             hits.onFrame(frame);
             rs.onFrame(frame, v[1], v[2], v + 3);
-        } else if (kind == 'D' && n == 8) {
-            const int lags[3] = {static_cast<int>(v[2]), static_cast<int>(v[3]), static_cast<int>(v[4])};
-            rs.onDecision(frame, v[1], lags, v + 5);
         } else if (kind == 'C' && n == 3) {
             rs.onCycle(hits, frame, v[1], v[2], scratchA, scratchB);
         } else {
@@ -971,10 +882,6 @@ int main(int rawArgc, char** rawArgv) {
             }
             if (std::strncmp(a, "--snare-dump=", 13) == 0) {
                 g_snareDump = eq + 1;
-                continue;
-            }
-            if (std::strncmp(a, "--vote-dump=", 12) == 0) {
-                g_voteDump = eq + 1;
                 continue;
             }
             if (std::strncmp(a, "--snare-full-dump=", 18) == 0) {
@@ -1092,7 +999,7 @@ int main(int rawArgc, char** rawArgv) {
     std::fprintf(out, "t_ms,phase,plp_pulse,pulse,onset,beat_count,bpm,period_f,rhythm,frames,level,energy,"
                       "plp_conf,plp_value,act,periodicity,acf_peak,"
                       "source,accent_phase,pattern_len,plp_phase,"
-                      "lock_period,lock_support,agree,agree_lock,rep_pred,rep_n,"
+                      "rep_pred,rep_n,"
                       "kick_conf_share,kick_p_db,snare_decided,snare_events,snare_p,"
                       "pl_lock,pl_hits,pl_n,pl_next,pl_nmask,ver_p,onsets\n");
 
@@ -1160,18 +1067,6 @@ int main(int rawArgc, char** rawArgv) {
     }
     SnareDump::tracker = &tracker;
     RhythmSignals::newTrackHook = SnareDump::newTrack;
-    if (g_voteDump) {
-        if (!g_signalsTrace) {
-            std::fprintf(stderr, "--vote-dump needs --signals-trace (it is written beside the trace's decisions)\n");
-            return 2;
-        }
-        SignalsTrace::voteOut = std::fopen(g_voteDump, "w");
-        if (!SignalsTrace::voteOut) {
-            std::fprintf(stderr, "cannot open %s\n", g_voteDump);
-            return 2;
-        }
-        std::fprintf(SignalsTrace::voteOut, "frame,evidence,vote\n");
-    }
     if (g_signalsTrace) {
         SignalsTrace::out = std::fopen(g_signalsTrace, "w");
         if (!SignalsTrace::out) {
@@ -1289,9 +1184,7 @@ int main(int rawArgc, char** rawArgv) {
         }
         std::fprintf(AcfTraceDump::out, "snap_frame,apply_frame,new_valid,ref_valid,new_period,ref_period,"
                      "new_mult,ref_mult,new_src,ref_src,new_period_f,ref_period_f,new_accent,ref_accent,"
-                     "new_phase,ref_phase,new_strength,ref_strength,src0_lag,src0_r,src1_lag,src1_r,src2_lag,src2_r,"
-                     "src0_lag2,src0_r2,src1_lag2,src1_r2,src2_lag2,src2_r2,"
-                     "src0_lag_grid,src1_lag_grid,src2_lag_grid,src0_rtol,src1_rtol,src2_rtol,"
+                     "new_phase,ref_phase,new_strength,ref_strength,"
                      "new_long0,ref_long0,new_long1,ref_long1,new_long2,ref_long2\n");
         AcfTraceDump::tracker = &tracker;
         tracker.setAcfTraceHook(AcfTraceDump::hook, nullptr);
@@ -1384,7 +1277,7 @@ int main(int rawArgc, char** rawArgv) {
         }
         uint32_t frames = tracker.getSpectral().getFrameCount();
         std::fprintf(out, "%.3f,%.5f,%.4f,%.4f,%.4f,%u,%.2f,%.3f,%.4f,%u,%.4f,%.4f,%.4f,%.4f,%.4f,"
-                          "%.4f,%.4f,%d,%.4f,%d,%.5f,%.3f,%.4f,%.4f,%.4f,%.4f,%.3f,"
+                          "%.4f,%.4f,%d,%.4f,%d,%.5f,%.4f,%.3f,"
                           "%.4f,%.4f,%u,%u,%.4f,%d,%d,%d,%.3f,%d,%.5f,%s\n",
                      time.us / 1000.0, c.phase, c.plpPulse, c.pulse,
                      c.onset, tracker.getBeatCount(),  // delivered (gated) onset, as generators see it
@@ -1397,8 +1290,6 @@ int main(int rawArgc, char** rawArgv) {
                      tracker.getPeriodicityStrength(), tracker.getAcfPeakStrength(), tracker.getPlpBestSource(),
                      tracker.getPlpAccentPhase(), tracker.getPlpPatternLen(),
                      tracker.getPlpPhase(),
-                     rsv(rs.lockPeriod() > 0.0f, rs.lockPeriod()), rsv(rs.hasLockSupport(), rs.lockSupport()),
-                     rsv(rs.hasAgree(), rs.agree()), rsv(rs.hasAgreeLock(), rs.agreeLock()),
                      rsv(rs.hasRepPred(), rs.repPred()), rsv(rs.hasRepN(), rs.repN()),
                      rsv(rs.kickEvidence().hasConf(), rs.kickEvidence().conf()),
                      rsv(rs.kickEvidence().hasLast(), rs.kickEvidence().lastPDb()),
@@ -1490,6 +1381,5 @@ int main(int rawArgc, char** rawArgv) {
         std::fprintf(stderr, "[HARNESS] %u verifier vote invariant violation(s)\n", VoteCheck::violations);
         return 1;
     }
-    if (SignalsTrace::voteOut) closeOut(SignalsTrace::voteOut);
     return 0;
 }
