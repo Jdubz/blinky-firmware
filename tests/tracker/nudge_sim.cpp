@@ -72,7 +72,7 @@ using judge::number;
 using judge::split;
 
 const char* const CHIP = "esp32s3";
-constexpr int PREDICTOR = 4;        // PatternLockSignal::PREDICTOR
+constexpr int PREDICTOR = 5;        // PatternLockSignal::PREDICTOR
 constexpr double TOL_S = 0.05;
 constexpr double ALWAYS = std::numeric_limits<double>::infinity();   // no half: the model's word is final
 constexpr double HALVES[] = {ALWAYS, 16, 8, 4, 2, 1, 0.5};           // nats; the lock's evidence ends at 4.6
@@ -204,7 +204,8 @@ Track readTrack(const std::string& base, const std::string& corpus, const std::s
 }
 
 // The nudge simulation's scoring (section 2): pattern lock with the bar null, and what the predictions are worth.
-Cell scoreCycles(const Track& t, const std::vector<bs::Cycle>& cyc) {
+Cell scoreCycles(const Track& t, std::vector<bs::Cycle> cyc) {
+    plc::carryOn(cyc, t.recs);
     std::vector<double> A = t.truth.anchors.t, M = t.truth.minor, starts, bounds;
     std::sort(A.begin(), A.end()), std::sort(M.begin(), M.end());
     const double from = t.shift + bs::PL_WARMUP_S, end = std::min(cyc.back().start, t.trackS);

@@ -170,7 +170,7 @@ static Value bundle(const Value& cap, int run, double seek, double dur) {
     Value u = Value::object();
     u.set("track", Value(STEM));
     Value st = Value::object();
-    st.set("plfill", Value(true));
+    st.set("tatumperiod", Value(true));
     u.set("config", Value("full"));
     u.set("settings", st);
     u.set("run", Value::integer(run));
@@ -234,7 +234,9 @@ static Value runRecord(int run, int drop = 0, int dropAt = 10, int odd = -1, int
                 sb.push_back((std::llround((x - ts) / BAR * nb) + late) % nb);
             }
         std::sort(sb.begin(), sb.end());
-        cyc.push_back({hs, BAR, sb, nb, 1, k == odd ? 5 : P});
+        // recStream rounds a start and a period to Q16 apart, so a period can end a unit before the next start and repeat its
+        // first hit: a tenth of a millisecond more leaves no gap (equal periods: testRecords)
+        cyc.push_back({hs, BAR + 1e-4, sb, nb, 1, k == odd ? 4 : P});
     }
     Stream s = recStream(Chip(), cyc, DUR, static_cast<std::uint64_t>(run));
     if (drop) {
@@ -257,7 +259,7 @@ static void testUnit() {
     const Value cap = capture(s, 230.0);
     const Value good = bundle(cap, 2, 5.0, 90.0);
     const cpl::Unit u = cpl::parseUnit(good, fileFor(2));
-    CHECK(u.track == STEM && u.row.name() == "config:full" && u.settings == "{\"plfill\": true}" && u.run == 2 &&
+    CHECK(u.track == STEM && u.row.name() == "config:full" && u.settings == "{\"tatumperiod\": true}" && u.run == 2 &&
               u.seek == 5.0 && u.durationS == 90.0 && u.trackS == 120.0 && !u.failed,
           "a good unit: %s %s %s run %d", u.track.c_str(), u.row.name().c_str(), u.settings.c_str(), u.run);
     auto edit = [&](const std::function<void(Value&)>& f) {
@@ -395,7 +397,7 @@ static void testRecords() {
     }
     CHECK(ok, "the cycles as the host places them (first start %.4f against %.4f)", out[0].start, cyc[0].hs);
 
-    // cycles that last two of their periods: read twice over only in a unit that ran with plcarry
+    // cycles that last two of their periods: read twice over, the last once
     std::vector<CycleSpec> slow = steady(12);
     for (size_t k = 0; k < slow.size(); k++) slow[k].hs = 2.0 + 1.0 * static_cast<double>(k);
     const Stream ss = recStream(chip, slow, 20.0);
@@ -403,12 +405,23 @@ static void testRecords() {
     std::vector<Value> f2;
     for (long long f : ss.sf) f2.push_back(Value::integer(f));
     const auto c2 = cpl::frameClock(ss.t, &f2, "x");
-    cpl::Unit u;
-    for (const auto& [settings, want] : std::vector<std::pair<std::string, size_t>>{{"{}", 3}, {"{\"plcarry\": false}", 3}, {"{\"plcarry\": true}", 6}, {"{\"plcarry\": 1}", 6}}) {
-        u.settings = settings;
-        const auto got = cpl::unitCycles(u, sr, c2);
-        CHECK(got.size() == 12 && got[3].times.size() == want && got.back().times.size() == 3, "%s: %zu predictions, want %zu", settings.c_str(), got[3].times.size(), want);
-    }
+    auto got = cpl::recordCycles(sr, c2);
+    cpl::carryOn(got, sr);
+    CHECK(got.size() == 12 && got[3].times.size() == 6 && got.back().times.size() == 3, "%zu predictions, want 6", got[3].times.size());
+
+    // cycles that last exactly their period on the chip's clock, a hit on each start: in seconds (the clock off and
+    // drifting) some of the repeats round to just before the next start, and none is a prediction
+    std::vector<cpl::ChipRecord> exact;
+    for (long long k = 0; k < 400; k++)
+        exact.push_back({plc::parseRecord("[" + std::to_string(k + 1) + "," + std::to_string(P) + "," + std::to_string(160 + 32 * k) + ",0,2097152,1,32,\"01000000\"]", "x"), static_cast<size_t>(k)});
+    cpl::FrameClock drift;
+    drift.c0 = 0.137, drift.c1 = 40e-6;
+    auto even = cpl::recordCycles(exact, drift);
+    int early = 0, extra = 0;
+    for (size_t k = 0; k + 1 < even.size(); k++) early += even[k].times[0] + even[k].period < even[k + 1].start;
+    cpl::carryOn(even, exact);
+    for (const auto& c : even) extra += static_cast<int>(c.times.size()) - 1;
+    CHECK(early > 0 && extra == 0, "equal periods: %d repeats round early, %d counted", early, extra);
 }
 
 // ---- 5: a run on the synthetic review ----
@@ -428,9 +441,9 @@ static void testRun() {
     const cpl::ChipScore one = scoreRun(runRecord(1, 1, 20), fileFor(1), t);
     CHECK(!one.error && one.lost == 1, "one record lost: %s, lost %lld", one.error ? one.error->c_str() : "scored",
           one.lost);
-    // one record of another predictor: the run fails
+    // one record of another predictor (4, before the fill-ins): the run fails
     const cpl::ChipScore wrong = scoreRun(runRecord(1, 0, 10, 0), fileFor(1), t);
-    CHECK(wrong.error && wrong.error->find("cycle 1 from predictor 5, not 4") != std::string::npos, "another predictor: %s",
+    CHECK(wrong.error && wrong.error->find("cycle 1 from predictor 4, not 5") != std::string::npos, "another predictor: %s",
           wrong.error ? wrong.error->c_str() : "scored");
     // 2 lost after the warm-up (cycles 21-22, about 37-41 s): their span skipped, the anchors there don't-care
     const cpl::ChipScore gap = scoreRun(runRecord(1, 2, 20), fileFor(1), t);

@@ -218,8 +218,6 @@ public:
 
     // The pattern lock signal (plan 4.27): predicted hits, the lock and its history.
     const PatternLockSignal& patternLock() const { return pl_; }
-    void setPatternLockFill(bool on) { pl_.setFill(on); }   // plan 5.3m, the setting plfill
-    void setPatternLockCarry(bool on) { pl_.setCarry(on); }   // plan 5.3y, the setting plcarry
     // S2's kick+snare vote at a decision (plan 4.6; onDecision's fifth vote): the mode of the intervals between the drums the lock
     // counts (kept kicks and snares), 0 when it abstains. hasEvidence: a kept kick or a snare at most 2 s back (S1's and S2's evidence gate).
     // Host reads (the harness's --vote-dump, item 8's family series): the chip's own vote, no mirror.
@@ -331,7 +329,7 @@ public:
     // A phase wrap began a cycle of `periodF` frames `back` frames before `frame` (back = phase x period): S1's
     // pending switch applies, and the cycle that just ended is scored and learned by S3. scratchA, scratchB: two
     // arrays of PatternLockSignal::MAX_BINS floats the pattern lock's fold overwrites; without them
-    // it predicts nothing. hits: the recent hits (HitHistory.h), which the pattern lock folds.
+    // it predicts only the fill-ins. hits: the recent hits (HitHistory.h), which the pattern lock folds.
     void onCycle(const HitHistory& hits, uint32_t frame, float back, float periodF, float* scratchA = nullptr,
                  float* scratchB = nullptr) {
         if (pending_ > 0.0f) {

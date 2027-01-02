@@ -515,20 +515,12 @@ inline std::vector<bs::Cycle> recordCycles(const std::vector<ChipRecord>& recs, 
     return out;
 }
 
-// The unit ran with the lock's pattern going on until the next cycle (the setting plcarry, plan 5.3y): its predictions are
-// then read the same way.
-inline bool carries(const Unit& u) {
-    const Value s = bs::json::parse(u.settings);
-    const Value* v = s.find("plcarry");
-    return v && v->truthy() && CPL_MUTANT != 15;   // mutant 15: one period whatever the setting
-}
-inline std::vector<bs::Cycle> unitCycles(const Unit& u, const std::vector<ChipRecord>& recs, const FrameClock& c) {
-    std::vector<bs::Cycle> out = recordCycles(recs, c);
-    if (!carries(u)) return out;
-    std::vector<bool> follows;
-    for (size_t i = 0; i + 1 < recs.size(); i++) follows.push_back(recs[i + 1].r.cycle == recs[i].r.cycle + 1);
-    plc::carryOn(out, follows);
-    return out;
+// The cycles with their patterns going on until the next one starts, as the lock predicts (plan 5.3y).
+inline void carryOn(std::vector<bs::Cycle>& out, const std::vector<ChipRecord>& recs) {
+    if (CPL_MUTANT == 15) return;   // mutant 15: one period
+    std::vector<plc::Record> own;
+    for (const auto& x : recs) own.push_back(x.r);
+    plc::carryOn(out, own);
 }
 
 // chip_pattern_lock.lost_spans: where cycle records were lost, on the track clock, from the end of the cycle before
@@ -655,7 +647,8 @@ inline ChipScore scoreChip(const Unit& u, const std::string& chip, const Value& 
     } catch (const std::runtime_error& e) {
         return fail(e.what());
     }
-    const std::vector<bs::Cycle> cyc = unitCycles(u, recs, out.clock);
+    std::vector<bs::Cycle> cyc = recordCycles(recs, out.clock);
+    carryOn(cyc, recs);
     const auto gaps = lostSpans(recs, out.clock);
     for (const auto& [lo, hi] : gaps) out.lostS += hi - lo;
     const bs::Truth t = withoutSpans(truth, gaps, out.anchorsSkipped);
