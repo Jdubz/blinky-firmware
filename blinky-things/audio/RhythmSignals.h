@@ -80,9 +80,6 @@ public:
     static constexpr float KICK_DELTA = 0.02f;   // bass-flux picker delta (leave-one-track-out fit, phase 2)
     static constexpr uint32_t PRESENCE_FRAMES = 125;   // events count within 2 s after an onset candidate
     static constexpr float FAMILY_TOL = 0.04f;
-    // A family's largest multiple: the longest cycle the tracker offers is 8 beats (the long-cycle candidates, plan 5.3n)
-    // and the shortest one beat.
-    static constexpr int FAMILY_MAX = 8;
     static_assert(VerifierVote::ALPHA == SnareCfgTarget::ALPHA && VerifierVote::Q_STEP == SnareCfgTarget::Q_STEP,
                   "4e's quantile moves at the snare normaliser's rates");
     static constexpr float BIN_FRAMES = 2.0f;                 // S3: bin width (frames, 32 ms)
