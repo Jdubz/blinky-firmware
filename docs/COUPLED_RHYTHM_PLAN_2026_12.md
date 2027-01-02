@@ -9993,3 +9993,28 @@ Part of `plcarry`'s gain is the record's readers seeing what `nextHit` already s
 - **The gap:** `carry` against `today` by 5.3m's five conditions (1: PL_f's 95% interval above 0 on one chip, its low end above -0.01 on the other; 2: the same without the track that gains most; 3: the low ends of drum F and kickR50 above -0.01 on both; 4: wrong and locked up by no more than 0.02 on either; 5: no late frame in the music, no audio overrun). It passes: the pattern always goes on and the switch is deleted. It fails: the code is deleted, `nextHit`'s part excepted.
 - **The fill-ins:** `carryfill` against `carry` by the same five. 5.3u said there would be no third run; the owner asked for this one, because the gap rule they depend on was broken. With three tries at one idea, a narrow pass is weak evidence, so the earlier two are reported beside it. Whether they stay is the owner's decision.
 - **Printed beside:** how much of the `carry` gain is only the reading (`today`'s records read as carried), U, time locked, predictions a minute.
+
+**The first try at the run stopped early (job 0446edc0ca25, f976af6d, 2027-01-01): 29 of 162 plays, not judged.** The nRF52840 hung at the end of its 29th play and its watchdog reset it. `live()`, which fills the stream's lines, read the lock in the middle of a cycle's report: the new cycle's bins with the old one's length, none within it, so `nextHit`'s new period-after-period loop never ended. It does not depend on `plcarry`; the recorded cycles pass through that state 7 times in 29 plays on the nRF52840 and 6 on the ESP32-S3. Fixed in #683 (the stream reads a whole copy). The run starts again from the beginning on the fixed build, all 162 plays; the conditions above are unchanged and none of the 29 plays' scores is used.
+
+### 5.3z What the hi-hat grid is for, and whether the signal is used as its source does (2027-01-01, the owner's question; exploratory, on job 09773c96f517's captures)
+
+**What it is for.** The hi-hats' even spacing (the tatum) says which beat periods are possible: a true beat is 2, 3, 4, ... tatums long. `tatumperiod` 1 removes the candidate periods that don't fit it.
+
+**Where it departs from its sources** (Seppanen, Eronen and Hiipakka, ISMIR 2006, read again; Klapuri et al. 2006 from the December notes, the paper couldn't be opened):
+
+- one high band, where they use several across the spectrum;
+- a veto, where they weight the beat and the tatum jointly, each by how likely it is;
+- each decision on its own, where they carry both on from one decision to the next.
+
+**What it could gain.** The tatum is present about 50% of the time and right in about 98% of that, against the labels' beat. But the tracker is on a period of the wrong family only about 5% of the time, and the tatum is present in under half of that. Drum F is about 0.68 on a right period and 0.2 on a wrong one, so a perfect use is worth about +0.01.
+
+**What it costs.** Amapiano's wrong time falls from 24-30% to 1-2%. Trap's rises from 0 to 13-15%: there the grid reads 3/16 as the tatum (about 7% of lines), and a check of how much of the signal it explains only partly cured that.
+
+| Tried off the chip | Result |
+|---|---|
+| Predictions moved to a perfect 16th grid | +0.003 / +0.001 |
+| Predictions off a perfect 16th grid dropped | +0.001 |
+| Four bands, as Nokia's | present 14% of the time, the high band alone 48% |
+| Lower floors (0.2) | present 78%, right 97%, one point more wrong time |
+
+So the signal is right, and the idea is implemented more crudely than its source, but there is little wrong tempo left for it to correct. The softer, joint weighting with memory is not built; its ceiling is the same +0.01. By 5.3v's rule the grid's code goes; the owner decides.
