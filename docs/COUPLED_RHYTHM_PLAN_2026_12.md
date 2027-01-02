@@ -2674,7 +2674,7 @@ The owner, 2026-12-09: "why are we maintaining 2 implementations? that just seem
 | Evidence | `sfold_kicks` (the kick gate on), `sfold_kicks_ng` (gate off), `sfold_onsets` (full-band candidates), `sfold_snareD`, `sfold_pump` (the events the pumping score keeps, causally) |
 | Memory | `1x` (the chip's S3), `1x_ng` (gate off), `1x_slot` (the gated slot-confirmation weights), `1x_pump` (the pumping score's causal stream) |
 | Timing | `fold_pf` (the fold at the PIPPET shadow's cycles), `fold_H2` and `1x_H2` (the hi-hat grid's H2 what-if run), `fold_int` (integer fold, `--plp-fold-integer=1`) |
-| Period (item 8, §4.5) | `fold_S1`, `fold_S1_exact`, `fold_vote`: the fold in item 8's what-if runs (the harness's `--family`/`--family-filter`, #439), at each run's own cycles. The family series come from the base run's trace and, for `fold_vote`, from the harness's `--vote-dump`: S2's vote as `RhythmSignals::kickHighVote` computes it (since 2026-12-10; until then `period_whatif` replayed it through the Python mirror) |
+| Period (item 8, §4.5) | `fold_S1`, `fold_S1_exact`, `fold_vote`: the fold in item 8's what-if runs (the harness's `--family`/`--family-filter`, #439), at each run's own cycles. The family series come from the base run's trace and, for `fold_vote`, from the harness's `--vote-dump`: S2's vote as `RhythmSignals::kickHighVote` computed it (removed in #679; since 2026-12-10; until then `period_whatif` replayed it through the Python mirror) |
 | Lock signal (§4.27) | `K` (the fold's rule on the gated kick events known at each call), `K_freeze`, `K_hold`, `K_snare`: the chip's C++ (`PatternLockSignal.h`, #443) through the harness's `--pl-variant` and `--pl-dump`; `K` is the base run's own dump. No Python copy of the rule |
 | Restored | `cc_chosen` (the cycle choice, §4.24), `ps_table` and `ps_chosen` (the pattern-sequence table, §4.18): removed from the chip in #402. They are restored from their own C++ (e58f70e^, with #362's fixes) in a harness-only build of today's firmware (`tests/tracker/restored_402.patch`, built by `build_restored_harness.sh`), so they read today's cycles, #431 included. Its `--restored-dump` gives their masks. Nothing is re-implemented in Python (owner, 2026-12-09: one implementation of chip logic, the C++) |
 | Snare memory (§7 Next item 5, 2026-12-10) | `1x_snareD`, `ps_table_snareD`, `cc_snareD`: S3's 1x, the restored table and the restored cycle choice learning snare stage D's events instead of the kick events. References, scored but not pooled: `1x_high`, `ps_table_high`, `cc_high` (the same on the high-band events), and the unions `1x+cc_snareD`, `1x+1x_snareD`, `K+cc_snareD`. All from the restored build's C++ (below, "The snare memory by PL") |
@@ -6327,7 +6327,7 @@ The fix: phase 2 picks the chip's own signal (`highflux`), with a delta fitted l
 - **What these numbers rest on:**
   - L1, C++ and Python: events at the signal's real scale.
   - L2, reference and firmware: snare recall ≥ 0.9 on A4–A6.
-  - L3: the traced `highEvents()` count, and the source votes on every decision (§4.6).
+  - L3: the traced `highEvents()` count (removed in #679), and the source votes on every decision (§4.6).
 
 **Snare stages A and B, re-run on 15 reviews** (the snare score's own record is `SNARE_DETECTION_RESEARCH_2026_12.md` §7–§8, written at 11 and 13 reviews):
 - **Stage A** is unchanged by the test-gap PRs: held-out score F 0.493, AUROC 0.863.
@@ -9933,3 +9933,38 @@ The high-band event picker went: only S2 read it.
 - **The repaired grid (host), on less off:** PL_f +0.004 [-0.003, +0.012] and +0.004 [-0.002, +0.015], where the faulty one gave about 0. Drum F unchanged. The missing marks hardly ever changed the chosen period: PL_f is the same to 0.0005 with and without them.
 
 The chips decide, with the run of 5.3v as amended. Nothing is deleted before it.
+
+### 5.3y The pattern goes on until the next cycle starts (2027-01-01, the owner: fix the gap, test again, then decide the fill-ins)
+
+**The fault.** A cycle's predictions end after one period, but the cycle lasts until the next one starts. When the tracker moves to a longer period, or steps its phase back, that is later: 5-6% of cycles run past 1.5 periods. For 5-6% of the time nothing was predicted, and 19% of the labelled kicks and snares the lock missed fall there (job 4aefba9100eb's `today`, both chips). Found while asking why the fill-ins reach so few of the repeated hits. `nextHit` already let the pattern go on; the lock's check, its record's readers and the fill-ins' gap rule did not, so there were two answers to one question.
+
+**The fix (`plcarry`).** One list of a cycle's predictions as times (`PatternLockSignal::Train`): its bins, period after period, until the next cycle starts. The check, `nextHit`, `hitOffset` and the fill-ins' gap rule all read it, and the scorer reads a run with the setting the same way (`plc::carryOn`). There is no constant. The cycle record is unchanged. The switch is for the chip run only.
+
+**Exploratory, before the build (the existing chip captures re-read, nothing fed back), PL_f less today:**
+
+| | nRF52840 | ESP32-S3 |
+|---|---|---|
+| One more period | +0.019 [+0.012, +0.027] | +0.018 [+0.009, +0.029] |
+| Up to three periods | +0.021 [+0.013, +0.030] | +0.022 [+0.010, +0.034] |
+| Until the next cycle (chosen: no constant) | +0.024 [+0.014, +0.034] | +0.024 [+0.012, +0.038] |
+| The same without its best track | +0.021 [+0.012, +0.031] | +0.021 [+0.009, +0.034] |
+
+The bar's own later bins instead of the cycle's repeated: +0.028 / +0.024 on the host against +0.028 / +0.025, so the simpler one.
+
+**The host, one build, 18 reviews through each chip's measured mic path** (off: every prediction and hit is staging's):
+
+| Less today | nRF52840 PL_f | ESP32-S3 PL_f | drum F |
+|---|---|---|---|
+| `plcarry` | +0.028 [+0.013, +0.044] | +0.025 [+0.012, +0.040] | -0.000 / +0.000 |
+| `plfill` | +0.008 [+0.000, +0.017] | +0.008 [+0.001, +0.017] | -0.000 / +0.000 |
+| Both | +0.037 [+0.019, +0.055] | +0.033 [+0.017, +0.050] | -0.000 / +0.000 |
+
+Part of `plcarry`'s gain is the record's readers seeing what `nextHit` already said; the hits hardly move. Time locked: -0.004 / -0.012, since the predictions in the gap are now judged, and fewer of them are right (0.53-0.55 against 0.80).
+
+**The fill-ins, looked at more closely** (host): 65-73% of them are right against 25% by chance, and the lock itself predicts about 70% of the right ones within two bars. They reach 14% of the missed drums that repeated in both bars before: half score too low, a fifth weren't heard. Folding the idea into the predictor didn't beat them: a short memory blended in -0.020 / -0.025, no epoch left out for being the highest +0.003 / +0.002, a faster decay +0.001 / +0.001. A lower score cut (0.5) +0.013 / +0.010, both intervals reaching below 0.
+
+**The chips decide (written before any number of it).** One build, 18 reviews x 3 runs, both chips, no shadow stream: `today` {}, `carry` {plcarry 1}, `carryfill` {plcarry 1, plfill 1}. If the grid passed 5.3v, {tatumperiod 1} is on in all three.
+
+- **The gap:** `carry` against `today` by 5.3m's five conditions (1: PL_f's 95% interval above 0 on one chip, its low end above -0.01 on the other; 2: the same without the track that gains most; 3: the low ends of drum F and kickR50 above -0.01 on both; 4: wrong and locked up by no more than 0.02 on either; 5: no late frame in the music, no audio overrun). It passes: the pattern always goes on and the switch is deleted. It fails: the code is deleted, `nextHit`'s part excepted.
+- **The fill-ins:** `carryfill` against `carry` by the same five. 5.3u said there would be no third run; the owner asked for this one, because the gap rule they depend on was broken. With three tries at one idea, a narrow pass is weak evidence, so the earlier two are reported beside it. Whether they stay is the owner's decision.
+- **Printed beside:** how much of the `carry` gain is only the reading (`today`'s records read as carried), U, time locked, predictions a minute.

@@ -130,6 +130,22 @@ static void testPlacement() {
     CHECK(all.size() == 2 && near(all[1].start, 15.8183), "one cycle per record");
 }
 
+// A pattern goes on until the next cycle starts: 0.5 s periods with hits at 0.1 and 0.3, the next cycle 1.25 s on.
+static void testCarryOn() {
+    const std::vector<blinky_scoring::Cycle> c = {{10.0, 0.5, {10.1, 10.3}, 32}, {11.25, 0.5, {11.3}, 32}, {11.75, 0.5, {}, 32}, {13.0, 0.5, {13.2}, 32}};
+    auto x = c;
+    plc::carryOn(x, {true, true, true});
+    const std::vector<double> want = {10.1, 10.3, 10.6, 10.8, 11.1};
+    bool ok = x[0].times.size() == want.size();
+    for (size_t i = 0; ok && i < want.size(); i++) ok = near(x[0].times[i], want[i]);
+    CHECK(ok, "the repeats before 11.25: %zu times, want 5", x[0].times.size());
+    CHECK(x[1].times.size() == 1 && x[2].times.empty() && x[3].times.size() == 1, "a cycle of one period, one without hits, the last");
+    auto lost = c;
+    plc::carryOn(lost, {false, true, true});
+    CHECK(lost[0].times == c[0].times, "a record lost after it: one period");
+    CHECK(throws([&] { auto y = c; plc::carryOn(y, {true}); }), "too few flags");
+}
+
 static void testRunSeconds() {
     CHECK(near(plc::runSeconds(3457358), 108.032), "6752 whole frames of 256 samples: 108.032 s, not %.9g",
           plc::runSeconds(3457358));
@@ -206,6 +222,7 @@ int main() {
     testRecord();
     testSequence();
     testPlacement();
+    testCarryOn();
     testRunSeconds();
     testStats();
     if (failures) {

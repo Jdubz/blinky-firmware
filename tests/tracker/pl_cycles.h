@@ -194,6 +194,22 @@ inline std::vector<blinky_scoring::Cycle> placeCycles(const std::vector<Record>&
     return out;
 }
 
+// The pattern goes on, period after period, until the next cycle starts (PatternLockSignal::setCarry, plan 5.3y): each
+// cycle's times with its repeats before the next cycle's start. follows[i]: cycle i + 1 is the next one (no record lost
+// between them). The last cycle's end isn't known: one period.
+inline void carryOn(std::vector<blinky_scoring::Cycle>& cycles, const std::vector<bool>& follows) {
+    if (follows.size() + 1 != cycles.size()) throw std::runtime_error("carryOn: a flag for each pair of cycles");
+    for (size_t i = 0; i + 1 < cycles.size(); i++) {
+        const std::vector<double> own = cycles[i].times;
+        if (own.empty() || !follows[i]) continue;
+        if (!(cycles[i].period > 0)) throw std::runtime_error("carryOn: a cycle without a period");
+        for (int rep = 1; cycles[i].start + rep * cycles[i].period < cycles[i + 1].start; rep++)
+            for (double t : own)
+                if (t + rep * cycles[i].period < cycles[i + 1].start || PLS_MUTANT == 8)   // mutant 8: past it
+                    cycles[i].times.push_back(t + rep * cycles[i].period);
+    }
+}
+
 // The run's length on the frame clock (s): its whole spectral frames (the PCM's samples / 256) / 62.5, the end of
 // what the harness heard (the frame dump's last row ends there).
 inline double runSeconds(long long pcmBytes) {

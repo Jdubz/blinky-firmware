@@ -37,6 +37,10 @@
  *  15. Beats share their evidence (plan 5.3n): a hit scored too low on some of the bar's beats is predicted there too; one
  *      heard on some beats only is never predicted on the others, whole periods or not.
  *
+ *  16. The pattern goes on until the next cycle starts (plan 5.3y): a cycle that lasts three periods predicts and checks
+ *      its hits in each, none of them after the next cycle's start; off, its later hits are misses. The next hit and an
+ *      event's offset follow the same times.
+ *
  * Must-fail mutants: PatternLockSignal.h's PL_MUTANT (the list is in pr-validation.yml). CI builds this file once per mutant and requires a failure
  * ("PatternLockSignal unit tests").
  *
@@ -1071,7 +1075,38 @@ static void testSeam(uint32_t in) {
           d.pl.hits(), d.pl.historyLength());
 }
 
+// --- 16 ---
+// A kick every 32 frames (27 in). Cycles of 32 frames up to one from 992, then the tracker moves to 64: the next begins at
+// 1076, reported at 1096, so the one from 992 lasts more than two and a half periods, and the kick at 1083 is the new cycle's.
+static void testCarry() {
+    const Events kick = [](uint32_t f) { return f >= 32 && f % 32 == 27; };
+    for (int on = 0; on < 2; on++) {
+        Drive d;
+        d.pl.setCarry(on != 0);
+        for (uint32_t at = 480; at <= 992; at += 32) {
+            d.run(at, kick, kick);
+            d.cycle(at, 0.0f, 32.0f);
+        }
+        CHECK(d.pl.hits() == d.pl.historyLength() && d.bins() == one(27), "before it: %d of %d, %s", d.pl.hits(),
+              d.pl.historyLength(), str(d.bins()).c_str());
+        const float e = d.pl.lockEvidence();
+        float x = -1.0f, off = 99.0f;
+        d.run(1060, kick, kick);
+        CHECK(d.pl.nextHit(1052, x) && std::fabs(x - 31.0f) < 0.1f, "two periods in, the next hit in %g, want 31", x);
+        CHECK(d.pl.hitOffset(1052, off) && std::fabs(off - 1.0f) < 0.1f, "a kick a frame late two periods in: %g", off);
+        d.run(1096, kick, kick);
+        d.cycle(1096, 20.0f, 64.0f);
+        const int misses = d.pl.historyLength() - d.pl.hits();
+        // the kicks at 1051 (the third period) and 1083 (the new cycle's): each one prediction's, or 1051 nobody's
+        CHECK(misses == (on ? 0 : 1), "carry %d: %d misses in the history", on, misses);
+        CHECK(d.pl.lockEvidence() >= e, "carry %d: right predictions never cost evidence (%g to %g)", on, e, d.pl.lockEvidence());
+        // an event in the long cycle, heard after the next one began, is still placed on that cycle's hits
+        if (on) CHECK(d.pl.hitOffset(1053, off) && std::fabs(off - 2.0f) < 0.1f, "two frames late, heard later: %g", off);
+    }
+}
+
 int main() {
+    testCarry();
     testSeam(2);
     testSeam(4);
     testLockThroughBreaksAndDrops();
