@@ -58,6 +58,8 @@
 #include <cstdio>
 #include <cstring>
 #include <functional>
+#include <csignal>
+#include <unistd.h>
 #include <random>
 #include <string>
 #include <vector>
@@ -514,6 +516,19 @@ static void testRecordFields() {
     CHECK(!d.pl.live(r.frame).haveNext, "the stream's next hit while onCycle runs");
     PatternLockSignalTest::setSeq(d.pl, even);
     CHECK(d.pl.record(r), "no record once onCycle is done");
+    {   // the new cycle's bins are in and its length isn't: none of them lies within the old one (a chip hung on it, 2027-01-01)
+        Lock torn;
+        PatternLockSignalTest::twoCycles(torn, 20, 22, 900, 20, 3);
+        PatternLockSignalTest::setSeq(torn, 1u);
+        std::signal(SIGALRM, [](int) {
+            static const char msg[] = "FAIL: the stream's fields read in the middle of onCycle never came back\n";
+            (void)!write(1, msg, sizeof msg - 1);
+            _exit(1);
+        });
+        alarm(5);
+        CHECK(!torn.live(1000).haveNext, "a next hit from half a report");
+        alarm(0);
+    }
     {
         float next = 0.0f;
         const bool have = d.pl.nextHit(r.frame, next);

@@ -250,19 +250,20 @@ public:
         float next;
     };
     Live live(uint32_t frame) const {
-        Live v = {false, false, 0, 0, 0, 0.0f};
         for (int attempt = 0; attempt < 3; attempt++) {
             const uint32_t s0 = __atomic_load_n(&seq_, __ATOMIC_ACQUIRE);
-            v.locked = locked();
-            v.hits = hits();
-            v.history = historyLength();
-            v.predicted = predictedCount();
-            v.haveNext = nextHit(frame, v.next);
+            if ((s0 & 1u) && PL_MUTANT != 94) continue;   // mutant 94: read while onCycle runs
+            // a copy, read only once it is known whole: nextHit() goes on period after period until it meets a predicted
+            // bin, so the new cycle's bins with the old one's length, none within it, kept the loop task there until the
+            // watchdog reset the chip (the nRF52840, 2027-01-01)
+            const PatternLockSignal whole = *this;
             __atomic_thread_fence(__ATOMIC_ACQUIRE);
-            if (!(s0 & 1u) && __atomic_load_n(&seq_, __ATOMIC_RELAXED) == s0) return v;
+            if (__atomic_load_n(&seq_, __ATOMIC_RELAXED) != s0) continue;
+            Live v = {whole.locked(), false, whole.hits(), whole.historyLength(), whole.predictedCount(), 0.0f};
+            v.haveNext = whole.nextHit(frame, v.next);
+            return v;
         }
-        v.haveNext = false;
-        return v;
+        return {locked(), false, hits(), historyLength(), predictedCount(), 0.0f};
     }
 
     // The cycle in force as one consistent record: false before the first report, or while onCycle is running (on the
@@ -327,7 +328,7 @@ public:
     int lastEpochs() const { return lastEpochs_; }
     // Frames from the end of `frame` to the next predicted hit at or after it: the cycle before's until this one's
     // start (SEAM frames after the accent, so still ahead at the report), then the cycle in force's, period after period
-    // (plan 6's h = 2 rule). False when nothing is predicted.
+    // (plan 6's h = 2 rule). False when nothing is predicted. Never while onCycle runs: another task reads live().
     bool nextHit(uint32_t frame, float& frames) const {
         if (!haveCur_) return false;
         const int64_t now = (int64_t)(int32_t)(frame - curFrame_) * Q;
