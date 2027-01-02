@@ -251,13 +251,6 @@ public:
             out.print(static_cast<uint32_t>(sizeof(PatternLockSignal)));
             out.print(F(",\"plVariant\":"));
             out.print(PatternLockSignal::PREDICTOR);
-            out.print(F(",\"plFill\":"));   // the lock's gaps filled (plan 5.3m), the setting plfill
-            out.print(a.getRhythmSignals().patternLock().fill() ? 1 : 0);
-            out.print(F(",\"plCarry\":"));   // a cycle's pattern goes on until the next (plan 5.3y), the setting plcarry
-            out.print(a.getRhythmSignals().patternLock().carry() ? 1 : 0);
-            // H2, the hi-hat grid as period evidence (plan 5.3h): the setting tatumperiod (0 off, 1 beat, 2 period)
-            out.print(F(",\"tatumPeriod\":"));
-            out.print(a.tatumPeriod);
             // 4e, the onset verifier's vote (plan 5.3g): the setting verifiervote (0 off, 1 late, 2 early)
             out.print(F(",\"verifierVote\":"));
             out.print(a.verifierVote);

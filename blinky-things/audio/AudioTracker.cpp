@@ -311,7 +311,7 @@ void AudioTracker::processFrame(bool mayRunExpensive, float elapsedFrames) {
         const uint32_t tBands = time_.costTicks();
         const uint32_t ke0 = RsProfile::acc()[RsProfile::KICK_EVIDENCE];
         hits_.onFrame(signalFrame_);
-        rhythmSignals_.onFrame(signalFrame_, bassFlux, spectral_.getHighFlux(), candidatePulse_, rawBands);
+        rhythmSignals_.onFrame(signalFrame_, bassFlux, candidatePulse_, rawBands);
         const uint32_t tEnd = time_.costTicks();
         const uint32_t ke = RsProfile::acc()[RsProfile::KICK_EVIDENCE] - ke0;
         // cppcheck-suppress knownConditionTrueFalse ; a hardware counter: it moves when an interrupt lands
@@ -349,10 +349,9 @@ void AudioTracker::processFrame(bool mayRunExpensive, float elapsedFrames) {
         rsFrameUs_ += snFrameUs_;
 #ifdef BLINKY_HOST_HARNESS
         if (signalsTraceHook_) {
-            float in[4 + KickEvidence::NB] = {static_cast<float>(signalFrame_), bassFlux, spectral_.getHighFlux(),
-                                              candidatePulse_};
-            for (int b = 0; b < KickEvidence::NB; b++) in[4 + b] = rawBands[b];
-            signalsTraceHook_(signalsTraceCtx_, 'F', in, 4 + KickEvidence::NB, rhythmSignals_);
+            float in[3 + KickEvidence::NB] = {static_cast<float>(signalFrame_), bassFlux, candidatePulse_};
+            for (int b = 0; b < KickEvidence::NB; b++) in[3 + b] = rawBands[b];
+            signalsTraceHook_(signalsTraceCtx_, 'F', in, 3 + KickEvidence::NB, rhythmSignals_);
         }
 #endif
     }
@@ -476,7 +475,6 @@ void AudioTracker::addOssSample(float ungatedFlux) {
 // Pass 1 scans beat lags ACF_MIN_LAG..ACF_MAX_LAG in steps of ACF_STEP.
 static constexpr int ACF_MIN_LAG = 20;    // ~200 BPM beat rate
 static constexpr int ACF_MAX_LAG = 80;    // ~49 BPM beat rate
-static_assert(Tatum::VOTE_MIN == ACF_MIN_LAG && Tatum::REDUCE_MAX == ACF_MAX_LAG, "the hi-hat grid's beat range is the ACF's");
 static constexpr int ACF_STEP = 2;
 static constexpr int BAR_PEAK_RADIUS = 2;  // frames: a bar-level candidate's own ACF peak around its nominal lag
 
@@ -951,19 +949,6 @@ void AudioTracker::acfSnapshot(int periodFrames) {
 
     acfNumCands_ = numCandidates;
     acfNextCand_ = 0;
-#ifdef BLINKY_HOST_HARNESS
-    for (int c = 0; c < numCandidates; c++) acfCandKeep_[c] = true;
-    if (candFilterHook_ && numCandidates > 0) {
-        int per[ACF_MAX_CANDIDATES], mult[ACF_MAX_CANDIDATES];
-        bool der[ACF_MAX_CANDIDATES];
-        for (int c = 0; c < numCandidates; c++) {
-            per[c] = candidates[c].period;
-            mult[c] = candidates[c].multiplier;
-            der[c] = candidates[c].derived;
-        }
-        candFilterHook_(candFilterCtx_, signalFrame_, per, mult, der, numCandidates, acfCandKeep_);
-    }
-#endif
     acfBestScore_ = -1.0f;
     acfBestStrength_ = 0.0f;
     acfBestPeriod_ = static_cast<int>(OSS_FRAMES_PER_MIN / 120.0f);
@@ -972,32 +957,6 @@ void AudioTracker::acfSnapshot(int periodFrames) {
     acfBestSource_ = 0;
     acfBestMultiplier_ = 1;
     acfBestDerived_ = false;
-    // H2 (plan 5.3h; TatumPeriod.h): the tatum on the high band's window at this snapshot, for the whole decision.
-    // Off (the default) measures nothing here; on, RhythmSignals' report at the decision reuses this measurement
-    // (signalsDecision), so a decision still measures tau once.
-    {
-        // tatumperiod is registered 0..MODES-1, so an out-of-range value is a bug
-        BLINKY_ASSERT_ONCE(tatumPeriod < TatumPeriod::MODES, "AudioTracker: tatumperiod out of range");
-        const TatumPeriod::Mode tm = static_cast<TatumPeriod::Mode>(tatumPeriod);
-        float tau = 0.0f;
-        bool have = false;
-        if (tm != TatumPeriod::OFF && rhythmSignalsEnabled) {
-            const uint32_t xTa = time_.costExceptions();
-            const uint32_t tTa = time_.costTicks();
-            have = rhythmSignals_.tatumWindow().compute(tau);
-            // cppcheck-suppress duplicateExpression ; a hardware counter read twice: it moves while compute runs
-            const uint32_t dTa = time_.costTicks() - tTa;
-            // cppcheck-suppress knownConditionTrueFalse ; a hardware counter: it moves when an interrupt lands
-            rsSpan(RS_STAGE_TATUM, dTa, time_.costExceptions() == xTa);   // the hi-hat grid's tau (plan 4.16)
-            rsFrameUs_ += dTa;
-        }
-        tp_.begin(tm, have, tau);
-    }
-#ifdef BLINKY_HOST_HARNESS
-    acfSnapSignalFrame_ = signalFrame_;
-    acfScoredN_ = 0;
-#endif
-
     acfJobActive_ = true;
     acfJobOffset_ = 0;
     acfJobPeriodFrames_ = periodFrames;
@@ -1026,7 +985,7 @@ int AudioTracker::acfLongCandidates(int n, const float* zeroLags) {
     // Eronen & Astola 2006). Located on the unbiased ACF, its strength the biased one (as ownPeak's), and scored by
     // pass 2 as the rest. Its multiplier (the prior's beat and the sqrt(m) penalty) is the one of MULTS with its beat
     // in the beat range that those two terms rate highest.
-    static constexpr int MULTS[] = { 2, 3, 4, 6, 8 };   // as TatumPeriod's LONG_MULTS
+    static constexpr int MULTS[] = { 2, 3, 4, 6, 8 };
     static_assert(MAX_PATTERN_LEN <= 8 * ACF_MAX_LAG && ACF_MAX_LAG >= 2 * ACF_MIN_LAG,
                   "every long lag has a multiplier with its beat in the beat range");
     for (int src = 0; src < ACF_SOURCES; src++) {
@@ -1056,8 +1015,7 @@ int AudioTracker::acfLongCandidates(int n, const float* zeroLags) {
             const float weight = expf(-0.5f * octaves * octaves) / sqrtf(static_cast<float>(m));
             if (weight > bestWeight) { bestWeight = weight; mult = m; }
         }
-        // A candidate already at this lag is the same measured cycle: its multiplier may be a beat peak's, but the grid
-        // may read any (TatumPeriod). Its score's fields stay.
+        // A candidate already at this lag is the same measured cycle. Its score's fields stay.
         for (int c = 0; c < n; c++)
             if (acfCands_[c].source == src && acfCands_[c].period == lag) acfCands_[c].longCycle = true;
         // One rule for every same-source candidate within 10%: the higher own-lag ACF stays (as the derived bars').
@@ -1085,9 +1043,6 @@ void AudioTracker::acfScoreCandidates(int upTo) {
     // the winner is the one a single pass would pick.
     for (int c = acfNextCand_; c < upTo; c++) {
         const AcfCandidate& cand = acfCands_[c];
-#ifdef BLINKY_HOST_HARNESS
-        if (!acfCandKeep_[c]) continue;   // the what-if's filter (plan 4.16): not scored
-#endif
         int cPeriod = cand.period;
         int cSource = cand.source;
         const float* cBuf = acfSource(cSource);
@@ -1143,17 +1098,7 @@ void AudioTracker::acfScoreCandidates(int upTo) {
             score *= expf(-0.5f * oct * oct);
         }
 
-#ifdef BLINKY_HOST_HARNESS
-        acfScoredF_[acfScoredN_] = periodF;
-        acfScoredP_[acfScoredN_] = static_cast<int16_t>(cPeriod);
-        acfScoredM_[acfScoredN_] = static_cast<uint8_t>(cand.multiplier);
-        acfScoredL_[acfScoredN_] = cand.longCycle;
-        acfScoredS_[acfScoredN_++] = score;
-#endif
-        // H2 (plan 5.3h): a candidate the tatum supports that beats H2's kept best is kept beside the running best.
-        const bool better = score > acfBestScore_;
-        const bool tKept = tp_.wants(periodF, cPeriod, cand.multiplier, score, cand.longCycle);
-        if (better || tKept) {
+        if (score > acfBestScore_) {
             // Phase from epoch-fold peak position (where the main accent falls).
             // Parabolic interpolation on the 3 bins around the peak gives sub-frame
             // precision (~0.3% vs ~3% integer-bin at 120 BPM). Same technique used
@@ -1177,29 +1122,14 @@ void AudioTracker::acfScoreCandidates(int upTo) {
                 }
             }
 
-            if (better) {
-                acfBestScore_ = score;
-                acfBestStrength_ = cand.acfStrength;
-                acfBestPeriod_ = cPeriod;
-                acfBestPeriodF_ = periodF;
-                acfBestAccentBin_ = refinedBin;
-                acfBestSource_ = cSource;
-                acfBestMultiplier_ = cand.multiplier;
-                acfBestDerived_ = cand.derived;
-            }
-            if (tKept) {
-                TatumPeriod::Best b;
-                b.score = score;
-                b.strength = cand.acfStrength;
-                b.periodF = periodF;
-                b.accentBin = refinedBin;
-                b.period = static_cast<int16_t>(cPeriod);
-                b.source = static_cast<uint8_t>(cSource);
-                b.multiplier = static_cast<uint8_t>(cand.multiplier);
-                b.derived = cand.derived;
-                b.longCycle = cand.longCycle;
-                tp_.offer(b);
-            }
+            acfBestScore_ = score;
+            acfBestStrength_ = cand.acfStrength;
+            acfBestPeriod_ = cPeriod;
+            acfBestPeriodF_ = periodF;
+            acfBestAccentBin_ = refinedBin;
+            acfBestSource_ = cSource;
+            acfBestMultiplier_ = cand.multiplier;
+            acfBestDerived_ = cand.derived;
         }
     }
     if (upTo > acfNextCand_) acfNextCand_ = upTo;
@@ -1294,33 +1224,6 @@ float AudioTracker::acfRefinePeriod(int src, int period) {
 void AudioTracker::acfDecide() {
     // Any candidates a shortened schedule left unscored (runAcfJob slots).
     if (acfNextCand_ < acfNumCands_) acfScoreCandidates(acfNumCands_);
-
-#ifdef BLINKY_HOST_HARNESS
-    const float unfilteredF = acfBestScore_ < 0.0f ? 0.0f : acfBestPeriodF_;
-#endif
-    // H2 (plan 5.3h; TatumPeriod.h): the best the tatum supports, while it is present and one was scored; else today's
-    // (absent, abstain, or the switch off: the chips' default).
-    tp_.decide();
-    if (const TatumPeriod::Best* in = tp_.inForce()) {
-        acfBestScore_ = in->score;
-        acfBestStrength_ = in->strength;
-        acfBestPeriod_ = in->period;
-        acfBestPeriodF_ = in->periodF;
-        acfBestAccentBin_ = in->accentBin;
-        acfBestSource_ = in->source;
-        acfBestMultiplier_ = in->multiplier;
-        acfBestDerived_ = in->derived;
-    } else if (tp_.action() == TatumPeriod::A_NONE) {
-        acfBestScore_ = -1.0f;   // mutant 2 (no abstain): no candidate in force, the last period kept
-    }
-#ifdef BLINKY_HOST_HARNESS
-    if (tatumPeriodHook_) {
-        const TatumPeriodTrace tr{acfSnapSignalFrame_, &tp_, acfScoredF_, acfScoredP_, acfScoredM_, acfScoredL_, acfScoredS_,
-                                  acfScoredN_, unfilteredF,
-                                  acfBestScore_ < 0.0f ? 0.0f : acfBestPeriodF_};
-        tatumPeriodHook_(tatumPeriodCtx_, tr);
-    }
-#endif
 
     const uint32_t tRefine = costNow();
     const float bestScore = acfBestScore_;
@@ -1535,8 +1438,6 @@ void AudioTracker::signalsCycle(float period, uint32_t laterAccents) {
     // The pattern lock's fold uses the tracker's scratch: never in use across calls (all on this task).
     // cppcheck-suppress knownConditionTrueFalse  // equal today; the assert guards a later change
     static_assert(PatternLockSignal::MAX_BINS <= MAX_PATTERN_LEN, "the pattern lock's fold fits the scratch buffers");
-    rhythmSignals_.setPatternLockFill(patternLockFill);
-    rhythmSignals_.setPatternLockCarry(patternLockCarry);
     const uint32_t pl0 = RsProfile::acc()[RsProfile::PATTERN_LOCK];
     rhythmSignals_.onCycle(hits_, signalFrame_, back, period, scratchRaw_, scratchVar_);
     takePattern();
@@ -1600,22 +1501,15 @@ void AudioTracker::signalsDecision(float periodF) {
     if (!rhythmSignalsEnabled) return;
     const uint32_t xRs = time_.costExceptions();
     const uint32_t vo0 = RsProfile::acc()[RsProfile::VOTES];
-    const uint32_t ta0 = RsProfile::acc()[RsProfile::TATUM];
     const uint32_t tRs = time_.costTicks();
-    // H2 on (plan 5.3h): the tatum measured at this decision's snapshot, reused (its cost counted there, in the same
-    // stage); off: measured here
-    const bool h2On = tp_.currentMode() != TatumPeriod::OFF;
-    const Tatum::Measured pre = {tp_.hasTau(), tp_.tau()};
-    rhythmSignals_.onDecision(signalFrame_, periodF, srcBestLag_, srcBestStr_, h2On ? &pre : nullptr);
+    rhythmSignals_.onDecision(signalFrame_, periodF, srcBestLag_, srcBestStr_);
     const uint32_t dDe = time_.costTicks() - tRs;
     const uint32_t vo = RsProfile::acc()[RsProfile::VOTES] - vo0;
-    const uint32_t ta = RsProfile::acc()[RsProfile::TATUM] - ta0;
     // cppcheck-suppress knownConditionTrueFalse ; a hardware counter: it moves when an interrupt lands
     const bool cleanD = time_.costExceptions() == xRs;
     rsFrameUs_ += dDe;
-    rsSpan(RS_STAGE_DECISION, dDe - vo - ta, cleanD);   // S1 and S2's agreement
+    rsSpan(RS_STAGE_DECISION, dDe - vo, cleanD);   // S1 and S2's agreement
     if (vo) rsSpan(RS_STAGE_VOTES, vo, cleanD);         // S2's event votes (the inter-event-interval modes)
-    if (ta) rsSpan(RS_STAGE_TATUM, ta, cleanD);         // the hi-hat grid's tau (plan 4.16)
 #ifdef BLINKY_HOST_HARNESS
     if (signalsTraceHook_) {
         const float in[8] = {static_cast<float>(signalFrame_), periodF,

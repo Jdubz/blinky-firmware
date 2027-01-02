@@ -194,19 +194,26 @@ inline std::vector<blinky_scoring::Cycle> placeCycles(const std::vector<Record>&
     return out;
 }
 
-// The pattern goes on, period after period, until the next cycle starts (PatternLockSignal::setCarry, plan 5.3y): each
-// cycle's times with its repeats before the next cycle's start. follows[i]: cycle i + 1 is the next one (no record lost
-// between them). The last cycle's end isn't known: one period.
-inline void carryOn(std::vector<blinky_scoring::Cycle>& cycles, const std::vector<bool>& follows) {
-    if (follows.size() + 1 != cycles.size()) throw std::runtime_error("carryOn: a flag for each pair of cycles");
+// The pattern goes on, period after period, until the next cycle starts (PatternLockSignal::Train, plan 5.3y): each
+// cycle's times with its repeats before the next cycle's start. recs: the cycles' records. A repeat is before that start on
+// the records' own clock, in whole Q16 frames as the chip compares them: in seconds, rounding can put the first hit of the
+// next cycle just before it. A record lost after a cycle, and the last one, whose end isn't known: one period.
+inline void carryOn(std::vector<blinky_scoring::Cycle>& cycles, const std::vector<Record>& recs) {
+    if (recs.size() != cycles.size()) throw std::runtime_error("carryOn: a record for each cycle");
     for (size_t i = 0; i + 1 < cycles.size(); i++) {
         const std::vector<double> own = cycles[i].times;
-        if (own.empty() || !follows[i]) continue;
-        if (!(cycles[i].period > 0)) throw std::runtime_error("carryOn: a cycle without a period");
-        for (int rep = 1; cycles[i].start + rep * cycles[i].period < cycles[i + 1].start; rep++)
-            for (double t : own)
-                if (t + rep * cycles[i].period < cycles[i + 1].start || PLS_MUTANT == 8)   // mutant 8: past it
-                    cycles[i].times.push_back(t + rep * cycles[i].period);
+        if (own.empty() || recs[i + 1].cycle != recs[i].cycle + 1) continue;
+        const long long pQ = recs[i].pQ;
+        if (!(cycles[i].period > 0) || pQ <= 0) throw std::runtime_error("carryOn: a cycle without a period");
+        const long long span = (recs[i + 1].frame - recs[i].frame) * 65536 - recs[i + 1].backQ + recs[i].backQ;
+        for (long long rep = 1; rep * pQ < span; rep++)
+            for (double t : own) {
+                // the time's place in the cycle, back to the chip's whole units (PatternLockSignal::offsetQ rounds down)
+                const long long off = static_cast<long long>(
+                    std::floor((t - cycles[i].start) / cycles[i].period * static_cast<double>(pQ) + 1e-3));
+                if (off + rep * pQ < span || PLS_MUTANT == 8)   // mutant 8: past it
+                    cycles[i].times.push_back(t + static_cast<double>(rep) * cycles[i].period);
+            }
     }
 }
 

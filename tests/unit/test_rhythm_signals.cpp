@@ -20,11 +20,8 @@
  *      8 s old and a 64-frame interval; S3's 30 s silence reset with the cycles off the lock.
  *   8. Agreement needs kick events in the last 2 s, like S1's decisions (undefined on room noise).
  *  (13 and 14, the pattern-sequence table's and the cycle choice's cases, went with them on 2026-12-08.)
- *  15. S5, phase synchrony (plan 4.8): the cap (an uncapped copy must fail it), +40 ms settles at cos(0.4 pi) and
- *      +40 ms, beyond the clamp counts as the clamp, uniform offsets settle at -(1 - 200 ms / D) at two spacings, no
- *      clock; through RhythmSignals, kicks on the fold's positions reach the cap and no fold places nothing.
  *  16. The 2027-01-01 audit (plan 5.3x), each with its must-fail mutant (RS_MUTANT 1-10): the silence clock counts time, S3
- *      folds 8 beats onto one, S1's pending switch and support, S5 and the evidence gate on kept kicks only, the
+ *      folds 8 beats onto one, S1's pending switch and support, the evidence gate on kept kicks only, the
  *      event votes.
  *
  * Compile and run (CI: pr-validation.yml, "Tracker Harness"):
@@ -70,7 +67,7 @@ struct RhythmSignalsTest {
     }
 };
 
-static void frame(RhythmSignals& r, uint32_t f, bool kick) { r.onFrame(f, kick ? 1.0f : 0.0f, 0.0f, kick ? 20.0f : 0.0f); }
+static void frame(RhythmSignals& r, uint32_t f, bool kick) { r.onFrame(f, kick ? 1.0f : 0.0f, kick ? 20.0f : 0.0f); }
 
 // Four-on-the-floor kicks every `period` frames from frame `base`, a decision every 6 frames, a cycle at each kick.
 static void drive(RhythmSignals& r, uint32_t base, int frames, int period, float decisionPeriod, int cyclePeriod) {
@@ -79,7 +76,7 @@ static void drive(RhythmSignals& r, uint32_t base, int frames, int period, float
     for (int f = 0; f < frames; f++) {
         const uint32_t fr = base + static_cast<uint32_t>(f);
         const bool kick = f % period == 0;
-        r.onFrame(fr, kick ? 1.0f : 0.0f, 0.0f, kick ? 20.0f : 0.0f);
+        r.onFrame(fr, kick ? 1.0f : 0.0f, kick ? 20.0f : 0.0f);
         if (f % 6 == 0) r.onDecision(fr, decisionPeriod, lag, str);
         if (f % cyclePeriod == 0) r.onCycle(HitHistory(), fr, 0.0f, static_cast<float>(cyclePeriod));
     }
@@ -216,8 +213,8 @@ static void testPendingSwitchWithdrawnAndSupport() {
     }
 }
 
-// Kicks the kick evidence rejects (bass notes: nothing above the kick band) reach neither S5 nor the evidence gate; with a
-// column above it they do both.
+// Kicks the kick evidence rejects (bass notes: nothing above the kick band) don't reach the evidence gate; with a
+// column above it they do.
 static void testRejectedKicksLeftOut() {
     for (bool drum : {false, true}) {
         RhythmSignals r;
@@ -226,14 +223,13 @@ static void testRejectedKicksLeftOut() {
         for (uint32_t f = 0; f < 2000; f++) {
             const bool k = f % 30 == 0;
             for (int i = 0; i < KickEvidence::NB; i++) bands[i] = i < KickEvidence::U0 ? (k ? 4.0f : 1.0f) : (k && drum ? 64.0f : 1.0f);
-            r.onFrame(f, k ? 1.0f : 0.0f, 0.0f, k ? 20.0f : 0.0f, bands);
+            r.onFrame(f, k ? 1.0f : 0.0f, k ? 20.0f : 0.0f, bands);
             heard.onFrame(f);
             if (k) heard.push(f, 1.0f);
             if (k && f > 0) r.onCycle(heard, f, 0.0f, 30.0f, a, b);
         }
         CHECK(r.kickEvents() > 60, "the kick picker heard them: %u", r.kickEvents());
-        CHECK((r.syncEvents() > 50) == drum && (drum || r.syncEvents() == 0) && r.hasEvidence(1999) == drum,
-              "%s: %u placed, evidence %d", drum ? "drums" : "bass notes", (unsigned)r.syncEvents(), r.hasEvidence(1999));
+        CHECK(r.hasEvidence(1999) == drum, "%s: evidence %d", drum ? "drums" : "bass notes", r.hasEvidence(1999));
     }
 }
 
@@ -526,7 +522,7 @@ static void testLockSupportTimeConstant() {
     uint32_t last = 2994;                              // drive's last decision
     for (uint32_t f = 3000; f < 3500; f++) {          // 8 s of decisions at 1.5x (another family), no cycle boundary
         const bool kick = f % 30 == 0;
-        r.onFrame(f, kick ? 1.0f : 0.0f, 0.0f, kick ? 20.0f : 0.0f);
+        r.onFrame(f, kick ? 1.0f : 0.0f, kick ? 20.0f : 0.0f);
         if (f % 7 == 0) { r.onDecision(f, 45.0f, lag, str); last = f; }   // uneven spacing vs drive's 6
     }
     const float want = expf(-static_cast<float>(last - 2994) / 500.0f);
@@ -788,7 +784,7 @@ static void testAgreeNeedsKickEvents() {
     const int lag[3] = {30, 30, 30};
     const float str[3] = {0.5f, 0.5f, 0.5f};
     uint32_t f = 3000;
-    for (; f < 3000 + 125; f++) r.onFrame(f, 0.0f, 0.0f, 0.0f);   // the last kick was at 2970: 155 frames by the end
+    for (; f < 3000 + 125; f++) r.onFrame(f, 0.0f, 0.0f);   // the last kick was at 2970: 155 frames by the end
     r.onDecision(f, 30.0f, lag, str);
     CHECK(!r.hasAgree() && !r.hasAgreeLock(), "agree without kick events in 2 s: has %d / %d", r.hasAgree(), r.hasAgreeLock());
     drive(r, f + 1, 300, 30, 30.0f, 30);              // kicks again
@@ -809,7 +805,7 @@ static uint32_t reopenSwitchFrame(bool offLock) {
     for (uint32_t f = 0; f < 4500; f++) {
         const uint32_t c = f / 30;
         const bool kick = f < 3000 ? f % 30 == 0 : f % 30 == (c % 2 ? 10u : 20u);
-        r.onFrame(f, kick ? 1.0f : 0.0f, 0.0f, kick ? 20.0f : 0.0f);
+        r.onFrame(f, kick ? 1.0f : 0.0f, kick ? 20.0f : 0.0f);
         const float g = f <= T ? 30.0f : 45.0f;
         const int lag[3] = {static_cast<int>(g), static_cast<int>(g), static_cast<int>(g)};
         if (f % 6 == 0) r.onDecision(f, g, lag, str);
@@ -934,11 +930,11 @@ static void testKickEvidenceKnownAnswers() {
         r.setKickEvidence(false);
         float b[KickEvidence::NB];
         for (int i = 0; i < KickEvidence::NB; i++) b[i] = 0.1f;
-        for (uint32_t f = 0; f < 400; f++) r.onFrame(f, (f % 30 == 0) ? 1.0f : 0.0f, 0.0f, (f % 30 == 0) ? 20.0f : 0.0f, b);
+        for (uint32_t f = 0; f < 400; f++) r.onFrame(f, (f % 30 == 0) ? 1.0f : 0.0f, (f % 30 == 0) ? 20.0f : 0.0f, b);
         CHECK(r.kickEvidence().decided() == 0 && r.kickEvents() > 5, "off: decided %u, events %u",
               r.kickEvidence().decided(), r.kickEvents());
         RhythmSignals r2;
-        for (uint32_t f = 0; f < 400; f++) r2.onFrame(f, (f % 30 == 0) ? 1.0f : 0.0f, 0.0f, (f % 30 == 0) ? 20.0f : 0.0f, b);
+        for (uint32_t f = 0; f < 400; f++) r2.onFrame(f, (f % 30 == 0) ? 1.0f : 0.0f, (f % 30 == 0) ? 20.0f : 0.0f, b);
         CHECK(r2.kickEvidence().decided() + r2.kickEvidence().abstained() + 1 >= r2.kickEvents() &&
                   r2.kickEvidence().decided() > 5,
               "on: decided %u abstained %u events %u", r2.kickEvidence().decided(), r2.kickEvidence().abstained(),
@@ -946,41 +942,6 @@ static void testKickEvidenceKnownAnswers() {
     }
 }
 
-// --- S5, phase synchrony (plan 4.8): Synchrony's known answers, and RhythmSignals' use of it ---
-// A copy without the cap: the plan's must-fail variant of the cap check.
-struct SynchronyNoCap : Synchrony {
-    void update(float offsetMs) {
-        float u = offsetMs / CLAMP_MS;
-        if (u > 1.0f) u = 1.0f;
-        if (u < -1.0f) u = -1.0f;
-        s -= ETA * (s - cosf(3.14159265f * u));
-        dMs += ETA * (u * CLAMP_MS - dMs);
-        n++;
-    }
-};
-template <class S>
-static bool capHolds() {   // events on their positions: s rises to the cap and stays there, never above it
-    S sy;
-    bool never = true;
-    for (int i = 0; i < 200; i++) {
-        sy.update(0.0f);
-        never = never && sy.s <= Synchrony::CAP;
-    }
-    return never && sy.s == Synchrony::CAP;
-}
-// Offsets uniform within +-D/2 (positions D apart): within the clamp the cosine averages 0 and every offset beyond it
-// counts -1, so s settles at -(1 - 200 ms / D). The mean of s over events 200-1200.
-static float uniformMean(float dMs) {
-    Synchrony sy;
-    uint32_t x = 12345u;
-    double sum = 0.0;
-    for (int i = 0; i < 1200; i++) {
-        x = x * 1664525u + 1013904223u;   // a fixed LCG: the same draws every run
-        sy.update(((float)(x >> 8) / 16777216.0f - 0.5f) * dMs);
-        if (i >= 200) sum += sy.s;
-    }
-    return (float)(sum / 1000.0);
-}
 // The onset verifier (owner 2026-12-24: SnareScore::pHit carried to each picked onset; reported only). Frames with
 // seeded random spectra and features in the real ranges (the harness's snare dump on A1: rolloff in bins, superflux in
 // tens), so the scored pHit values spread over (0, 1) instead of saturating; a pulse on the un-biased candidate frames.
@@ -1127,53 +1088,6 @@ static void testVerifierKnownAnswers() {
     RhythmSignals::verifyHook = nullptr;
 }
 
-static void testSynchronyKnownAnswers() {
-    CHECK(!Synchrony().has(), "a fresh Synchrony has no value");
-    CHECK(capHolds<Synchrony>(), "events on their positions: s at the cap");
-    CHECK(!capHolds<SynchronyNoCap>(), "the uncapped variant passes the cap check: the check can't fail");
-    Synchrony late;
-    for (int i = 0; i < 200; i++) late.update(40.0f);
-    CHECK(std::fabs(late.s - cosf(0.4f * 3.14159265f)) < 1e-4f && std::fabs(late.dMs - 40.0f) < 1.0f,
-          "all +40 ms: s %g (want %g), dMs %g (want 40)", late.s, cosf(0.4f * 3.14159265f), late.dMs);
-    Synchrony beyond;
-    for (int i = 0; i < 200; i++) beyond.update(-150.0f);
-    CHECK(std::fabs(beyond.s + 1.0f) < 1e-4f && std::fabs(beyond.dMs + 100.0f) < 1e-3f,
-          "beyond the clamp counts as the clamp: s %g (want -1), dMs %g (want -100)", beyond.s, beyond.dMs);
-    for (float dMs : {469.0f, 300.0f}) {
-        const float got = uniformMean(dMs), want = -(1.0f - 200.0f / dMs);
-        CHECK(std::fabs(got - want) < 0.05f, "uniform offsets, positions %g ms apart: s %g, want %g", dMs, got, want);
-    }
-    Synchrony a, b;   // no clock: the update depends only on the state before it, whatever time has passed
-    a.update(10.0f);
-    b = a;
-    a.update(-20.0f);
-    b.update(-20.0f);
-    CHECK(a.s == b.s && a.dMs == b.dMs && a.n == 2, "the same state and offset give the same update");
-}
-// Through RhythmSignals: a kick every 30 frames (its bass flux and onset together), a cycle reported on each kick. The
-// pattern lock hears each kick as a candidate (hits) and predicts bin 0: every event from then on sits on a predicted hit, so
-// synchrony reaches the cap with no offset. With no scratch for its fold it predicts nothing and no event is placed.
-static void testSynchronyInRhythmSignals() {
-    for (bool predicts : {true, false}) {
-        RhythmSignals r;
-        HitHistory heard;
-        float a[PatternLockSignal::MAX_BINS], b[PatternLockSignal::MAX_BINS];
-        for (uint32_t f = 0; f < 2000; f++) {
-            const bool k = f % 30 == 0;
-            r.onFrame(f, k ? 1.0f : 0.0f, 0.0f, k ? 20.0f : 0.0f);
-            heard.onFrame(f);
-            if (k) heard.push(f, 1.0f);
-            if (k && f > 0) r.onCycle(heard, f, 0.0f, 30.0f, predicts ? a : nullptr, predicts ? b : nullptr);
-        }
-        if (predicts)
-            CHECK(r.hasSync() && r.syncEvents() > 50 && r.sync() >= 0.9f && std::fabs(r.syncPhaseMs()) < 1.0f,
-                  "on the predictions: has %d events %u sync %g dph %g", r.hasSync(), (unsigned)r.syncEvents(),
-                  r.sync(), r.syncPhaseMs());
-        else
-            CHECK(!r.hasSync() && r.syncEvents() == 0, "nothing predicted: %u events placed", (unsigned)r.syncEvents());
-    }
-}
-
 int main() {
     testUptime();
     testQuietGapCantAlias();
@@ -1208,8 +1122,6 @@ int main() {
     testKickEvidenceKnownAnswers();
     testCutShortCycleLearnsHeardBins();
     testOverlapKickLearnedOnce();
-    testSynchronyKnownAnswers();
-    testSynchronyInRhythmSignals();
     testVerifierKnownAnswers();
     testSilenceClockCountsTime();
     testS3FoldsEightBeats();

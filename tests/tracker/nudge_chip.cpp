@@ -87,7 +87,8 @@ Run one(const std::string& path, const std::string& corpus, Total& sum, std::str
         for (auto& d : control) put(d[c], nchip::moved(n, rng));
     }
     // scoreChip's bar null, on these cycles
-    auto score = [&](const std::vector<bs::Cycle>& cycles, const bs::Truth& by) {
+    auto score = [&](std::vector<bs::Cycle> cycles, const bs::Truth& by) {
+        cpl::carryOn(cycles, recs);
         long long skipped = 0;
         const bs::Truth t = cpl::withoutSpans(by, cpl::lostSpans(recs, checked.clock), skipped);
         std::vector<double> starts, bounds;

@@ -10017,6 +10017,7 @@ Top tracks left out: techno-minimal-01 (both chips) for `carry`; reggaeton-fuego
 - **The fill-ins' three tries:** PL_f +0.011, +0.013, +0.009 on the nRF52840 and +0.009, +0.011, +0.011 on the ESP32-S3 (the first two without the gap fix). The first failed on the nRF52840's drum F, the second on condition 2. The gain is the same size each time; what moved is which side of a line the margins fell.
 - **U moves within noise:** +0.007 and -0.010 for `carry`, +0.010 and +0.017 for the fill-ins on top.
 - **By the rule** the gap fix's code would go and the fill-ins' place is the owner's decision. The two are not independent: the fill-ins passed on top of the fix, and without it the lock's check and `nextHit` disagree again about what is predicted in the gap.
+- **Both are on for good (the owner, 2027-01-02).** The gap fix and the fill-ins are the lock's only rule and the switches `plcarry` and `plfill` are gone. The cycle record's predictor number is 5, so the scorer refuses a capture of the older rule instead of reading it wrongly. On the 18 reviews (clean audio, both chips' host builds) every output is the same, byte for byte, as #681's build, whose rule the chips ran, with both switches on, apart from that number.
 
 ### 5.3z What the hi-hat grid is for, and whether the signal is used as its source does (2027-01-01, the owner's question; exploratory, on job 09773c96f517's captures)
 
@@ -10111,3 +10112,8 @@ Nothing is deleted on this section's word. The owner decides from the full list.
 - **Dubstep locks better with the hit score out of the fold** (0.35 to 0.51, 0.31 to 0.50). Not explained; one track.
 - **If S1 goes,** S3's memory must follow the tracker's period (it follows S1's lock), and the parked nudge model (#669) loses inputs it was trained on.
 - **Where the room is:** the hit score. Nothing else measured here has a ceiling near drum F +0.17.
+
+**The owner's decision (2027-01-02): the hi-hat grid, pumping, S1, S2 and S5 go; S3 stays.** In two steps:
+
+1. **The grid (with H2 and `tatumperiod`), pumping and S5 are deleted.** Nothing live read them. Gone: `Tatum.h`, `TatumPeriod.h`, `Pumping.h`, `Synchrony.h`, `PatternLockSignal::hitOffset`, the stream's `tt`, `tok`, `agt`, `dk`, `pmp`, `sy`, `dph`, `json info`'s `tatumPeriod`, the ninth entry of its `rsStage*` arrays (the grid's time), and their tests and harness options. On the 18 reviews (clean audio, both chips' host builds) the hits, the cycle records and every remaining signal are the same, byte for byte. `rsBytes` falls from 4152 to 2944.
+2. **S1 and S2 go next, on their own:** S3's memory has to move from S1's lock to the tracker's own period first, and the nudge model loses three of its inputs.

@@ -280,13 +280,6 @@ void SerialConsole::registerTrackerSettings() {
     // PLP pattern-learned pulse
     settings_.registerFloat("plpdecay", &audioCtrl_->plpDecayRate, "tracker",
         "Epoch-fold recency decay rate (0.3=1.2s half-life at 120bpm)", 0.05f, 1.0f, onParamChanged);
-    settings_.registerBool("plfill", &audioCtrl_->patternLockFill, "tracker",
-        "Pattern lock: fill its gaps from hits repeated a bar apart with a high score (plan 5.3m; runtime only, off by default)");
-    settings_.registerBool("plcarry", &audioCtrl_->patternLockCarry, "tracker",
-        "Pattern lock: a cycle's pattern goes on until the next cycle starts (plan 5.3y; runtime only, off by default)");
-    settings_.registerUint8("tatumperiod", &audioCtrl_->tatumPeriod, "tracker",
-        "H2, the hi-hat grid as period evidence (plan 5.3h; runtime only): 0 off, 1 the candidates' beat in the tatum's family, 2 the whole period",
-        0, TatumPeriod::MODES - 1);
 
     // Rhythm activation
     settings_.registerFloat("activationthreshold", &audioCtrl_->activationThreshold, "tracker",
@@ -1401,9 +1394,6 @@ void SerialConsole::restoreDefaults() {
         audioCtrl_->audioAmp = 1.0f;
         audioCtrl_->nnProfile = false;
         audioCtrl_->plpDecayRate = 0.2f;
-        audioCtrl_->patternLockFill = false;                                   // plan 5.3m (runtime only)
-        audioCtrl_->patternLockCarry = false;                                  // plan 5.3y (runtime only)
-        audioCtrl_->tatumPeriod = TatumPeriod::OFF;                            // plan 5.3h (runtime only)
         // Pulse detection
         audioCtrl_->pulseOnsetFloor = AudioTracker::PULSE_ONSET_FLOOR_DEFAULT;
         audioCtrl_->fluxPeakWeight = OnsetPeakLevel::WEIGHT_DEFAULT;
@@ -2018,37 +2008,19 @@ void SerialConsole::streamTick() {
                 {
                     // null while not measured: the has...() flags, never a NaN test (the firmware builds -Ofast).
                     const RhythmSignals& rs = audioCtrl_->getRhythmSignals();
-                    // S5 (plan 4.8): synchrony ("sy") and its running signed offset in ms ("dph"), null until a
-                    // kick event was placed on the fold's predictions. The onset verifier ("vp"): the last scored
-                    // picked onset's hit score (SnareScore::pHit), null until one was scored. The hi-hat grid (plan
-                    // 4.16), as of the last decision: the tatum in frames ("tt", null when absent) and S2's agreement
-                    // with its vote added ("agt", null as "agr"); "tok" below. The pumping score (plan 4.19): the
-                    // latest scored kick event's pad-band dip in dB ("dk", null until one is scored); "pmp" below.
-                    const float vals[12] = {rs.lockPeriod(), rs.lockSupport(), rs.agree(), rs.agreeLock(),
-                                            rs.repPred(), rs.repN(),
-                                            rs.sync(), rs.syncPhaseMs(), rs.verifyP(), rs.tatum(), rs.agreeT(),
-                                            rs.duck()};
-                    const bool have[12] = {rs.lockPeriod() > 0.0f, rs.hasLockSupport(), rs.hasAgree(), rs.hasAgreeLock(),
-                                           rs.hasRepPred(), rs.hasRepN(),
-                                           rs.hasSync(), rs.hasSync(), rs.hasVerify(), rs.hasTatum(), rs.hasAgreeT(),
-                                           rs.hasDuck()};
-                    static const char* const keys[12] = {",\"lp\":", ",\"lsup\":", ",\"agr\":", ",\"agl\":",
-                                                         ",\"rp\":", ",\"rn\":",
-                                                         ",\"sy\":", ",\"dph\":", ",\"vp\":", ",\"tt\":", ",\"agt\":",
-                                                         ",\"dk\":"};
-                    for (int vi = 0; vi < 12; vi++) {
+                    // The onset verifier ("vp"): the last scored picked onset's hit score (SnareScore::pHit), null until one
+                    // was scored.
+                    const float vals[7] = {rs.lockPeriod(), rs.lockSupport(), rs.agree(), rs.agreeLock(),
+                                           rs.repPred(), rs.repN(), rs.verifyP()};
+                    const bool have[7] = {rs.lockPeriod() > 0.0f, rs.hasLockSupport(), rs.hasAgree(), rs.hasAgreeLock(),
+                                          rs.hasRepPred(), rs.hasRepN(), rs.hasVerify()};
+                    static const char* const keys[7] = {",\"lp\":", ",\"lsup\":", ",\"agr\":", ",\"agl\":",
+                                                        ",\"rp\":", ",\"rn\":", ",\"vp\":"};
+                    for (int vi = 0; vi < 7; vi++) {
                         line.print(keys[vi]);
                         if (!have[vi]) line.print(F("null"));
                         else line.printFloat(vals[vi], 3);
                     }
-                    // the last decision's period a tatum multiple ("tok": 1 or 0; null without tau or a period)
-                    line.print(F(",\"tok\":"));
-                    if (!rs.hasTatumOk()) line.print(F("null"));
-                    else line.print(rs.tatumOk() ? 1 : 0);
-                    // pumping in force ("pmp": 1 or 0; null until 32 kick events were scored)
-                    line.print(F(",\"pmp\":"));
-                    if (!rs.hasPumping()) line.print(F("null"));
-                    else line.print(rs.pumping() ? 1 : 0);
                     line.print(F(",\"s3x\":"));   // cycles too long for S3's bins (not measured, by design)
                     line.print(rs.s3SkippedLong());
                     // The kick evidence (plan 4.25): the share of decided kick events confirmed as percussive, an 8 s
